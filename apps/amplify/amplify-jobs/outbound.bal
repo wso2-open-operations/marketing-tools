@@ -112,6 +112,7 @@ isolated function runConfig() returns RunConfig => {
     linkedinMaxPostsPerDay,
     publishGapSeconds: sharePublishGapMinutes * 60,
     publishJitterSeconds: sharePublishJitterMinutes * 60,
+    linkedinPostsAlertPerHour,
     noveraButtonUrl: noveraButtonUrl.trim(),
     cardAvatarUrl: noveraIconUrl.trim() == "" ? () : noveraIconUrl.trim(),
     defaultImageUrl: noveraDefaultImageUrl.trim() == "" ? () : noveraDefaultImageUrl.trim()
