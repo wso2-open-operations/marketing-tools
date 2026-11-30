@@ -2,7 +2,7 @@
 
 Operational procedures for the Amplify phase 1 pilot. Every procedure gives the exact command or console action. Written 2026-10-17.
 
-Owner: Developer. Escalation: PO team for product impact, WSO2 platform for Choreo/Aiven.
+Owner: Developer. Escalation: PO team for product impact, WSO2 platform for Choreo and the Azure-managed database.
 
 **Companion runbooks** (linked, not duplicated): [choreo-deploy.md](choreo-deploy.md) · [identity-setup.md](identity-setup.md) · [google-chat-webhook.md](google-chat-webhook.md) · [data-deletion-interim.md](data-deletion-interim.md) · [resilience-targets.md](resilience-targets.md) · checklist exception: data deletion.
 
@@ -132,9 +132,9 @@ The scheduler is the pinned image `akorn/scheduler:1.7.8@sha256:07462c…`, UID 
 
 ## 8. Restore the database
 
-**Gap — no backup/restore automation in the repo.** The DB is a Choreo-managed PostgreSQL (15 or later) on a plan **with backups** (Hobbyist has none) — [choreo-deploy.md](choreo-deploy.md) B1/B4. Confirm the plan has backups before the pilot.
+**Gap — no backup/restore automation in the repo.** The DB is Azure Database for PostgreSQL (15 or later, Azure managed) with **backups** enabled (check the retention period in the Azure portal) — [choreo-deploy.md](choreo-deploy.md) B1/B4. Confirm the plan has backups before the pilot.
 
-1. Identify the restore target (latest good snapshot/PITR point) **[console, Aiven/Choreo]**.
+1. Identify the restore target (latest good snapshot/PITR point) **[Azure portal, Choreo]**.
 2. Restore into a **new** database or the dev instance first; verify schemas/rows (employees, campaigns, ledger, connections) and `SELECT version FROM public.schema_version ORDER BY version` (the last `V###` the snapshot had).
 3. If restoring in place: pause writes first — set `run.enabled=false` (procedure §6) or scale the scheduler to 0, so no run writes during the swap.
 4. Run **Amplify DB Migrate** against the restored database **[console: Manual Task; locally `make seed`]** — optionally first with `BAL_CONFIG_VAR_DRYRUN=true` to list what it will apply. It applies only the `V###`/`S###` scripts newer than the snapshot (checksums in `public.schema_version`; a changed applied script stops it), then re-sets the `amplify_api`/`amplify_jobs`/`amplify_readonly` passwords from the current secrets, so the services log in even if the snapshot carries older role passwords.
@@ -186,7 +186,7 @@ Key points: Remove Connection deletes tokens at once; the interim process anonym
 
 Per environment (dev, prod), for each of the three components **[console]**:
 
-1. Download the managed Postgres CA certificate (Aiven console: the service's **CA certificate**).
+1. Download the managed Postgres CA certificate (the Azure Database for PostgreSQL root CA, from the Azure portal or Microsoft docs).
 2. Choreo: **Configs & Secrets > File Mount**, mount it as a file, e.g. `/home/choreo/db-ca/ca.pem`.
 3. Set `BAL_CONFIG_VAR_DBSSLROOTCERT` to that path (it's in every component's descriptor as "DB CA certificate file path (file mount)"). Leave `BAL_CONFIG_VAR_DBSSLMODE` unset so the `VERIFY_FULL` default applies.
 4. Redeploy, then check the logs: no `Database TLS mode ... doesn't verify the server` warning, and `/ready` is UP (api, jobs). For DB Migrate (a dry run doesn't connect, so it can't test this): on its next run, check the log has no TLS warning. A bad CA path or host name fails the run at its first query, before any script is applied.

@@ -18,7 +18,7 @@ who to ask. Findings that are infrastructure or process cannot be closed from th
 
 | Finding | Severity | What to do | Who |
 | --- | --- | --- | --- |
-| Aiven PostgreSQL may be publicly reachable | High | Check the service's allowed IP ranges and public access; restrict to the Choreo egress addresses or a private link; keep `VERIFY_FULL` with the CA file (identity-setup section 12) | Platform + Aiven admin |
+| Azure-managed PostgreSQL may be publicly reachable | High | Check the server's firewall rules and public access in the Azure portal; restrict to the Choreo egress addresses or a private link; keep `VERIFY_FULL` with the CA file (identity-setup section 12) | Platform + Azure database admin |
 | Access tokens survive logout | Medium | In the Asgardeo org: check whether logout revokes tokens and set the access-token lifetime short (15 to 60 minutes); Amplify has no denylist | IAM admins |
 | Non-prod runs on local ThunderID | Medium | Create the staging Asgardeo org and Choreo project; point `GATEWAYJWKSURL`, `GATEWAYISSUER`, `GATEWAYAUDIENCES` and the One WSO2 config at it (identity-setup A and C) | IAM + Amplify tech owner |
 | Cloudflare WAF in front of One WSO2 and the proxy | Medium | Confirm the zone, managed rules and rate limits with Ops; record the answer in the threat model | Ops |
