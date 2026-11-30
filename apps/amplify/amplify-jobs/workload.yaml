@@ -34,6 +34,11 @@ configurations:
       value: ""
     - name: BAL_CONFIG_VAR_LINKEDINCLIENTID
       value: ""
+    - name: BAL_CONFIG_VAR_LINKEDINCLIENTSECRET
+      valueFrom:
+        secretRef:
+          name: amplify-jobs-secrets
+          key: BAL_CONFIG_VAR_LINKEDINCLIENTSECRET
     - name: BAL_CONFIG_VAR_LINKEDINAPIBASEURL
       value: ""
     - name: BAL_CONFIG_VAR_LINKEDINAUTHBASEURL

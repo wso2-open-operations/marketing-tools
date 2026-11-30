@@ -57,6 +57,13 @@ configurations:
         configForm:
           displayName: LinkedIn client id
           type: string
+    # Same value as amplify-api's. Only the leaver sweep uses it, to revoke a leaver's token before erasing them.
+    - name: BAL_CONFIG_VAR_LINKEDINCLIENTSECRET
+      valueFrom:
+        configForm:
+          displayName: LinkedIn client secret (same as amplify-api; lets the leaver sweep revoke tokens)
+          type: secret
+          required: false
     - name: BAL_CONFIG_VAR_LINKEDINAPIBASEURL
       valueFrom:
         configForm:
