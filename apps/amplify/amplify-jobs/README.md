@@ -106,6 +106,8 @@ Modes (`leaverSweepMode`): `OFF` (default, does nothing), `DRY_RUN` (reports who
 
 A person must also be away from Amplify for `leaverGraceDays` days. Start-up fails when the mode is not `OFF` and `hrEntityBaseUrl` is empty.
 
+In `ERASE` mode each leaver's LinkedIn token is **revoked at LinkedIn before the erase** (security review), because the erase only deletes our copy and the token would otherwise stay valid there until it expires. It needs `linkedinClientSecret` (the same secret as amplify-api). An already invalid token counts as revoked. Without the secret, or when the stored token doesn't open, the sweep erases without revoking and logs a warning (`revokeSkipped`). When LinkedIn can't confirm the revoke, the person is kept for the next daily sweep (`revokeDeferred`); the grace period already allows that.
+
 ## Settings
 
 All are `configurable`. In Choreo they arrive as `BAL_CONFIG_VAR_*` (see `workload.yaml`). Secrets are marked.
@@ -122,7 +124,7 @@ All are `configurable`. In Choreo they arrive as `BAL_CONFIG_VAR_*` (see `worklo
 | WSO2 Coins | `coinsBaseUrl` (empty = not configured), `coinsTokenUrl`, `coinsClientId`, `coinsClientSecret` (secret), `coinsScopes`, `coinsTimeoutSeconds`, `coinsResilience`, `coinsMaxSeconds` (540; below the scheduler's 600 s deadline), `coinsReconcileAfterSeconds` (600) | `coins.bal` |
 | Token keys | `tokenKeys` (secret), `tokenCurrentKeyId` | `config.bal` |
 | Alerts | `outboxAlertSeconds`, `outboxBacklogCacheSeconds`, `outboxAlertLogIntervalSeconds`, `tokenPartitionAlertDays` | `backlog.bal`, `partitions.bal` |
-| Leaver sweep | `leaverSweepMode`, `leaverGraceDays`, `leaverMinDirectorySize`, `leaverMaxPerRun`, `leaverMaxPercent` | `leavers.bal` |
+| Leaver sweep | `leaverSweepMode`, `leaverGraceDays`, `leaverMinDirectorySize`, `leaverMaxPerRun`, `leaverMaxPercent`, `linkedinClientSecret` (secret; lets the sweep revoke tokens, `config.bal`) | `leavers.bal` |
 | HR Entity directory | `hrEntityBaseUrl`, `hrEntityTimeoutSeconds`, `hrEntityTokenUrl`, `hrEntityClientId`, `hrEntityClientSecret` (secret), `hrEntityPageSize` (1000), `hrEntityRetryCount` / `hrEntityRetryInterval` / `hrEntityRetryBackOffFactor` / `hrEntityRetryMaxWaitInterval` (3 / 3.0 / 2.0 / 20.0), `hrEntityStatuses` (`Active`, `Marked leaver`) | `leavers.bal` |
 
 Start-up checks: `noveraButtonUrl`, when set, must be a valid https URL that contains `{campaignId}` (http only with `noveraAllowInsecureHttp`). `validateRunConfig` in `ready.bal`: `runLockLeaseSeconds` must exceed `runMaxSeconds` plus the longest external call. Otherwise the next run could release a row that is still being handled, and a LinkedIn post could go out twice.
