@@ -67,6 +67,13 @@ configurations:
         configForm:
           displayName: LinkedIn OAuth base URL
           type: string
+    # The company page a campaign must belong to before the worker posts one of its shares (same value as amplify-api).
+    - name: BAL_CONFIG_VAR_WSO2ORGANIZATIONURN
+      valueFrom:
+        configForm:
+          displayName: LinkedIn company page URN (urn:li:organization:<id>), same value as amplify-api
+          type: string
+          required: false
     - name: BAL_CONFIG_VAR_INTERNALAPIKEY
       valueFrom:
         configForm:

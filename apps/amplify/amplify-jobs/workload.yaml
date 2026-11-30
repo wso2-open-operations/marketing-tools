@@ -38,6 +38,8 @@ configurations:
       value: ""
     - name: BAL_CONFIG_VAR_LINKEDINAUTHBASEURL
       value: ""
+    - name: BAL_CONFIG_VAR_WSO2ORGANIZATIONURN
+      value: "urn:li:organization:1477"
     - name: BAL_CONFIG_VAR_INTERNALAPIKEY
       valueFrom:
         secretRef:

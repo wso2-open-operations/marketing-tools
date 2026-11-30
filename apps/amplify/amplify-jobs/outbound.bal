@@ -139,6 +139,7 @@ isolated function runConfig() returns RunConfig => {
     publishGapSeconds: sharePublishGapMinutes * 60,
     publishJitterSeconds: sharePublishJitterMinutes * 60,
     spreadSeconds: shareSpreadMinutes * 60,
+    organizationUrn: wso2OrganizationUrn.trim(),
     noveraButtonUrl: noveraButtonUrl.trim(),
     cardAvatarUrl: noveraIconUrl.trim() == "" ? () : noveraIconUrl.trim(),
     defaultImageUrl: noveraDefaultImageUrl.trim() == "" ? () : noveraDefaultImageUrl.trim(),

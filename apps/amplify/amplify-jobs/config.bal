@@ -76,6 +76,10 @@ configurable int sharePublishJitterMinutes = 5;
 # window after the campaign opens, so the burst of shares right after an announcement reaches LinkedIn as a
 # trickle. A share requested after its point goes at once. 0 turns the spread off.
 configurable int shareSpreadMinutes = 120;
+# The company page every campaign must belong to (same value as amplify-api's `wso2OrganizationUrn`). Before posting,
+# the worker re-checks the share request against its campaign, including this owner (security review: a database
+# writer could otherwise queue a share of any post).
+configurable string wso2OrganizationUrn = "urn:li:organization:1477";
 
 // ---- Novera (Google Chat assistant): the one announcement channel (M6a) -----------------------------
 
