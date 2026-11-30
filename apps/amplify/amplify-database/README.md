@@ -105,7 +105,7 @@ Integration setup (a throwaway PostgreSQL container, the other components' tests
 
 Status: **Draft v2 for review** (2026-10-16)
 Builds on: [phase1-domains.md](../architecture/solution/Phase%201/phase1-domains.md) · Plan: [phase1-planned-todos.md](../docs/requirements/phase1-planned-todos.md) (M3)
-Database: **PostgreSQL 15 or later** (Choreo-managed, Aiven; staging runs 17, ADR-044), one database `amplify`.
+Database: **PostgreSQL 15 or later** (Azure Database for PostgreSQL, Azure managed; staging runs 17, ADR-044), one database `amplify`.
 Audit mitigations applied 2026-10-16 ([requirements-map.md](../architecture/solution/Phase%201/requirements-map.md), Audit B–D). Phase labels follow the requirements-map [Other phases](../architecture/solution/Phase%201/requirements-map.md#other-phases-refine-later) table: "phase 2" means the Coin issuer and SLT reports; Community Management work is "future phase" (D5).
 
 ## Contents

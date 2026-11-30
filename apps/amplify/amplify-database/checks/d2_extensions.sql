@@ -14,7 +14,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- D2 / ADR-002 gate: run once on a real Choreo-managed (Aiven) PostgreSQL database
+-- D2 / ADR-002 gate: run once on the real Azure-managed PostgreSQL database (Azure Database for PostgreSQL)
 -- and paste the output into the plan (M0 D2) before starting M3.
 -- Required by the data model: citext, pg_trgm. Nice to have: pg_partman, pg_cron, pgaudit.
 -- If citext or pg_trgm is missing, change the design before M3 (B18).

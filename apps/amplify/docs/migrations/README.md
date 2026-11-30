@@ -7,7 +7,7 @@ Schema source of truth: `architecture/solution/Phase 1/phase1-data-model.md`. Sc
 
 ## Running the migrate runner
 
-The runner connects as the **bootstrap admin** (Choreo/Aiven `avnadmin`, local `postgres`), because V001
+The runner connects as the **bootstrap admin** (the Azure server admin login, local `postgres`), because V001
 creates the roles. Configurables (Choreo: secrets / env `BAL_CONFIG_VAR_*`):
 
 | Key | Meaning |
