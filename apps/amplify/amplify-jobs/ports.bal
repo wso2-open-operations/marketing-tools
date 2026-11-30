@@ -54,6 +54,8 @@ type RunConfig record {|
     int publishGapSeconds = 0;
     # Most extra seconds added to a paced post
     int publishJitterSeconds = 0;
+    # The company page a campaign must belong to before one of its shares is posted
+    string organizationUrn = "urn:li:organization:1477";
     # Novera card button URL template (`noveraButtonUrl`); empty = not configured
     string noveraButtonUrl;
     string? cardAvatarUrl = ();

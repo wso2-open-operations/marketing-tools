@@ -332,6 +332,7 @@ function missingConnectionFailsShareWithNeedsReconnect() returns error? {
     World w = harness();
     time:Utc now = time:utcNow();
     string cid = types:newUuidV7();
+    w.mem.putCampaign(openCampaign(cid, now));
     var share = queuedShare(cid, "emp-none", now);
     w.mem.putShare(share);
     _ = w.queue.enqueue(events:REPOST_REQUESTED, repostRequested(share.id, cid, "emp-none"));
