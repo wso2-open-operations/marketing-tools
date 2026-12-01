@@ -275,3 +275,37 @@ function testSnapshotReadsEverythingInOneRepeatableReadTransaction() returns err
     check apiDb.close();
     check jobsDb.close();
 }
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testMonthlyBoardCountsOnlyThisMonthsPosts() returns error? {
+    postgresql:Client db = check api();
+    string emp = check newEmployee(db, "rptmonth");
+    string po = check newEmployee(db, "rptmonthpo");
+    scoring:PgLedgerRepository ledger = new (db, poActor(po), 3);
+    time:Utc now = time:utcNow();
+    time:Utc monthStart = recognition:monthStartOf(now);
+    campaign:Campaign thisMonth = check registerCampaign(db, po);
+    campaign:Campaign lastMonth = check registerCampaign(db, po);
+    string lastMonthTs = time:utcToString(time:utcAddSeconds(monthStart, -86400));
+    _ = check db->execute(`UPDATE campaign SET opens_at = CAST(${lastMonthTs} AS timestamptz)
+        WHERE id = CAST(${lastMonth.id} AS uuid)`);
+
+    _ = check scoring:adjustPoints(ledger, emp, 10, "IT this month's post", po, thisMonth.id, "it-month-1", now);
+    types:LedgerEntry old = check scoring:adjustPoints(ledger, emp, 25, "IT last month's post", po, lastMonth.id,
+            "it-month-2", now);
+    _ = check scoring:adjustPoints(ledger, emp, 5, "IT no post", po, (), "it-month-3", now);
+    test:assertEquals(monthPointsOf(check recognition:monthlyTotals(db, monthStart), emp), 15,
+            "last month's post earns no points on this month's board");
+
+    _ = check scoring:reverseEntry(ledger, old.reference, "IT reversal of last month's post", po, "it-month-4", now);
+    test:assertEquals(monthPointsOf(check recognition:monthlyTotals(db, monthStart), emp), 15,
+            "its reversal carries the same campaign, so it is left out too");
+    check db.close();
+}
+
+function monthPointsOf(recognition:EmployeeTotal[] totals, string employeeId) returns int {
+    recognition:EmployeeTotal[] mine = from recognition:EmployeeTotal t in totals
+        where t.employeeId == employeeId
+        select t;
+    return mine.length() == 0 ? 0 : mine[0].totalPoints;
+}

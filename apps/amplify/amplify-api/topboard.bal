@@ -16,8 +16,8 @@
 
 
 // The Celebrate "Top three amplifiers" board. Company wide (never narrowed to a team): the monthly top N is
-// summed from the points ledger for the current calendar month (the 1st 00:00 UTC to the next 1st) and kept
-// in memory, shared by every caller. The totals are read again as soon as points change: every ledger write
+// summed from the points ledger for the current calendar month (the 1st 00:00 UTC to the next 1st), counting a
+// post's points only when the post opened that month (`recognition:monthlyTotals`), and kept in memory, shared by every caller. The totals are read again as soon as points change: every ledger write
 // bumps the `ALL` standing version in its own transaction, and each request compares that version (one row)
 // with the one the totals were read at (ADR-037 amendment 2026-11-05). `topBoardCacheSeconds` (default 2 hours)
 // is only the longest reuse, a safety net for changes outside the ledger. The viewer's own line ("My position")
