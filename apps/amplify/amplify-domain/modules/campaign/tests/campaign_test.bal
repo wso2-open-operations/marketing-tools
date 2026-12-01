@@ -402,6 +402,6 @@ function editCantKeepACampaignOpenPastItsMonth() returns error? {
 @test:Config
 function monthEndRollsOverTheYear() returns error? {
     time:Utc dec = check time:utcFromString("2026-12-31T23:30:00Z");
-    test:assertEquals(nextMonthStartOf(dec), check time:utcFromString("2027-01-01T00:00:00Z"));
+    test:assertEquals(types:nextMonthStartOf(dec), check time:utcFromString("2027-01-01T00:00:00Z"));
     test:assertEquals(closeByMonthEnd(dec, types:addDays(dec, 30)), check time:utcFromString("2027-01-01T00:00:00Z"));
 }

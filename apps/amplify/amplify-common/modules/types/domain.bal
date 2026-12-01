@@ -160,6 +160,28 @@ public isolated function isBefore(time:Utc a, time:Utc b) returns boolean => tim
 public isolated function addDays(time:Utc t, int days) returns time:Utc =>
     time:utcAddSeconds(t, <decimal>days * SECONDS_PER_DAY);
 
+# Start of the calendar month (the 1st, 00:00 UTC) that holds `t`. The one month boundary Amplify uses: the
+# monthly board and the campaign month-end close both call it.
+#
+# + t - Any instant
+# + return - The 1st 00:00:00 UTC of that month
+public isolated function monthStartOf(time:Utc t) returns time:Utc {
+    time:Civil c = time:utcToCivil(t);
+    return checkpanic time:utcFromCivil({year: c.year, month: c.month, day: 1, hour: 0, minute: 0, second: 0,
+        utcOffset: {hours: 0, minutes: 0}});
+}
+
+# Start of the month after the one holding `t`.
+#
+# + t - Any instant
+# + return - The 1st 00:00:00 UTC of the next month
+public isolated function nextMonthStartOf(time:Utc t) returns time:Utc {
+    time:Civil c = time:utcToCivil(t);
+    boolean december = c.month == 12;
+    return checkpanic time:utcFromCivil({year: december ? c.year + 1 : c.year, month: december ? 1 : c.month + 1,
+        day: 1, hour: 0, minute: 0, second: 0, utcOffset: {hours: 0, minutes: 0}});
+}
+
 # Trims a string and returns `()` when nothing is left.
 #
 # + value - Input, may be `()`

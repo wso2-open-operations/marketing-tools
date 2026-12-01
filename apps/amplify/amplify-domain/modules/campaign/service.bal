@@ -95,9 +95,10 @@ public isolated function newCampaign(CampaignDraft draft, CampaignPolicy policy,
     };
 }
 
-# Applies an edit. Archived campaigns can't change; the window rule and the month-end close are re-checked. Once a campaign has opened its
-# start is frozen (only `closesAt` can move); resending the stored `opensAt` is fine. A new post id and link get
-# the registration checks; whether the id may change (no recorded activity) is `ensurePostChangeAllowed`.
+# Applies an edit. Archived campaigns can't change; the window rule and the month-end close are re-checked. Once a
+# campaign has opened its start is frozen (only `closesAt` can move); resending the stored `opensAt` is fine. A new post
+# id and link get the registration checks; whether the id may change (no recorded activity) is
+# `ensurePostChangeAllowed`.
 #
 # + campaign - Current campaign
 # + patch - Changes
@@ -350,18 +351,8 @@ isolated function optionalHttps(string? raw, string label) returns string?|types
 # + closesAt - The close asked for
 # + return - `closesAt`, or the start of the month after `opensAt` when that is earlier
 public isolated function closeByMonthEnd(time:Utc opensAt, time:Utc closesAt) returns time:Utc {
-    time:Utc monthEnd = nextMonthStartOf(opensAt);
+    time:Utc monthEnd = types:nextMonthStartOf(opensAt);
     return types:isBefore(monthEnd, closesAt) ? monthEnd : closesAt;
-}
-
-# Start of the month after the one holding `t` (the 1st, 00:00 UTC).
-#
-# + t - Any instant
-# + return - The 1st 00:00:00 UTC of the next month
-public isolated function nextMonthStartOf(time:Utc t) returns time:Utc {
-    time:Civil c = time:utcToCivil(t);
-    return checkpanic time:utcFromCivil({year: c.month == 12 ? c.year + 1 : c.year, month: c.month == 12 ? 1 : c.month + 1,
-        day: 1, hour: 0, minute: 0, second: 0, utcOffset: {hours: 0, minutes: 0}});
 }
 
 isolated function validWindow(time:Utc opensAt, time:Utc closesAt) returns types:DomainError? {

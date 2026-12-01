@@ -400,22 +400,14 @@ public isolated function campaignNumbers(postgresql:Client db, string[] campaign
 # Start of the calendar month (the 1st, 00:00 UTC) that holds `t`.
 #
 # + t - Any instant
-# + return - The 1st 00:00:00 UTC of that month
-public isolated function monthStartOf(time:Utc t) returns time:Utc {
-    time:Civil c = time:utcToCivil(t);
-    return checkpanic time:utcFromCivil({year: c.year, month: c.month, day: 1, hour: 0, minute: 0, second: 0,
-        utcOffset: {hours: 0, minutes: 0}});
-}
+# + return - The 1st 00:00:00 UTC of that month (`types:monthStartOf`, shared with the campaign month-end close)
+public isolated function monthStartOf(time:Utc t) returns time:Utc => types:monthStartOf(t);
 
 # Start of the month after the one holding `t`.
 #
 # + t - Any instant
-# + return - The 1st 00:00:00 UTC of the next month
-public isolated function nextMonthStartOf(time:Utc t) returns time:Utc {
-    time:Civil c = time:utcToCivil(t);
-    return checkpanic time:utcFromCivil({year: c.month == 12 ? c.year + 1 : c.year, month: c.month == 12 ? 1 : c.month + 1,
-        day: 1, hour: 0, minute: 0, second: 0, utcOffset: {hours: 0, minutes: 0}});
-}
+# + return - The 1st 00:00:00 UTC of the next month (`types:nextMonthStartOf`)
+public isolated function nextMonthStartOf(time:Utc t) returns time:Utc => types:nextMonthStartOf(t);
 
 # Points earned per employee in `[monthStart, next month's 1st)`, straight from the ledger (adjustments
 # and reversals included, so it matches the all-time board's arithmetic). People whose month nets to zero
