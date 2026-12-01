@@ -23,8 +23,6 @@ import ballerina/time;
 const string WSO2_ORG = "urn:li:organization:1477";
 final time:Utc T0 = [1790000000, 0];
 final CampaignPolicy POLICY = {wso2OrganizationUrn: WSO2_ORG};
-// The 1st of the month after T0 (21 Sep 2026), 00:00 UTC.
-final time:Utc OCTOBER_1 = check time:utcFromString("2026-10-01T00:00:00Z");
 
 isolated class InMemoryCampaigns {
     *CampaignRepository;
@@ -111,8 +109,7 @@ function newCampaignAppliesDefaultsAndNormalizes() returns error? {
     test:assertEquals(c.tags, ["ai", "integration"]);
     test:assertEquals(c.resourceType, types:SHARE);
     test:assertEquals(c.opensAt, T0, "opens now by default");
-    // T0 is 21 Sep: 30 days would run into October, so it closes at the start of October.
-    test:assertEquals(c.closesAt, OCTOBER_1, "C7: opens_at + 30 days, but no later than the month's end");
+    test:assertEquals(c.closesAt, types:addDays(T0, 30), "C7: closes_at = opens_at + 30 days");
     test:assertEquals(c.version, 1);
 }
 
@@ -208,9 +205,9 @@ function openedCampaignFreezesItsStart() returns error? {
     test:assertEquals(code(applyPatch(c, {opensAt: types:addDays(T0, 7)}, later)), types:ERR_INVALID_WINDOW);
     test:assertEquals(code(applyPatch(c, {opensAt: types:addDays(T0, -1)}, later)), types:ERR_INVALID_WINDOW);
     // A form that sends the stored start back, with a new end, still works.
-    Campaign extended = check applyPatch(c, {opensAt: c.opensAt, closesAt: types:addDays(T0, 5)}, later);
+    Campaign extended = check applyPatch(c, {opensAt: c.opensAt, closesAt: types:addDays(T0, 60)}, later);
     test:assertEquals(extended.opensAt, c.opensAt);
-    test:assertEquals(extended.closesAt, types:addDays(T0, 5));
+    test:assertEquals(extended.closesAt, types:addDays(T0, 60));
 }
 
 @test:Config
@@ -369,39 +366,4 @@ function postIdAndLinkGetTheRegistrationChecks() returns error? {
     Campaign ok = check updateCampaign(repo, c.id, 1, {resourceUrl: "http://localhost:19091/p"}, T0,
             [...DEFAULT_POST_LINK_ORIGINS, "http://localhost:19091"]);
     test:assertEquals(ok.resourceUrl, "http://localhost:19091/p");
-}
-
-@test:Config
-function campaignClosesByTheEndOfTheMonthItOpensIn() returns error? {
-    // Asked to close in October: closes at the start of October instead.
-    CampaignDraft d = draft();
-    d.closesAt = types:addDays(T0, 20);
-    Campaign c = check newCampaign(d, POLICY, "id", "m", T0);
-    test:assertEquals(c.closesAt, OCTOBER_1);
-    test:assertEquals(campaignStatus(c, OCTOBER_1), CLOSED, "last month's post isn't open on the 1st");
-    test:assertEquals(campaignStatus(c, time:utcAddSeconds(OCTOBER_1, -1)), OPEN);
-
-    // A close inside the month is kept.
-    d.closesAt = types:addDays(T0, 3);
-    test:assertEquals((check newCampaign(d, POLICY, "id", "m", T0)).closesAt, types:addDays(T0, 3));
-
-    // A campaign scheduled for October may run through October.
-    d.opensAt = OCTOBER_1;
-    d.closesAt = types:addDays(OCTOBER_1, 45);
-    test:assertEquals((check newCampaign(d, POLICY, "id", "m", T0)).closesAt,
-            check time:utcFromString("2026-11-01T00:00:00Z"));
-}
-
-@test:Config
-function editCantKeepACampaignOpenPastItsMonth() returns error? {
-    Campaign c = check newCampaign(draft(), POLICY, "id", "m", T0);
-    Campaign extended = check applyPatch(c, {closesAt: types:addDays(T0, 60)}, types:addDays(T0, 1));
-    test:assertEquals(extended.closesAt, OCTOBER_1);
-}
-
-@test:Config
-function monthEndRollsOverTheYear() returns error? {
-    time:Utc dec = check time:utcFromString("2026-12-31T23:30:00Z");
-    test:assertEquals(nextMonthStartOf(dec), check time:utcFromString("2027-01-01T00:00:00Z"));
-    test:assertEquals(closeByMonthEnd(dec, types:addDays(dec, 30)), check time:utcFromString("2027-01-01T00:00:00Z"));
 }

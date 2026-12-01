@@ -418,8 +418,12 @@ public isolated function nextMonthStartOf(time:Utc t) returns time:Utc {
 }
 
 # Points earned per employee in `[monthStart, next month's 1st)`, straight from the ledger (adjustments
-# and reversals included, so it matches the all-time board's arithmetic). People whose month nets to zero
-# or less are left out. Names and emails come from the identity context, as the full rebuild does.
+# and reversals included, so it matches the all-time board's arithmetic). A row tied to a campaign counts only
+# when that campaign opened in the same month: last month's posts can still be reposted and still earn all-time
+# points, but they don't count towards this month's board. A reversal carries its original's campaign, so it
+# follows the same rule. Rows without a campaign (own posts, adjustments) count by when they were written.
+# People whose month nets to zero or less are left out. Names and emails come from the identity context, as the
+# full rebuild does.
 #
 # + db - Client
 # + monthStart - The 1st, 00:00 UTC
@@ -437,8 +441,11 @@ public isolated function monthlyTotals(postgresql:Client db, time:Utc monthStart
         SELECT l.employee_id, e.display_name, e.email::text AS email, sum(l.points)::int AS total_points,
                max(l.created_at) AS last_activity_at
         FROM scoring_points_ledger l
+        LEFT JOIN campaign c ON c.id = l.campaign_id
         LEFT JOIN identity_employee e ON e.employee_id = l.employee_id
         WHERE l.created_at >= CAST(${startTs} AS timestamptz) AND l.created_at < CAST(${endTs} AS timestamptz)
+          AND (l.campaign_id IS NULL
+               OR (c.opens_at >= CAST(${startTs} AS timestamptz) AND c.opens_at < CAST(${endTs} AS timestamptz)))
         GROUP BY l.employee_id, e.display_name, e.email
         HAVING sum(l.points) > 0`);
     return from var r in rows
