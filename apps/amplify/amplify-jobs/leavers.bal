@@ -23,12 +23,17 @@
 // that answers with too few people, or a sweep that finds more leavers than `leaverMaxPerRun`, erases nobody and says why:
 // both look like a broken directory, not a company that lost people overnight.
 
+import amplify_common.crypto;
+import amplify_common.linkedin;
 import amplify_common.resilience;
+import amplify_common.types;
+import amplify_domain.connection;
 import amplify_domain.identity;
 import amplify_domain.store;
 
 import ballerina/http;
 import ballerina/log;
+import ballerina/time;
 import ballerinax/postgresql;
 
 # What the sweep does.
@@ -91,9 +96,21 @@ public type LeaverSweepReport record {|
     int erased;
     # Erases that failed (logged; the next sweep tries again)
     int failed;
+    # Leavers whose LinkedIn token was revoked at LinkedIn (or was already invalid there) before the erase
+    int revoked = 0;
+    # Leavers erased without a revoke because revoking isn't configured or the token didn't open
+    int revokeSkipped = 0;
+    # Leavers kept for the next sweep because LinkedIn couldn't confirm the revoke
+    int revokeDeferred = 0;
     # The first few candidates, in `DRY_RUN` and `ERASE`, so an operator can check them
     string[] sample;
 |};
+
+# What a revoke before the erase came to.
+# `REVOKED`: LinkedIn took the revoke, or said the token was already invalid. `NOTHING`: no live token to revoke.
+# `NOT_CONFIGURED`: revoking isn't set up, or the stored token didn't open, so the erase goes ahead without it.
+# `RETRY`: LinkedIn or the database couldn't confirm it; the person is kept for the next sweep.
+public type RevokeOutcome "REVOKED"|"NOTHING"|"NOT_CONFIGURED"|"RETRY";
 
 # What the sweep needs from the outside, so it can be tested without a directory or a database.
 public type LeaverPorts isolated object {
@@ -101,6 +118,8 @@ public type LeaverPorts isolated object {
     public isolated function directoryEmails() returns string[]|error;
     # Leavers among `emails`' complement, at most `limit` rows.
     public isolated function candidates(string[] emails, int graceDays, int 'limit) returns string[]|error;
+    # Revokes the employee's LinkedIn token at LinkedIn, before the erase deletes our copy.
+    public isolated function revokeLinkedIn(string employeeId) returns RevokeOutcome;
     # Erases one employee.
     public isolated function erase(string employeeId) returns error?;
     # Employees Amplify holds data for (not yet erased), the base of the percentage cap.
@@ -176,7 +195,19 @@ public isolated function sweepLeavers(LeaverPorts ports, SweepConfig cfg) return
         log:printInfo("Leaver sweep (dry run)", candidates = found.length());
         return report;
     }
+    // Revoke first (security review): erasing only deletes our copy, and the token would stay valid at LinkedIn
+    // until it expires. A revoke LinkedIn can't confirm keeps the person for tomorrow's sweep, inside the grace period.
     foreach string employeeId in found {
+        RevokeOutcome revoke = ports.revokeLinkedIn(employeeId);
+        if revoke == "RETRY" {
+            report.revokeDeferred += 1;
+            continue;
+        }
+        if revoke == "REVOKED" {
+            report.revoked += 1;
+        } else if revoke == "NOT_CONFIGURED" {
+            report.revokeSkipped += 1;
+        }
         error? erased = ports.erase(employeeId);
         if erased is error {
             report.failed += 1;
@@ -185,7 +216,16 @@ public isolated function sweepLeavers(LeaverPorts ports, SweepConfig cfg) return
             report.erased += 1;
         }
     }
-    log:printInfo("Leaver sweep done", erased = report.erased, failed = report.failed, directory = report.directorySize);
+    if report.revokeSkipped > 0 {
+        log:printWarn("Leaver sweep erased tokens without revoking them at LinkedIn; set linkedinClientSecret on amplify-jobs",
+                revokeSkipped = report.revokeSkipped);
+    }
+    if report.revokeDeferred > 0 {
+        log:printWarn("Leaver sweep kept leavers for the next sweep: LinkedIn did not confirm the revoke",
+                revokeDeferred = report.revokeDeferred);
+    }
+    log:printInfo("Leaver sweep done", erased = report.erased, failed = report.failed, revoked = report.revoked,
+            directory = report.directorySize);
     return report;
 }
 
@@ -228,6 +268,49 @@ isolated class ProductionLeaverPorts {
         identity:leaverCandidates(self.db, emails, graceDays, 'limit);
 
     public isolated function knownEmployees() returns int|error => identity:countEmployees(self.db);
+
+    public isolated function revokeLinkedIn(string employeeId) returns RevokeOutcome {
+        connection:LinkedInConnection|error? c =
+            (new connection:PgConnectionRepository(self.db)).findByEmployee(employeeId, types:LINKEDIN);
+        if c is error {
+            log:printWarn("Leaver revoke: connection unreadable", resilience:loggable(c));
+            return "RETRY";
+        }
+        connection:TokenRef? ref = c is () ? () : c.currentToken;
+        if c is () || c.removedAt !is () || ref is () || time:utcDiffSeconds(c.accessExpiresAt, time:utcNow()) <= 0d {
+            return "NOTHING";
+        }
+        linkedin:ProviderAdapter? adapter = linkedInAdapter;
+        crypto:TokenCipher? sealer = tokenCipher;
+        if adapter is () || sealer is () || linkedinClientSecret.trim() == "" {
+            return "NOT_CONFIGURED";
+        }
+        connection:StoredToken|error? token = (new connection:PgTokenRepository(self.db)).find(ref);
+        if token is error {
+            log:printWarn("Leaver revoke: token unreadable", resilience:loggable(token));
+            return "RETRY";
+        }
+        if token is () {
+            return "NOTHING";
+        }
+        string|error bearer = connection:openToken(sealer, token);
+        if bearer is error {
+            // Can't open it, so can't revoke it; the erase still deletes our copy.
+            log:printWarn("Leaver revoke: stored token did not open; erasing without revoking");
+            return "NOT_CONFIGURED";
+        }
+        linkedin:ProviderError? revoked = adapter.revokeToken(bearer);
+        if revoked is () {
+            return "REVOKED";
+        }
+        linkedin:ProviderErrorCode errorCode = revoked.detail().code;
+        if errorCode == linkedin:UNAUTHORIZED || errorCode == linkedin:REJECTED {
+            return "REVOKED";
+        }
+        log:printWarn("Leaver revoke: LinkedIn did not confirm; keeping the leaver for the next sweep",
+                errorCode = errorCode);
+        return "RETRY";
+    }
 
     public isolated function erase(string employeeId) returns error? {
         json|error result = identity:eraseEmployee(self.db, employeeId, store:SYSTEM.actorId, "LEAVER_SWEEP");
