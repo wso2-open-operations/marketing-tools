@@ -61,6 +61,10 @@ configurable int linkedinMaxPostsPerDay = 1000;
 configurable int sharePublishGapMinutes = 10;
 # Most extra wait added to a paced post, minutes, so an employee's posts don't land at exact intervals.
 configurable int sharePublishJitterMinutes = 5;
+# The company page every campaign must belong to (same value as amplify-api's `wso2OrganizationUrn`). Before posting,
+# the worker re-checks the share request against its campaign, including this owner (security review: a database
+# writer could otherwise queue a share of any post).
+configurable string wso2OrganizationUrn = "urn:li:organization:1477";
 
 // ---- Novera (Google Chat assistant): the one announcement channel (M6a) -----------------------------
 

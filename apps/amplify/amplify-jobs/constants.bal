@@ -20,3 +20,5 @@ const string COMPONENT = "amplify-jobs";
 # `share_request.last_error_code` marker written just before the LinkedIn call. A row read back with it is
 # never posted again automatically: the previous attempt may already have posted.
 const string PUBLISH_IN_FLIGHT = "PUBLISH_IN_FLIGHT";
+# `lastErrorCode` of a share the worker refused because it no longer matches its campaign (shareMismatch).
+const string SHARE_CHECK_FAILED = "SHARE_CHECK_FAILED";

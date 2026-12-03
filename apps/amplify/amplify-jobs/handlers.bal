@@ -259,6 +259,16 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         // post. Posting again could duplicate it, so fail the row for an operator to reconcile by hand.
         return failed("a previous publish attempt may already have posted; manual review required");
     }
+    // The row is all the worker gets, so it re-checks it against its campaign before anything else (security
+    // review: a database writer, or a compromised amplify-api, could otherwise queue a share of any post with any
+    // text under an employee's name). amplify-api checked the same when the employee asked.
+    campaign:Campaign? c = check ctx.store.campaign(event.campaignId);
+    string? mismatch = shareMismatch(share, c, ctx.config.organizationUrn);
+    if mismatch is string {
+        log:printWarn("Share request does not match its campaign; not posting", reason = mismatch,
+                shareId = share.id, campaignId = event.campaignId, correlationId = ctx.correlationId);
+        return failShare(ctx, share, types:PROVIDER_REJECTED, SHARE_CHECK_FAILED, mismatch);
+    }
     // Pacing (pacing.bal): one post per employee per gap. Runs never overlap and handle rows one by one, so the
     // post an earlier row of this run made is already committed here. Waiting doesn't use up an attempt.
     decimal paceDelay = paceDelaySeconds(check ctx.store.lastPublishedAt(event.employeeId), ctx.now,
@@ -276,7 +286,6 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
     if token is () {
         return failShare(ctx, share, types:NEEDS_RECONNECT, (), "token row gone");
     }
-    campaign:Campaign? c = check ctx.store.campaign(event.campaignId);
 
     // Plaintext lives only in this frame, only for the call. Never logged.
     string|error bearer = connection:openToken(cipher, token);
@@ -414,6 +423,45 @@ isolated function withoutInFlight(sharing:ShareRequest share) returns sharing:Sh
     sharing:ShareRequest copy = {...share};
     copy.lastErrorCode = ();
     return copy;
+}
+
+# Why a queued share must not be posted, or `()` when it still matches its campaign: the campaign exists, belongs to
+# the configured company page and is not archived, the share targets the campaign's own post, it was requested inside
+# the campaign window (a share asked for while open may go out after the close, because of pacing and the ceilings),
+# and its commentary fits its kind. The reasons carry no personal data.
+#
+# + share - Queued share request
+# + c - Its campaign, `()` when the row is gone
+# + organizationUrn - The configured company page
+# + return - The reason, or `()`
+isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c, string organizationUrn) returns string? {
+    if c is () {
+        return "campaign not found";
+    }
+    if c.ownerUrn != organizationUrn {
+        return "campaign is not owned by the configured page";
+    }
+    if c.archivedAt !is () {
+        return "campaign archived";
+    }
+    if share.targetResourceUrn != c.resourceUrn {
+        return "target is not the campaign's post";
+    }
+    if types:isBefore(share.requestedAt, c.opensAt) || !types:isBefore(share.requestedAt, c.closesAt) {
+        return "requested outside the campaign window";
+    }
+    string? commentary = types:trimToNil(share.commentary);
+    if types:hasCommentary(share.kind) {
+        if commentary is () {
+            return "commentary missing";
+        }
+        if commentary.length() > sharing:COMMENTARY_MAX_LENGTH {
+            return "commentary too long";
+        }
+    } else if commentary !is () {
+        return "commentary on a plain repost";
+    }
+    return ();
 }
 
 isolated function failShare(HandlerContext ctx, sharing:ShareRequest share, types:FailureReason reason, string? code,
