@@ -89,5 +89,7 @@ configurations:
       value: ""
     - name: BAL_CONFIG_VAR_AMPLIFYONNOVERA
       value: "true"
+    - name: BAL_CONFIG_VAR_PHASE3ENABLED
+      value: "false"
     - name: BAL_CONFIG_VAR_SHAREPUBLISHGAPMINUTES
       value: "10"
