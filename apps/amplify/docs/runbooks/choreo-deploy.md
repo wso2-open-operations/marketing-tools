@@ -204,3 +204,5 @@ Same names in two components (`DBHOST`, `DBPORT`, `DBNAME`, `DBUSER`, `DBPASSWOR
 ## Go-live config review (M10)
 
 No environment has `BAL_CONFIG_VAR_ENVIRONMENT=local`, `DEVLOCALJWTENABLED`, `CHATALLOWINSECUREHTTP` or a LinkedIn Mock URL in prod. `scripts/check-descriptors.sh` passes.
+
+**Phase 2–4 release switch ([ADR-049](../../architecture/decisions/ADR-049-phase-2-4-release-switch.md)).** Set `BAL_CONFIG_VAR_PHASE3ENABLED=true` on the Amplify Backend and Amplify Jobs in staging to test phases 2–4. Leave it unset in production until go-live: while it is off, the phase 2–4 API routes answer 404, their settings can't be changed, and the engagement sync, reach refresh and Coins jobs answer `SKIPPED`. The portal has its own flag for the screens.

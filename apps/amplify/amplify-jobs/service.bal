@@ -57,7 +57,8 @@ function init() returns error? {
 }
 service http:InterceptableService / on jobsListener {
 
-    public function createInterceptors() returns InternalKeyInterceptor => new;
+    // The key check first, then the phase 2-4 switch (ADR-049).
+    public function createInterceptors() returns [InternalKeyInterceptor, Phase3JobGate] => [new, new];
 
     # Liveness probe.
     #

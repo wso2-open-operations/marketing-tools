@@ -147,9 +147,10 @@ service http:InterceptableService / on apiListener {
 
     // Order matters: responses run back through the list, so the security headers (first) are added to
     // every response, including errors mapped by the two error interceptors, and the caller is authenticated
-    // before the body limit answers.
-    public function createInterceptors() returns [SecurityHeadersInterceptor, ResponseErrorMapper, AuthInterceptor,
-            BodyLimitInterceptor, RequestErrorMapper] => [new, new, new, new, new];
+    // before the body limit answers. The phase 2-4 route gate answers before authentication, so a route that is
+    // off looks like one that does not exist (ADR-049).
+    public function createInterceptors() returns [SecurityHeadersInterceptor, ResponseErrorMapper, Phase3RouteGate,
+            AuthInterceptor, BodyLimitInterceptor, RequestErrorMapper] => [new, new, new, new, new, new];
 
     # Liveness probe.
     #

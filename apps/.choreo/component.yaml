@@ -177,6 +177,13 @@ configurations:
           displayName: Announce shares through Novera (true or false; default true)
           type: boolean
           required: false
+    # Release switch (ADR-049): phase 2-4 routes and jobs answer only when true. Staging true; production unset until go-live.
+    - name: BAL_CONFIG_VAR_PHASE3ENABLED
+      valueFrom:
+        configForm:
+          displayName: Phase 2–4 features (keep false in prod until go-live; default false)
+          type: boolean
+          required: false
     # Pacing: least minutes between two LinkedIn posts of the same employee (default 10; 0 = off).
     - name: BAL_CONFIG_VAR_SHAREPUBLISHGAPMINUTES
       valueFrom:
