@@ -54,6 +54,8 @@ type RunConfig record {|
     int publishGapSeconds = 0;
     # Most extra seconds added to a paced post
     int publishJitterSeconds = 0;
+    # Posts in the past hour above which a run warns (`postingAlert`); 0 = off
+    int linkedinPostsAlertPerHour = 0;
     # Novera card button URL template (`noveraButtonUrl`); empty = not configured
     string noveraButtonUrl;
     string? cardAvatarUrl = ();
@@ -87,6 +89,8 @@ type RunStore isolated object {
     isolated function settings() returns RunSettings|error;
     isolated function connectionSweep() returns ConnectionSweep|error;
     isolated function publishedToday(time:Utc now) returns int|error;
+    # Shares published since `since` (the posting-rate alert reads the past hour).
+    isolated function publishedSince(time:Utc since) returns int|error;
     # Store for one outbox row's writes, carrying its correlation id (audit and outbox rows).
     isolated function forRow(string correlationId, int topN) returns Store;
 };
@@ -169,6 +173,9 @@ isolated class PgRunStore {
         time:Utc dayStart = check time:utcFromString(time:utcToString(now).substring(0, 10) + "T00:00:00Z");
         return (check sharing:shareHealth(self.db, dayStart)).published;
     }
+
+    isolated function publishedSince(time:Utc since) returns int|error =>
+        (check sharing:shareHealth(self.db, since)).published;
 
     isolated function forRow(string correlationId, int topN) returns Store =>
         new PgStore(self.db, {actorId: store:SYSTEM.actorId, roles: store:SYSTEM.roles, correlationId}, topN);

@@ -50,6 +50,7 @@ isolated class MemRunStore {
     private final map<MemRow> rows = {};
     private int nextId = 1;
     private MemStore? domain = ();
+    private int postsLastHour = 0;
 
     isolated function attach(MemStore domain) {
         lock {
@@ -213,6 +214,21 @@ isolated class MemRunStore {
     isolated function connectionSweep() returns ConnectionSweep|error => {expiring: 0, needsReconnect: 0};
 
     isolated function publishedToday(time:Utc now) returns int|error => 0;
+
+    isolated function publishedSince(time:Utc since) returns int|error {
+        lock {
+            return self.postsLastHour;
+        }
+    }
+
+    # Sets what `publishedSince` reports (posting-rate alert tests).
+    #
+    # + posts - Shares published in the past hour
+    isolated function setPostsLastHour(int posts) {
+        lock {
+            self.postsLastHour = posts;
+        }
+    }
 
     isolated function forRow(string correlationId, int topN) returns Store => self.memStore();
 }
@@ -743,6 +759,8 @@ isolated class PanickingRunStore {
 
     isolated function publishedToday(time:Utc now) returns int|error => self.inner.publishedToday(now);
 
+    isolated function publishedSince(time:Utc since) returns int|error => self.inner.publishedSince(since);
+
     isolated function forRow(string correlationId, int topN) returns Store => self.inner.forRow(correlationId, topN);
 }
 
@@ -803,6 +821,8 @@ isolated class PublishedTodayRunStore {
     isolated function connectionSweep() returns ConnectionSweep|error => self.inner.connectionSweep();
 
     isolated function publishedToday(time:Utc now) returns int|error => self.published;
+
+    isolated function publishedSince(time:Utc since) returns int|error => self.inner.publishedSince(since);
 
     isolated function forRow(string correlationId, int topN) returns Store => self.inner.forRow(correlationId, topN);
 }

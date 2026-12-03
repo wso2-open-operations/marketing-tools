@@ -61,6 +61,9 @@ configurable int linkedinMaxPostsPerDay = 1000;
 configurable int sharePublishGapMinutes = 10;
 # Most extra wait added to a paced post, minutes, so an employee's posts don't land at exact intervals.
 configurable int sharePublishJitterMinutes = 5;
+# Posting-rate alert (security review): a warning log and `postingAlert` on the run report when more LinkedIn posts
+# than this went out in the past hour. The gauge `amplify_linkedin_posts_last_hour` is exported either way. 0 = off.
+configurable int linkedinPostsAlertPerHour = 150;
 
 // ---- Novera (Google Chat assistant): the one announcement channel (M6a) -----------------------------
 

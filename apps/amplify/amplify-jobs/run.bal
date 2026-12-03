@@ -47,6 +47,10 @@ type RunReport record {|
     int staleReleased;
     # LinkedIn posts made
     int linkedinPosts;
+    # LinkedIn posts published in the past hour, all runs together; -1 when it couldn't be read
+    int linkedinPostsLastHour = -1;
+    # True when `linkedinPostsLastHour` is over `linkedinPostsAlertPerHour`
+    boolean postingAlert = false;
     # Connection sweep (derived status)
     ConnectionSweep connections;
     # Breaker state per dependency at the end of the run
@@ -152,6 +156,7 @@ isolated function execute(Deps deps, string? correlationId) returns RunReport|er
     }
 
     report.linkedinPosts = budget.used();
+    checkPostingRate(deps, report);
     isolated function () returns map<string> breakers = deps.breakers;
     report.breakers = breakers();
     resilience:exportBreakerStates(COMPONENT, report.breakers);
@@ -159,7 +164,8 @@ isolated function execute(Deps deps, string? correlationId) returns RunReport|er
     log:printInfo("Run finished", runId = report.runId, correlationId = report.correlationId,
             claimed = report.claimed, succeeded = report.succeeded, retried = report.retried,
             deferred = report.deferred, failed = report.failed, staleReleased = report.staleReleased,
-            linkedinPosts = report.linkedinPosts, expiringConnections = report.connections.expiring,
+            linkedinPosts = report.linkedinPosts, linkedinPostsLastHour = report.linkedinPostsLastHour,
+            postingAlert = report.postingAlert, expiringConnections = report.connections.expiring,
             needsReconnect = report.connections.needsReconnect, breakers = report.breakers.toString(),
             durationMs = report.durationMs);
     return report;
@@ -213,4 +219,51 @@ isolated function settle(Deps deps, string runId, store:OutboxRow row, Outcome o
     }
     log:printDebug("Outbox row settled", outboxId = row.id, eventType = row.eventType, outcome = outcome.kind,
             attempts = row.attempts, note = note, correlationId = row.correlationId ?: runId);
+}
+
+// ---- Posting-rate alert (security review) -----------------------------------------------------------------
+
+# Least seconds between two posting-rate warnings, so a run every few minutes doesn't repeat the same one.
+const decimal POSTING_ALERT_LOG_INTERVAL_SECONDS = 900;
+
+isolated decimal postingAlertLoggedAt = -1000;
+
+# Whether the past hour's posts need someone's attention.
+#
+# + postsLastHour - Shares published in the past hour
+# + threshold - `linkedinPostsAlertPerHour`; 0 or less = off
+# + return - True when the threshold is on and exceeded
+isolated function isPostingAlerting(int postsLastHour, int threshold) returns boolean =>
+    threshold > 0 && postsLastHour > threshold;
+
+# Reads the past hour's posts, exports the gauge, and warns (throttled) when the rate is over the threshold. Never
+# fails the run: an unreadable count is logged and reported as -1.
+#
+# + deps - Run dependencies
+# + report - The run report to fill in
+isolated function checkPostingRate(Deps deps, RunReport report) {
+    int|error posts = deps.runStore.publishedSince(time:utcAddSeconds(time:utcNow(), -3600));
+    if posts is error {
+        log:printWarn("LinkedIn posting rate unreadable", resilience:loggable(posts));
+        return;
+    }
+    report.linkedinPostsLastHour = posts;
+    resilience:exportLinkedInPostsLastHour(COMPONENT, posts);
+    int threshold = deps.config.linkedinPostsAlertPerHour;
+    report.postingAlert = isPostingAlerting(posts, threshold);
+    if !report.postingAlert {
+        return;
+    }
+    decimal now = time:monotonicNow();
+    boolean warn = false;
+    lock {
+        if now - postingAlertLoggedAt >= POSTING_ALERT_LOG_INTERVAL_SECONDS {
+            postingAlertLoggedAt = now;
+            warn = true;
+        }
+    }
+    if warn {
+        log:printWarn("LinkedIn posting rate is over the alert threshold; check for misuse", postsLastHour = posts,
+                threshold = threshold, runId = report.runId);
+    }
 }
