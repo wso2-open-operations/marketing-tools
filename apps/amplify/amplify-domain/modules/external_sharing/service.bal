@@ -148,6 +148,23 @@ public isolated function markAmplified(ExternalShare claim, time:Utc now, types:
 isolated function utcDayStart(time:Utc now) returns time:Utc|error =>
     time:utcFromString(time:utcToString(now).substring(0, 10) + "T00:00:00Z");
 
+# The UTC day holding `t`, as `[start, next day's start)`.
+#
+# + t - A time on that day
+# + return - The day's bounds
+public isolated function utcDayOf(time:Utc t) returns [time:Utc, time:Utc]|error {
+    time:Utc 'start = check utcDayStart(t);
+    return ['start, time:utcAddSeconds('start, 86400)];
+}
+
+# The refusal when the claimant has used the day's own-post limit.
+#
+# + dailyLimit - The limit
+# + return - `DAILY_LIMIT_REACHED`
+public isolated function dailyLimitReached(int dailyLimit) returns types:DomainError =>
+    types:domainError(types:ERR_DAILY_LIMIT_REACHED,
+        string `You can submit up to ${dailyLimit} of your own posts a day. Try again tomorrow.`);
+
 // ---- Use cases ------------------------------------------------------------------------------------
 
 # Submits a claim (`POST /external-shares`). One claim per normalized URL and action, across everyone, and at
@@ -162,14 +179,11 @@ isolated function utcDayStart(time:Utc now) returns time:Utc|error =>
 public isolated function submitExternalShare(ExternalShareRepository repo, ExternalShareClaim claim, time:Utc now,
         int dailyLimit = 0) returns ExternalShare|error {
     ExternalShare share = check newExternalShare(claim, types:newUuidV7(), now);
-    if dailyLimit > 0 && check repo.submittedSince(claim.employeeId, check utcDayStart(now)) >= dailyLimit {
-        return types:domainError(types:ERR_DAILY_LIMIT_REACHED,
-                string `You can submit up to ${dailyLimit} of your own posts a day. Try again tomorrow.`);
-    }
     if check repo.isClaimed(share.evidence.normalized, share.action) {
         return evidenceAlreadyClaimed();
     }
-    check repo.insert(share, [externalShareSubmittedEvent(share)]);
+    // The limit is checked by the insert itself, atomically with it, on the UTC day of `share.createdAt` (`now`).
+    check repo.insert(share, [externalShareSubmittedEvent(share)], dailyLimit);
     return share;
 }
 
