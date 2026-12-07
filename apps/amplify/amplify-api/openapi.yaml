@@ -1022,6 +1022,25 @@ paths:
         "409": {$ref: "#/components/responses/Problem"}
         "422": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /admin/leaderboard/months/{month}:
+    get:
+      tags: [S5 Admin]
+      operationId: getLeaderboardMonth
+      x-access: CAN_ADMIN
+      description: "A closed calendar month's final company leaderboard (UTC), for screenshots and records. Summed from the points ledger with the Celebrate board's month rules and ranked the same way (dense rank by points; ties by earliest `reachedAt`, then name), so it matches the board as it stood when the month ended: later corrections are new ledger rows dated when they were written. Every person with points that month is listed. Months from `leaderboardHistoryFrom` (default 2026-10) up to last month; the current month answers 400 `INVALID_MONTH`. Each read writes a `LeaderboardMonthViewed` audit row. `Cache-Control: no-store`."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: month, in: path, required: true, schema: {type: string, pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"}, description: "YYYY-MM"}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LeaderboardMonth"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /admin/scheduler/sync:
     post:
       tags: [S5 Admin]
@@ -1118,7 +1137,7 @@ components:
             ALREADY_REVERSED, CANNOT_REVERSE_REVERSAL, INVALID_LEDGER_REFERENCE, TEAM_SCOPE,
             ANNOUNCEMENT_NOT_FAILED, UNKNOWN_SETTING, INVALID_SETTING, SCHEDULER_UNAVAILABLE, INVALID_EMPLOYEE_ID,
             INVALID_EMAIL, INVALID_MEMBER_URN, INVALID_POST_URN, INVALID_UUID, SHARE_NOT_QUEUED, PAID_NOT_ALLOWED,
-            ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS]
+            ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS, INVALID_MONTH]
         detail: {type: string, nullable: true}
         correlationId: {type: string, nullable: true}
     HealthStatus:
@@ -1454,6 +1473,26 @@ components:
         createdAt: {type: string, format: date-time}
         status: {type: string, nullable: true, enum: [HELD, PAID, null]}
 
+    LeaderboardMonth:
+      type: object
+      required: [month, monthStart, monthEnd, generatedAt, people, entries]
+      properties:
+        month: {type: string, description: "YYYY-MM"}
+        monthStart: {type: string, format: date-time, description: "The 1st 00:00 UTC"}
+        monthEnd: {type: string, format: date-time, description: "The next 1st 00:00 UTC (exclusive)"}
+        generatedAt: {type: string, format: date-time}
+        people: {type: integer, description: "People with points that month"}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [rank, displayName, email, points, reachedAt]
+            properties:
+              rank: {type: integer}
+              displayName: {type: string}
+              email: {type: string, nullable: true}
+              points: {type: integer}
+              reachedAt: {type: string, format: date-time, nullable: true, description: "The person's latest points entry that month; ties on points are ordered by it, earliest first"}
     LeaderboardTop:
       type: object
       required: [period, topN, generatedAt, company, me]
@@ -1684,6 +1723,9 @@ components:
         status: {type: string, enum: [NONE, QUEUED, SENT, FAILED], description: "NONE = no announcement row yet"}
         attempts: {type: integer, nullable: true, description: "Outbox attempts so far while QUEUED (the retry the worker is on); null otherwise"}
         sentAt: {type: string, format: date-time, nullable: true}
+        recipients: {type: integer, nullable: true, description: "DMs Novera sent the card to, from its last seen count; null until counted (V023)"}
+        seen: {type: integer, nullable: true, description: "Of those, people who have read their chat past the card (Google Chat read state); null until counted"}
+        seenCheckedAt: {type: string, format: date-time, nullable: true, description: "When Novera last counted; refreshed on each amplify-jobs run (every 5 minutes by default) for 14 days after sending"}
     DashboardCampaignRow:
       type: object
       required: [campaignId, title, categoryCode, categoryLabel, isPriority, opensAt, closesAt, reposts, repostsWithCommentary]

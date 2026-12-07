@@ -1,0 +1,12 @@
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: amplify-backend
+endpoints:
+- name: amplify-api
+  displayName: Amplify Backend
+  port: 9090
+  type: HTTP
+  basePath: /
+  visibility:
+  - namespace
+  schemaFile: amplify-api/openapi.yaml

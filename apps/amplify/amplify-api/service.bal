@@ -147,9 +147,10 @@ service http:InterceptableService / on apiListener {
 
     // Order matters: responses run back through the list, so the security headers (first) are added to
     // every response, including errors mapped by the two error interceptors, and the caller is authenticated
-    // before the body limit answers.
-    public function createInterceptors() returns [SecurityHeadersInterceptor, ResponseErrorMapper, AuthInterceptor,
-            BodyLimitInterceptor, RequestErrorMapper] => [new, new, new, new, new];
+    // before the body limit answers. The phase 2-4 route gate answers before authentication, so a route that is
+    // off looks like one that does not exist (ADR-049).
+    public function createInterceptors() returns [SecurityHeadersInterceptor, ResponseErrorMapper, Phase3RouteGate,
+            AuthInterceptor, BodyLimitInterceptor, RequestErrorMapper] => [new, new, new, new, new, new];
 
     # Liveness probe.
     #
@@ -759,6 +760,16 @@ service http:InterceptableService / on apiListener {
     resource function put admin/settings(http:RequestContext ctx, @http:Payload SettingChangesBody body)
             returns http:Response|ProblemResponse|error =>
         okJson(changeSettings(check principalOf(ctx), cid(ctx), body));
+
+    # A closed month's final company leaderboard, for admins (screenshots, records). Ranked like the Celebrate
+    # board in month scope; every read is audited.
+    #
+    # + ctx - Request context
+    # + month - `YYYY-MM`
+    # + return - The ranked month, or problem details (400 `INVALID_MONTH`)
+    resource function get admin/leaderboard/months/[string month](http:RequestContext ctx)
+            returns http:Response|ProblemResponse|error =>
+        monthBoard(check principalOf(ctx), cid(ctx), month, time:utcNow());
 
     # Converges the scheduler jobs to the schedule settings (ADR-026).
     #

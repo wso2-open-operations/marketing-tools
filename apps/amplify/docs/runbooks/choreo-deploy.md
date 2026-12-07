@@ -63,6 +63,7 @@ After each build, confirm the endpoint Choreo shows matches the descriptor (name
 
 1. **D1 Target.** Create the API Proxy with the Backend's **Organization URL** as its target (Backend Overview). A Project URL doesn't work: Choreo accepts it, but the gateway answers `503 No healthy upstream`, which is why the Backend endpoint is `Organization` (ADR-004 amendment 2026-11-03). The proxy stays the only *published* API.
 2. **D2** Import `amplify-api/openapi.yaml`; access mode as One WSO2 needs (External if the SPA calls it from the browser). Key manager: Asgardeo (identity-setup runbook A3–A6). **Check the access token carries `groups`, `email` and `name` before testing anything else** (identity-setup, "Token requirements"): without `groups` every user is a plain employee and New Post, Current Posts and the dashboards refuse them. Per-resource scopes from the `x-access` in the spec; rate limits per resource (shares, external shares tighter than reads).
+   After a release that adds a route (for example `GET /admin/leaderboard/months/{month}`), re-import `amplify-api/openapi.yaml` into the API proxy and redeploy it; until then the gateway rejects the new route.
 3. **D3** Turn on backend JWT so the Backend gets `x-jwt-assertion`; copy its JWKS/issuer/audience into C5.
 4. **D4** Security headers at the proxy too if supported (`nosniff`, CSP `upgrade-insecure-requests`, HSTS).
 5. **D5 WAF / egress.** If the org uses egress control, allow-list only `api.linkedin.com`, `www.linkedin.com`, `chat.googleapis.com` and the people-app connection's gateway host for this project. Attach the org WAF policy to the proxy if one exists.
@@ -204,3 +205,5 @@ Same names in two components (`DBHOST`, `DBPORT`, `DBNAME`, `DBUSER`, `DBPASSWOR
 ## Go-live config review (M10)
 
 No environment has `BAL_CONFIG_VAR_ENVIRONMENT=local`, `DEVLOCALJWTENABLED`, `CHATALLOWINSECUREHTTP` or a LinkedIn Mock URL in prod. `scripts/check-descriptors.sh` passes.
+
+**Phase 2–4 release switch ([ADR-049](../../architecture/decisions/ADR-049-phase-2-4-release-switch.md)).** Set `BAL_CONFIG_VAR_PHASE3ENABLED=true` on the Amplify Backend and Amplify Jobs in staging to test phases 2–4. Leave it unset in production until go-live: while it is off, the phase 2–4 API routes answer 404, their settings can't be changed, and the engagement sync, reach refresh and Coins jobs answer `SKIPPED`. The portal has its own flag for the screens.
