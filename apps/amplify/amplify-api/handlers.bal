@@ -496,7 +496,7 @@ isolated function claimExternalShare(auth:Principal p, string? correlationId, Ex
         returns http:StatusCodeResponse {
     do {
         string? campaignId = body.campaignId;
-        // The note's length is checked by the domain after trimming, as 400 `NOTE_TOO_LONG` (the documented code).
+        // The note's length is checked by the domain after trimming, as 422 `NOTE_TOO_LONG` (a domain input error).
         string evidenceUrl = check evidenceUrlOf(body);
         Settings settings = check loadSettings();
         external_sharing:ExternalShare claim = check external_sharing:submitExternalShare(

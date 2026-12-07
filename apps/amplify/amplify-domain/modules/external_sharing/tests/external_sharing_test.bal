@@ -245,6 +245,16 @@ function utcDayOfIsMidnightToMidnight() returns error? {
 }
 
 @test:Config
+function aClaimJustBeforeMidnightStaysOnItsDay() returns error? {
+    time:Utc lastInstant = check time:utcFromString("2026-11-25T23:59:59Z");
+    ExternalShare s = check newExternalShare(claim(), "x1", [lastInstant[0], 0.9999996d]);
+    test:assertEquals(time:utcToString(s.createdAt), "2026-11-25T23:59:59.999999Z", "cut to microseconds, never rounded up");
+    test:assertEquals(s.certifiedAt, s.createdAt);
+    [time:Utc, time:Utc] [dayStart, _] = check utcDayOf(s.createdAt);
+    test:assertEquals(time:utcToString(dayStart), "2026-11-25T00:00:00Z");
+}
+
+@test:Config
 function approveRejectAndSelfReview() returns error? {
     ExternalShare s = check newExternalShare(claim(), "x1", T0);
     test:assertEquals(code(approve(s, "emp-1", T0)), types:ERR_SELF_REVIEW, "can't review your own claim");
