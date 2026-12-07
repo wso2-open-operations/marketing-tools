@@ -261,6 +261,19 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         // post. Posting again could duplicate it, so fail the row for an operator to reconcile by hand.
         return failed("a previous publish attempt may already have posted; manual review required");
     }
+    // Spread (pacing.bal): each share waits for its own point in the campaign's spread window, so a burst of shares
+    // right after an announcement reaches LinkedIn as a trickle. Waiting doesn't use up an attempt. The campaign is
+    // read here only when the spread is on; otherwise right before the post, so a deferred share never reads it.
+    campaign:Campaign? c = ();
+    boolean campaignRead = false;
+    if ctx.config.spreadSeconds > 0 {
+        c = check ctx.store.campaign(event.campaignId);
+        campaignRead = true;
+    }
+    decimal spreadDelay = spreadDelaySeconds(c is () ? () : c.opensAt, ctx.now, ctx.config.spreadSeconds, share.id);
+    if spreadDelay > 0d {
+        return deferFor(spreadDelay, store:PACED_NOTE_PREFIX + "waiting for this share's turn in the campaign's spread");
+    }
     // Pacing (pacing.bal): one post per employee per gap. Runs never overlap and handle rows one by one, so the
     // post an earlier row of this run made is already committed here. Waiting doesn't use up an attempt.
     decimal paceDelay = paceDelaySeconds(check ctx.store.lastPublishedAt(event.employeeId), ctx.now,
@@ -278,7 +291,6 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
     if token is () {
         return failShare(ctx, share, types:NEEDS_RECONNECT, (), "token row gone");
     }
-    campaign:Campaign? c = check ctx.store.campaign(event.campaignId);
 
     // Plaintext lives only in this frame, only for the call. Never logged.
     string|error bearer = connection:openToken(cipher, token);
@@ -288,6 +300,9 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
             : retryLater("token could not be decrypted");
     }
     resealOnUse(ctx, cipher, token);
+    if !campaignRead {
+        c = check ctx.store.campaign(event.campaignId);
+    }
     // Taken only right before the call, so a share that never reaches LinkedIn doesn't use up the ceiling.
     if !ctx.budget.take() {
         return deferFor(ctx.config.deferSeconds, "LinkedIn post ceiling reached");
