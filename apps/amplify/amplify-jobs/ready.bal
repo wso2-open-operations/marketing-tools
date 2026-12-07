@@ -98,6 +98,10 @@ isolated function validateRunConfig(RunConfig cfg, decimal longestCallSeconds) r
     if cfg.linkedinMaxPostsPerRun < 0 || cfg.linkedinMaxPostsPerDay < 0 {
         return error("linkedinMaxPostsPerRun and linkedinMaxPostsPerDay must not be negative");
     }
+    if cfg.noveraStatsWindowDays < 1 || cfg.noveraStatsRefreshSeconds < 60 || cfg.noveraStatsBatch < 0 {
+        return error("noveraStatsWindowDays must be at least 1, noveraStatsRefreshSeconds at least 60 and "
+                + "noveraStatsBatch not negative");
+    }
     if cfg.publishGapSeconds < 0 || cfg.publishJitterSeconds < 0 {
         return error("sharePublishGapMinutes and sharePublishJitterMinutes must not be negative");
     }
