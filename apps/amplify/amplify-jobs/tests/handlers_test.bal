@@ -607,7 +607,13 @@ function sharesRightAfterTheCampaignOpensAreSpread() returns error? {
     // A campaign that opened a minute ago: its share waits for a point inside the two-hour window.
     string fresh = types:newUuidV7();
     w.mem.putCampaign(openCampaign(fresh, now, -60));
-    var freshShare = queuedShare(fresh, "emp-fresh", now);
+    // A fixed share id whose point is well inside the window (6445 s in), so the deferred path is asserted on every
+    // run. `spreadDelayPicksOnePointInTheWindowPerShare` covers a point that has already passed.
+    string freshId = "01938f2e-5b7c-7d1a-9e3f-4a6b8c0d2e4f";
+    test:assertTrue(spreadDelaySeconds(time:utcAddSeconds(now, -60), now, 7200, freshId) > 600d,
+            "the fixed id's point is inside the window");
+    sharing:ShareRequest freshShare = queuedShare(fresh, "emp-fresh", now);
+    freshShare.id = freshId;
     w.mem.putShare(freshShare);
     int freshRow = w.queue.enqueue(events:REPOST_REQUESTED, repostRequested(freshShare.id, fresh, "emp-fresh"));
     // A campaign that opened three hours ago: every point in its window has passed, so the share goes now.
@@ -620,18 +626,13 @@ function sharesRightAfterTheCampaignOpensAreSpread() returns error? {
     _ = check run(w);
     test:assertEquals(w.queue.statusOf(oldRow)[0], "DONE");
     test:assertEquals(w.linkedIn.postCount(), 1);
-    decimal delay = spreadDelaySeconds(time:utcAddSeconds(now, -60), now, 7200, freshShare.id);
-    if delay > 0d {
-        [string, int, string?] [status, attempts, note] = w.queue.statusOf(freshRow);
-        test:assertEquals(status, "PENDING");
-        test:assertEquals(attempts, 0, "waiting for the spread does not use up an attempt");
-        test:assertTrue(note is string && note.startsWith(store:PACED_NOTE_PREFIX),
-                "a spread wait is a paced wait, so the backlog alert ignores it");
-        decimal due = time:utcDiffSeconds(w.queue.dueAtOf(freshRow), now);
-        test:assertTrue(due > 0d && due <= 7200d, string `due inside the window, got ${due}`);
-    } else {
-        test:assertEquals(w.queue.statusOf(freshRow)[0], "DONE", "its point was in the first minute");
-    }
+    [string, int, string?] [status, attempts, note] = w.queue.statusOf(freshRow);
+    test:assertEquals(status, "PENDING");
+    test:assertEquals(attempts, 0, "waiting for the spread does not use up an attempt");
+    test:assertTrue(note is string && note.startsWith(store:PACED_NOTE_PREFIX),
+            "a spread wait is a paced wait, so the backlog alert ignores it");
+    decimal due = time:utcDiffSeconds(w.queue.dueAtOf(freshRow), now);
+    test:assertTrue(due > 0d && due <= 7200d, string `due inside the window, got ${due}`);
 }
 
 // ---- EngagementRecorded --------------------------------------------------------------------------

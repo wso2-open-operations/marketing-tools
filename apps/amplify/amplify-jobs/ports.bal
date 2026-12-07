@@ -173,11 +173,11 @@ isolated class PgRunStore {
 
     isolated function publishedToday(time:Utc now) returns int|error {
         time:Utc dayStart = check time:utcFromString(time:utcToString(now).substring(0, 10) + "T00:00:00Z");
-        return (check sharing:shareHealth(self.db, dayStart)).published;
+        return sharing:countPublishedSince(self.db, dayStart);
     }
 
     isolated function publishedSince(time:Utc since) returns int|error =>
-        (check sharing:shareHealth(self.db, since)).published;
+        sharing:countPublishedSince(self.db, since);
 
     isolated function forRow(string correlationId, int topN) returns Store =>
         new PgStore(self.db, {actorId: store:SYSTEM.actorId, roles: store:SYSTEM.roles, correlationId}, topN);

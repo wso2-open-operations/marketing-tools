@@ -265,6 +265,10 @@ function testShareRequestRetryAndPublishByJobs() returns error? {
     sharing:PublishResult published = check sharing:markPublished(retried, "urn:li:share:" + uniq(), conn.memberUrn,
             types:newUuidV7(), time:utcNow());
     check jobsRepo.recordPublish(published, retried.version);
+    int publishedThisWeek = check sharing:countPublishedSince(apiDb, weekAgo);
+    test:assertTrue(publishedThisWeek >= 1, "the share just published is counted");
+    test:assertEquals(publishedThisWeek, (check sharing:shareHealth(apiDb, weekAgo)).published,
+            "the posting caps' count agrees with the dashboard tile");
     string status = check jobsDb->queryRow(`SELECT status FROM sharing_share_request_v WHERE id = CAST(${req.id} AS uuid)`);
     test:assertEquals(status, "PUBLISHED");
     sharing:ShareRequest racedAfterPublish = check sharing:newShareRequest(snap, conn, {employeeId: emp, kind: types:REPOST},

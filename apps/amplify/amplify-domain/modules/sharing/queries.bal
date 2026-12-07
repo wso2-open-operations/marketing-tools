@@ -127,6 +127,19 @@ public isolated function shareHealth(postgresql:Client db, time:Utc since) retur
     return {queued: totals.queued, published: totals.published, failed: totals.failed, failedByReason};
 }
 
+# How many shares were published since a time (amplify-jobs' daily and hourly LinkedIn caps). One count, kept
+# apart from `shareHealth` so the caps don't depend on the dashboard tile's query.
+#
+# + db - Client
+# + since - Start of the window
+# + return - Shares with `published_at` at or after `since`, or an error
+public isolated function countPublishedSince(postgresql:Client db, time:Utc since) returns int|error {
+    string sinceText = time:utcToString(since);
+    return db->queryRow(`
+        SELECT count(*)::int FROM sharing_share_request
+        WHERE published_at >= CAST(${sinceText} AS timestamptz)`);
+}
+
 # When the employee's latest share was published (amplify-jobs paces each employee's posts on it).
 #
 # + db - Client

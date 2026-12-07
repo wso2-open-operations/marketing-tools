@@ -57,8 +57,9 @@ configurable int linkedinMaxPostsPerRun = 50;
 # LinkedIn posts per UTC day across runs, counted from published shares. Kept under LinkedIn's app limit (500 a
 # day on the development tier), so LinkedIn never has to refuse one with a 429.
 configurable int linkedinMaxPostsPerDay = 450;
-# LinkedIn posts in any rolling hour across runs, counted from published shares, so a day's posts spread over the
-# day instead of going out in one burst. 0 turns the hourly cap off.
+# LinkedIn posts in any rolling hour across runs, counted from published shares. It stops a burst inside the day;
+# at 60 it does not spread the daily cap evenly (that would take about 20 an hour, a PO and Marketing call).
+# 0 turns the hourly cap off.
 configurable int linkedinMaxPostsPerHour = 60;
 # Least time between two LinkedIn posts for the same employee, minutes (pacing.bal). Sharing many posts at once
 # still queues them all; they go out one at a time. 0 turns pacing off.
