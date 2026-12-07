@@ -93,5 +93,7 @@ configurations:
       value: "false"
     - name: BAL_CONFIG_VAR_NOVERASTATSREFRESHSECONDS
       value: "240"
+    - name: BAL_CONFIG_VAR_PHASE3ENABLED
+      value: "false"
     - name: BAL_CONFIG_VAR_SHAREPUBLISHGAPMINUTES
       value: "10"

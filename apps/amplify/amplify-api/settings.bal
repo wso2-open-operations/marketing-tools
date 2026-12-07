@@ -213,6 +213,9 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
 # + value - New value
 # + return - `()` when valid, else `[code, detail]`
 isolated function checkSettingChange(string key, json value) returns [string, string]? {
+    if isSwitchedOffSetting(key) {
+        return [UNKNOWN_SETTING, string `${key} can't be changed here`];
+    }
     SettingRule? rule = EDITABLE_SETTINGS[key];
     if rule is () {
         return [UNKNOWN_SETTING, string `${key} can't be changed here`];
