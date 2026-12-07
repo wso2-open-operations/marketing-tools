@@ -45,6 +45,7 @@ Route groups follow the tags in `openapi.yaml`. `EMPLOYEE` means any signed-in e
 | S6 Dashboards | `/dashboards/operations`, `/campaigns`, `/participation`, `/glance`, `/scorecard`, `/people/{employeeId}` | The `amplify_*` boards over one cached snapshot (ADR-036) | `CAN_DASHBOARD` | `dashboards.bal`, `dashboard_data.bal` |
 | | `GET /dashboards/export` | CSV export | `CAN_EXPORT` | `dashboards.bal` |
 | S5 Admin | `/admin/announcements`, `/admin/announcements/{id}/retry`, `/admin/settings` (GET, PUT) | Failed announcements and retry; read and change settings | `CAN_ADMIN` | `reads.bal`, `handlers.bal`, `settings.bal` |
+| | `/admin/leaderboard/months/{month}` | A closed month's final company leaderboard (`YYYY-MM`, from `leaderboardHistoryFrom`, default 2026-10), ranked like the Celebrate board; each read audited `LeaderboardMonthViewed` | `CAN_ADMIN` | `leaderboard_months.bal` |
 | | `POST /admin/scheduler/sync` | Push the schedule settings to the scheduler | `CAN_ADMIN` | `scheduler_sync.bal` |
 
 Every POST accepts `Idempotency-Key` (`idempotency.bal`, ADR-024): a repeat with the same key and body returns the stored response.

@@ -96,7 +96,8 @@ public final Rule[] & readonly ACTIVITY_MATRIX = [
     {method: "PUT", path: "/admin/settings", requires: CAN_ADMIN, capability: "admin.settings", useCase: "Optimistic lock; every editable key, the PO settings included"},
     {method: "GET", path: "/po/settings", requires: CAN_POINT_RULES, capability: "po.settings", useCase: "Coins rate and schedule, own-post daily limit"},
     {method: "PUT", path: "/po/settings", requires: CAN_POINT_RULES, capability: "po.settings", useCase: "Only PO_SETTINGS keys; optimistic lock; audited"},
-    {method: "POST", path: "/admin/scheduler/sync", requires: CAN_ADMIN, capability: "admin.settings", useCase: "Pushes the schedule settings to the scheduler (ADR-026)"}
+    {method: "POST", path: "/admin/scheduler/sync", requires: CAN_ADMIN, capability: "admin.settings", useCase: "Pushes the schedule settings to the scheduler (ADR-026)"},
+    {method: "GET", path: "/admin/leaderboard/months/{month}", requires: CAN_ADMIN, capability: "admin.leaderboard.history", useCase: "A closed month's final company leaderboard (YYYY-MM, from leaderboardHistoryFrom); audited"}
 ];
 
 # Capabilities checked inside a use case rather than per route. Reported by `GET /me` so the UI can
