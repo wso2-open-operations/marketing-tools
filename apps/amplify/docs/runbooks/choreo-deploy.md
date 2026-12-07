@@ -63,6 +63,7 @@ After each build, confirm the endpoint Choreo shows matches the descriptor (name
 
 1. **D1 Target.** Create the API Proxy with the Backend's **Organization URL** as its target (Backend Overview). A Project URL doesn't work: Choreo accepts it, but the gateway answers `503 No healthy upstream`, which is why the Backend endpoint is `Organization` (ADR-004 amendment 2026-11-03). The proxy stays the only *published* API.
 2. **D2** Import `amplify-api/openapi.yaml`; access mode as One WSO2 needs (External if the SPA calls it from the browser). Key manager: Asgardeo (identity-setup runbook A3–A6). **Check the access token carries `groups`, `email` and `name` before testing anything else** (identity-setup, "Token requirements"): without `groups` every user is a plain employee and New Post, Current Posts and the dashboards refuse them. Per-resource scopes from the `x-access` in the spec; rate limits per resource (shares, external shares tighter than reads).
+   After a release that adds a route (for example `GET /admin/leaderboard/months/{month}`), re-import `amplify-api/openapi.yaml` into the API proxy and redeploy it; until then the gateway rejects the new route.
 3. **D3** Turn on backend JWT so the Backend gets `x-jwt-assertion`; copy its JWKS/issuer/audience into C5.
 4. **D4** Security headers at the proxy too if supported (`nosniff`, CSP `upgrade-insecure-requests`, HSTS).
 5. **D5 WAF / egress.** If the org uses egress control, allow-list only `api.linkedin.com`, `www.linkedin.com`, `chat.googleapis.com` and the people-app connection's gateway host for this project. Attach the org WAF policy to the proxy if one exists.
@@ -156,7 +157,7 @@ Same names in two components (`DBHOST`, `DBPORT`, `DBNAME`, `DBUSER`, `DBPASSWOR
 | `CHATSPACE` | cfg | O | `Amplify Demo` locally; `dev-test` in Choreo dev | `club` |
 | `CHATCARDAVATARURL` | cfg | O | `https://fonts.gstatic.com/s/e/notoemoji/17.0/1f50a/72.png` | Same URL is fine; confirm |
 | `CHATDEFAULTIMAGEURL` | cfg | O | `https://raw.githubusercontent.com/BechtelCanDoIt/marketing-tools/5e5006aadd4a031021265342a20ff0fcda3102b7/apps/amplify/amplify-jobs/img/WSO2-Amplify-Poster-Default.png` (fork) | TBD, same file pinned to a commit in the WSO2-managed repo |
-| `SHAREPAGEBASEURL` | cfg | R | `https://one.wso2.com/amplify/celebrate` | TBD, the One WSO2 team confirms the prod Celebrate page |
+| `SHAREPAGEBASEURL` | cfg | R | `https://one.choreolabs.com/amplify/celebrate` | TBD, the One WSO2 team confirms the prod Celebrate page |
 | `NOVERANOTIFYURL` | cfg | O | `https://apis-stg.wso2.com/people-ops-suite/po-agent/v1.0/internal/notifications` (stg) | TBD, prod gateway URL of `POST /internal/notifications` (https) |
 | `NOVERATOKENURL` | cfg | O | `https://api.asgardeo.io/t/wso2/oauth2/token` (stg app) | TBD |
 | `NOVERACLIENTID` | cfg | O | stg application id (in `local/.env`) | TBD, a prod application subscribed to Novera's API |

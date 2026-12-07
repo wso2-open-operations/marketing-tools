@@ -102,6 +102,9 @@ isolated function validateRunConfig(RunConfig cfg, decimal longestCallSeconds) r
         return error("noveraStatsWindowDays must be at least 1, noveraStatsRefreshSeconds at least 60 and "
                 + "noveraStatsBatch not negative");
     }
+    if cfg.publishGapSeconds < 0 || cfg.publishJitterSeconds < 0 {
+        return error("sharePublishGapMinutes and sharePublishJitterMinutes must not be negative");
+    }
     if cfg.backoffBaseSeconds <= 0d || cfg.backoffMaxSeconds < cfg.backoffBaseSeconds || cfg.deferSeconds <= 0d {
         return error("backoffBaseSeconds and deferSeconds must be positive and backoffMaxSeconds >= backoffBaseSeconds");
     }

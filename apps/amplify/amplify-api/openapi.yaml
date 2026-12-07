@@ -3,7 +3,7 @@ info:
   title: Amplify API
   version: 1.0.0
   description: |
-    WSO2 Amplify phase 1 published API (M5). Reached only through the Choreo API proxy at the cell edge
+    Choreo Labs Amplify phase 1 published API (M5). Reached only through the Choreo API proxy at the cell edge
     (ADR-004); the proxy forwards the caller as a signed backend JWT in `x-jwt-assertion` (ADR-022).
 
     - Access: every operation names the grant it needs in `x-access` (`EMPLOYEE` = any signed-in
@@ -624,7 +624,7 @@ paths:
       tags: [S4 Recognition]
       operationId: getLeaderboardTop
       x-access: EMPLOYEE
-      description: "The Celebrate top three and the caller's own position, company wide. The scope is the `leaderboard.top_scope` setting: `MONTH` (default) covers the current calendar month, the 1st 00:00 UTC to the next 1st, summed from the points ledger; `ALL` is the all-time standings. Everyone with points this month is ranked (no minimum). Monthly totals are shared by every caller and kept in memory until points change: each request compares the `ALL` standing version, which every ledger write bumps, with the one the totals were read at, and reloads when it moved. `topBoardCacheSeconds` (default 2 hours) caps the reuse when nothing changes or the version can't be read; a failed reload serves the previous totals of the same month. `Cache-Control: private, no-cache`, so new points show on the next request after they are awarded. A repost is only accepted into a queue (`202`): its points, and the `ALL` standing version, change when Amplify Jobs publishes it, so a request made before that still returns the previous points. `me` comes from the same totals, so it matches the top three (ADR-037)."
+      description: "The Celebrate top three and the caller's own position, company wide. The scope is the `leaderboard.top_scope` setting: `MONTH` (default) covers the current calendar month, the 1st 00:00 UTC to the next 1st, summed from the points ledger; `ALL` is the all-time standings. Everyone with points this month is ranked (no minimum). Monthly totals are shared by every caller and kept in memory until points change: each request compares the `ALL` standing version, which every ledger write bumps, with the one the totals were read at, and reloads when it moved. `topBoardCacheSeconds` (default 2 hours) caps the reuse when nothing changes or the version can't be read; a failed reload serves the previous totals of the same month. `Cache-Control: private, no-cache`, so new points show on the next request after they are awarded. A repost is only accepted into a queue (`202`): its points, and the `ALL` standing version, change when Amplify Jobs publishes it, so a request made before that still returns the previous points. `me` comes from the same totals, so it matches the top three (ADR-037). People tied on points are listed by who reached them first (earliest `reachedAt`), then name."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
       responses:
@@ -961,6 +961,28 @@ paths:
         "404": {$ref: "#/components/responses/Problem"}
         "409": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /admin/announcements/{id}/send:
+    parameters: [{$ref: "#/components/parameters/CampaignId"}]
+    post:
+      tags: [S5 Admin]
+      operationId: sendAnnouncement
+      x-access: CAN_ADMIN
+      description: Queues the Novera announcement of an open post that has none yet (the Operations board's Not announced); the next Run sends it. A post whose announcement failed is retried instead (409 ANNOUNCEMENT_NOT_FAILED). Refused while `announcements.enabled` is false.
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AnnouncementSend"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "409": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /admin/settings:
     get:
       tags: [S5 Admin]
@@ -999,6 +1021,25 @@ paths:
         "403": {$ref: "#/components/responses/Problem"}
         "409": {$ref: "#/components/responses/Problem"}
         "422": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+  /admin/leaderboard/months/{month}:
+    get:
+      tags: [S5 Admin]
+      operationId: getLeaderboardMonth
+      x-access: CAN_ADMIN
+      description: "A closed calendar month's final company leaderboard (UTC), for screenshots and records. Summed from the points ledger with the Celebrate board's month rules and ranked the same way (dense rank by points; ties by earliest `reachedAt`, then name), so it matches the board as it stood when the month ended: later corrections are new ledger rows dated when they were written. Every person with points that month is listed. Months from `leaderboardHistoryFrom` (default 2026-10) up to last month; the current month answers 400 `INVALID_MONTH`. Each read writes a `LeaderboardMonthViewed` audit row. `Cache-Control: no-store`."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: month, in: path, required: true, schema: {type: string, pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"}, description: "YYYY-MM"}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LeaderboardMonth"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
   /admin/scheduler/sync:
     post:
@@ -1096,7 +1137,7 @@ components:
             ALREADY_REVERSED, CANNOT_REVERSE_REVERSAL, INVALID_LEDGER_REFERENCE, TEAM_SCOPE,
             ANNOUNCEMENT_NOT_FAILED, UNKNOWN_SETTING, INVALID_SETTING, SCHEDULER_UNAVAILABLE, INVALID_EMPLOYEE_ID,
             INVALID_EMAIL, INVALID_MEMBER_URN, INVALID_POST_URN, INVALID_UUID, SHARE_NOT_QUEUED, PAID_NOT_ALLOWED,
-            ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED]
+            ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS, INVALID_MONTH]
         detail: {type: string, nullable: true}
         correlationId: {type: string, nullable: true}
     HealthStatus:
@@ -1342,7 +1383,7 @@ components:
       properties:
         evidenceUrl: {type: string, minLength: 1, maxLength: 2048, description: "Any public HTTPS URL; never fetched. `lnkd.in` short links are refused (`INVALID_EVIDENCE_URL`): one post could otherwise be claimed twice"}
         activityId: {type: string, minLength: 1, maxLength: 100, pattern: "^[0-9]+$", description: "A LinkedIn post number (the activity id: the digits in `urn:li:activity:<number>` or `...-activity-<number>-...`). Amplify builds the canonical post URL from it, stores that as `evidenceUrl`, and so it collides with any other form of the same post (`EVIDENCE_ALREADY_CLAIMED`)"}
-        certified: {type: boolean, enum: [true], description: "\"I certify this is related to WSO2\" (must be true)"}
+        certified: {type: boolean, enum: [true], description: "\"I certify this is related to Choreo Labs\" (must be true)"}
         campaignId: {type: string, format: uuid}
     ExternalShare:
       type: object
@@ -1432,6 +1473,26 @@ components:
         createdAt: {type: string, format: date-time}
         status: {type: string, nullable: true, enum: [HELD, PAID, null]}
 
+    LeaderboardMonth:
+      type: object
+      required: [month, monthStart, monthEnd, generatedAt, people, entries]
+      properties:
+        month: {type: string, description: "YYYY-MM"}
+        monthStart: {type: string, format: date-time, description: "The 1st 00:00 UTC"}
+        monthEnd: {type: string, format: date-time, description: "The next 1st 00:00 UTC (exclusive)"}
+        generatedAt: {type: string, format: date-time}
+        people: {type: integer, description: "People with points that month"}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [rank, displayName, email, points, reachedAt]
+            properties:
+              rank: {type: integer}
+              displayName: {type: string}
+              email: {type: string, nullable: true}
+              points: {type: integer}
+              reachedAt: {type: string, format: date-time, nullable: true, description: "The person's latest points entry that month; ties on points are ordered by it, earliest first"}
     LeaderboardTop:
       type: object
       required: [period, topN, generatedAt, company, me]
@@ -1454,6 +1515,7 @@ components:
               points: {type: integer}
               rank: {type: integer}
               previousRank: {type: integer, nullable: true}
+              reachedAt: {type: string, format: date-time, nullable: true, description: "When the person reached these points: their latest points entry in the scope. Ties on points are ordered by it, earliest first. Only callers with `CAN_DASHBOARD` get a value; null for everyone else."}
         me: {$ref: "#/components/schemas/PersonalStanding"}
     Leaderboard:
       type: object
@@ -2019,6 +2081,12 @@ components:
         sentAt: {type: string, format: date-time, nullable: true}
         failedAt: {type: string, format: date-time, nullable: true}
         lastError: {type: string, nullable: true}
+    AnnouncementSend:
+      type: object
+      required: [campaignId, status]
+      properties:
+        campaignId: {type: string}
+        status: {type: string, enum: [QUEUED]}
     AnnouncementList:
       type: object
       required: [items]

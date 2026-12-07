@@ -56,6 +56,11 @@ configurable resilience:HttpResilience linkedinApiResilience = {};
 configurable int linkedinMaxPostsPerRun = 50;
 # LinkedIn posts per UTC day across runs, counted from published shares (app daily limit budget).
 configurable int linkedinMaxPostsPerDay = 1000;
+# Least time between two LinkedIn posts for the same employee, minutes (pacing.bal). Sharing many posts at once
+# still queues them all; they go out one at a time. 0 turns pacing off.
+configurable int sharePublishGapMinutes = 10;
+# Most extra wait added to a paced post, minutes, so an employee's posts don't land at exact intervals.
+configurable int sharePublishJitterMinutes = 5;
 
 // ---- Novera (Google Chat assistant): the one announcement channel (M6a) -----------------------------
 
@@ -89,7 +94,7 @@ configurable string noveraIconUrl = "";
 # image.
 configurable string noveraDefaultImageUrl = "";
 # The Novera card button's link (`BAL_CONFIG_VAR_NOVERABUTTONURL`): a URL template in which every `{campaignId}` is
-# replaced with the post's id, e.g. `https://one.wso2.com/amplify/celebrate?share={campaignId}` (the Celebrate page
+# replaced with the post's id, e.g. `https://one.choreolabs.com/amplify/celebrate?share={campaignId}` (the Celebrate page
 # with that post's share dialog). Must be https (http only with `noveraAllowInsecureHttp`) and contain
 # `{campaignId}`; checked at start-up. Empty = Novera button not configured: announcements wait, a card never goes
 # out without its button.

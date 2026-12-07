@@ -727,6 +727,21 @@ service http:InterceptableService / on apiListener {
                 isolated function() returns http:StatusCodeResponse => retryAnnouncement(p, c, idFinal));
     }
 
+    # Queues the Novera announcement of a post that has none yet.
+    #
+    # + ctx - Request context
+    # + req - Request
+    # + id - Campaign id
+    # + return - 202, or problem details
+    resource function post admin/announcements/[string id]/send(http:RequestContext ctx, http:Request req)
+            returns http:Response|error {
+        final auth:Principal & readonly p = (check principalOf(ctx)).cloneReadOnly();
+        final string? c = cid(ctx);
+        final string idFinal = id;
+        return idempotent(ctx, req, p, "/admin/announcements/" + id + "/send", (),
+                isolated function() returns http:StatusCodeResponse => sendAnnouncement(p, c, idFinal));
+    }
+
     # Settings.
     #
     # + ctx - Request context
@@ -744,6 +759,16 @@ service http:InterceptableService / on apiListener {
     resource function put admin/settings(http:RequestContext ctx, @http:Payload SettingChangesBody body)
             returns http:Response|ProblemResponse|error =>
         okJson(changeSettings(check principalOf(ctx), cid(ctx), body));
+
+    # A closed month's final company leaderboard, for admins (screenshots, records). Ranked like the Celebrate
+    # board in month scope; every read is audited.
+    #
+    # + ctx - Request context
+    # + month - `YYYY-MM`
+    # + return - The ranked month, or problem details (400 `INVALID_MONTH`)
+    resource function get admin/leaderboard/months/[string month](http:RequestContext ctx)
+            returns http:Response|ProblemResponse|error =>
+        monthBoard(check principalOf(ctx), cid(ctx), month, time:utcNow());
 
     # Converges the scheduler jobs to the schedule settings (ADR-026).
     #
