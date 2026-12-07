@@ -46,8 +46,21 @@ isolated class InMemoryExternalShares {
         }
     }
 
-    public isolated function insert(ExternalShare claim, events:OutboxEvent[] outbox) returns error? {
+    public isolated function insert(ExternalShare claim, events:OutboxEvent[] outbox, int dailyLimit = 0) returns error? {
+        [time:Utc, time:Utc] [dayStart, dayEnd] = check utcDayOf(claim.createdAt);
         lock {
+            if dailyLimit > 0 {
+                int n = 0;
+                foreach ExternalShare s in self.rows {
+                    if s.employeeId == claim.employeeId && time:utcDiffSeconds(s.createdAt, dayStart) >= 0d
+                            && time:utcDiffSeconds(dayEnd, s.createdAt) > 0d {
+                        n += 1;
+                    }
+                }
+                if n >= dailyLimit {
+                    return dailyLimitReached(dailyLimit);
+                }
+            }
             self.rows[claim.id] = claim.clone();
             self.outbox.push(...outbox.clone());
         }
@@ -176,6 +189,69 @@ function oneClaimPerUrlAcrossEmployees() returns error? {
     if second is types:DomainError {
         test:assertEquals(second.message(), "Someone else already submitted this url, contact PO Team for review");
     }
+}
+
+@test:Config
+function aNoteForTheReviewerIsTrimmedAndCapped() returns error? {
+    ExternalShareClaim withNote = claim();
+    withNote.note = "  About our new agent platform  ";
+    test:assertEquals((check newExternalShare(withNote, "x1", T0)).note, "About our new agent platform");
+    withNote.note = "   ";
+    test:assertEquals((check newExternalShare(withNote, "x1", T0)).note, (), "a blank note is no note");
+    test:assertEquals((check newExternalShare(claim(), "x1", T0)).note, (), "the note is optional");
+    string long = "";
+    foreach int i in 0 ..< NOTE_MAX_LENGTH + 1 {
+        long += "x";
+    }
+    withNote.note = long;
+    test:assertEquals(code(newExternalShare(withNote, "x1", T0)), types:ERR_NOTE_TOO_LONG);
+}
+
+@test:Config
+function dailySubmissionLimitCountsTodayOnly() returns error? {
+    InMemoryExternalShares repo = new;
+    time:Utc noon = check time:utcFromString("2026-11-25T12:00:00Z");
+    time:Utc lateYesterday = check time:utcFromString("2026-11-24T23:30:00Z");
+    // Yesterday's claim doesn't count toward today's limit.
+    _ = check submitExternalShare(repo, claim(url = "https://medium.com/@avery/one"), lateYesterday, 2);
+    _ = check submitExternalShare(repo, claim(url = "https://medium.com/@avery/two"), noon, 2);
+    _ = check submitExternalShare(repo, claim(url = "https://medium.com/@avery/three"), noon, 2);
+    ExternalShare|error fourth = submitExternalShare(repo, claim(url = "https://medium.com/@avery/four"), noon, 2);
+    test:assertEquals(code(fourth), types:ERR_DAILY_LIMIT_REACHED, "two today already");
+    test:assertEquals(code(submitExternalShare(repo, claim(employeeId = "emp-2", url = "https://medium.com/@avery/five"),
+            noon, 2)), "OK", "the limit is per employee");
+    test:assertEquals(code(submitExternalShare(repo, claim(url = "https://medium.com/@avery/six"), noon, 0)), "OK",
+            "0 turns the limit off");
+}
+
+@test:Config
+function dailySubmissionLimitIgnoresTheNextDay() returns error? {
+    InMemoryExternalShares repo = new;
+    time:Utc lateToday = check time:utcFromString("2026-11-25T23:59:59Z");
+    time:Utc earlyTomorrow = check time:utcFromString("2026-11-26T00:00:01Z");
+    // Two claims today, then one already written for tomorrow (a request that started just after midnight).
+    _ = check submitExternalShare(repo, claim(url = "https://medium.com/@avery/a"), lateToday, 3);
+    _ = check submitExternalShare(repo, claim(url = "https://medium.com/@avery/b"), lateToday, 3);
+    _ = check submitExternalShare(repo, claim(url = "https://medium.com/@avery/c"), earlyTomorrow, 3);
+    test:assertEquals(code(submitExternalShare(repo, claim(url = "https://medium.com/@avery/d"), lateToday, 3)), "OK",
+            "tomorrow's claim doesn't count toward today's limit");
+}
+
+@test:Config
+function utcDayOfIsMidnightToMidnight() returns error? {
+    [time:Utc, time:Utc] [s, e] = check utcDayOf(check time:utcFromString("2026-11-25T13:14:15Z"));
+    test:assertEquals(time:utcToString(s), "2026-11-25T00:00:00Z");
+    test:assertEquals(time:utcToString(e), "2026-11-26T00:00:00Z");
+}
+
+@test:Config
+function aClaimJustBeforeMidnightStaysOnItsDay() returns error? {
+    time:Utc lastInstant = check time:utcFromString("2026-11-25T23:59:59Z");
+    ExternalShare s = check newExternalShare(claim(), "x1", [lastInstant[0], 0.9999996d]);
+    test:assertEquals(time:utcToString(s.createdAt), "2026-11-25T23:59:59.999999Z", "cut to microseconds, never rounded up");
+    test:assertEquals(s.certifiedAt, s.createdAt);
+    [time:Utc, time:Utc] [dayStart, _] = check utcDayOf(s.createdAt);
+    test:assertEquals(time:utcToString(dayStart), "2026-11-25T00:00:00Z");
 }
 
 @test:Config

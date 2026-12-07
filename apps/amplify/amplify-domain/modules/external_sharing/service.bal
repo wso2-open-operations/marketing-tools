@@ -53,20 +53,28 @@ public isolated function newExternalShare(ExternalShareClaim claim, string id, t
         return types:domainError(types:ERR_CERTIFICATION_REQUIRED, "Please confirm this is related to Choreo Labs");
     }
     types:EvidenceUrl evidence = check types:parseEvidenceUrl(claim.evidenceUrl);
+    string? note = types:trimToNil(claim.note);
+    if note is string && note.length() > NOTE_MAX_LENGTH {
+        return types:domainError(types:ERR_NOTE_TOO_LONG,
+                string `The note for the reviewer must be at most ${NOTE_MAX_LENGTH} characters`);
+    }
+    // Stored at the column's precision, so the daily limit's UTC day and the saved `created_at` always agree.
+    time:Utc at = toMicroseconds(now);
     return {
         id,
         employeeId: claim.employeeId,
         campaignId: claim.campaignId,
         action: types:OWN_POST,
         evidence,
-        certifiedAt: now,
+        certifiedAt: at,
         decision: (),
         decidedBy: (),
         decidedAt: (),
         decisionReason: (),
         amplifiedAt: (),
-        createdAt: now,
-        version: 1
+        createdAt: at,
+        version: 1,
+        note
     };
 }
 
@@ -135,21 +143,56 @@ public isolated function markAmplified(ExternalShare claim, time:Utc now, types:
     return amplified;
 }
 
+# 00:00 UTC on the day of `now`.
+#
+# + now - Current time
+# + return - The start of that UTC day
+isolated function utcDayStart(time:Utc now) returns time:Utc|error =>
+    time:utcFromString(time:utcToString(now).substring(0, 10) + "T00:00:00Z");
+
+# The UTC day holding `t`, as `[start, next day's start)`.
+#
+# + t - A time on that day
+# + return - The day's bounds
+public isolated function utcDayOf(time:Utc t) returns [time:Utc, time:Utc]|error {
+    time:Utc 'start = check utcDayStart(t);
+    return ['start, time:utcAddSeconds('start, 86400)];
+}
+
+# Truncates a time to whole microseconds, the precision of a `timestamptz` column. Truncating, not rounding,
+# keeps a time just before midnight on its own day (Postgres would round it up into the next).
+#
+# + t - The time
+# + return - `t` with its fraction cut to six digits
+isolated function toMicroseconds(time:Utc t) returns time:Utc => [t[0], (t[1] * 1000000d).floor() / 1000000d];
+
+# The refusal when the claimant has used the day's own-post limit.
+#
+# + dailyLimit - The limit
+# + return - `DAILY_LIMIT_REACHED`
+public isolated function dailyLimitReached(int dailyLimit) returns types:DomainError =>
+    types:domainError(types:ERR_DAILY_LIMIT_REACHED,
+        string `You can submit up to ${dailyLimit} of your own posts a day. Try again tomorrow.`);
+
 // ---- Use cases ------------------------------------------------------------------------------------
 
-# Submits a claim (`POST /external-shares`). One claim per normalized URL and action, across everyone.
+# Submits a claim (`POST /external-shares`). One claim per normalized URL and action, across everyone, and at
+# most `dailyLimit` claims per employee per UTC day.
 #
 # + repo - External share repository
 # + claim - The claim
 # + now - Current time
-# + return - The pending claim, `EVIDENCE_ALREADY_CLAIMED`, another domain error, or a repository error
-public isolated function submitExternalShare(ExternalShareRepository repo, ExternalShareClaim claim, time:Utc now)
-        returns ExternalShare|error {
+# + dailyLimit - Claims one employee may submit per UTC day (`external_share.daily_limit`); 0 or less = no limit
+# + return - The pending claim, `EVIDENCE_ALREADY_CLAIMED`, `DAILY_LIMIT_REACHED`, another domain error, or a
+# repository error
+public isolated function submitExternalShare(ExternalShareRepository repo, ExternalShareClaim claim, time:Utc now,
+        int dailyLimit = 0) returns ExternalShare|error {
     ExternalShare share = check newExternalShare(claim, types:newUuidV7(), now);
     if check repo.isClaimed(share.evidence.normalized, share.action) {
         return evidenceAlreadyClaimed();
     }
-    check repo.insert(share, [externalShareSubmittedEvent(share)]);
+    // The limit is checked by the insert itself, atomically with it, on the UTC day of `share.createdAt` (`now`).
+    check repo.insert(share, [externalShareSubmittedEvent(share)], dailyLimit);
     return share;
 }
 

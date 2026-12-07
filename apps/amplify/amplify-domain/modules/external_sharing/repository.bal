@@ -22,6 +22,7 @@ import amplify_common.types;
 import amplify_domain.scoring;
 import amplify_domain.store;
 
+import ballerina/lang.runtime;
 import ballerina/time;
 import ballerinax/postgresql;
 
@@ -45,6 +46,7 @@ type ExternalShareRow record {|
     time:Utc? amplified_at;
     time:Utc created_at;
     int version;
+    string? note;
 |};
 
 # `ExternalShareRepository` over PostgreSQL.
@@ -68,7 +70,7 @@ public isolated class PgExternalShareRepository {
         ExternalShareRow|error row = self.db->queryRow(`
             SELECT id::text AS id, employee_id, campaign_id::text AS campaign_id, action, evidence_url,
                    evidence_url_submitted, evidence_host, provider, resource_urn, certified_at, decision, decided_by,
-                   decided_at, decision_reason, amplified_at, created_at, version
+                   decided_at, decision_reason, amplified_at, created_at, version, note
             FROM external_sharing_external_share WHERE id = CAST(${id} AS uuid)`);
         return toClaim(row);
     }
@@ -80,10 +82,10 @@ public isolated class PgExternalShareRepository {
         return claimed;
     }
 
-    public isolated function insert(ExternalShare claim, events:OutboxEvent[] outbox) returns error? {
+    public isolated function insert(ExternalShare claim, events:OutboxEvent[] outbox, int dailyLimit = 0) returns error? {
         final readonly & ExternalShare c = claim.cloneReadOnly();
         final readonly & events:OutboxEvent[] queued = outbox.cloneReadOnly();
-        error? result = store:inTransaction(isolated function () returns error? => self.insertTx(c, queued));
+        error? result = store:inTransaction(isolated function () returns error? => self.insertTx(c, queued, dailyLimit));
         if result is error && store:isUniqueViolation(result, "external_share_evidence_uk") {
             return evidenceAlreadyClaimed();
         }
@@ -156,21 +158,71 @@ public isolated class PgExternalShareRepository {
                 {status: before, version: old.version}));
     }
 
-    private isolated function insertTx(ExternalShare c, events:OutboxEvent[] outbox) returns error? {
+    private isolated function insertTx(ExternalShare c, events:OutboxEvent[] outbox, int dailyLimit) returns error? {
         transaction {
+            if dailyLimit > 0 {
+                check self.checkDailyLimit(c, dailyLimit);
+            }
             _ = check self.db->execute(`
                 INSERT INTO external_sharing_external_share (id, employee_id, campaign_id, action, evidence_url,
                     evidence_url_submitted, evidence_host, provider, resource_urn, certified_at, decision, decided_by,
-                    decided_at, decision_reason, amplified_at, created_at, version)
+                    decided_at, decision_reason, amplified_at, created_at, version, note)
                 VALUES (CAST(${c.id} AS uuid), ${c.employeeId}, CAST(${c.campaignId} AS uuid), ${c.action},
                     ${c.evidence.normalized}, ${c.evidence.submitted}, ${c.evidence.host}, ${c.evidence.provider},
                     ${c.evidence.resourceUrn}, CAST(${store:ts(c.certifiedAt)} AS timestamptz), ${c.decision}, ${c.decidedBy}, CAST(${store:ts(c.decidedAt)} AS timestamptz),
-                    ${c.decisionReason}, CAST(${store:ts(c.amplifiedAt)} AS timestamptz), CAST(${store:ts(c.createdAt)} AS timestamptz), ${c.version})`);
+                    ${c.decisionReason}, CAST(${store:ts(c.amplifiedAt)} AS timestamptz), CAST(${store:ts(c.createdAt)} AS timestamptz), ${c.version}, ${c.note})`);
             _ = check store:writeOutbox(self.db, outbox, self.actor.correlationId);
             check store:writeAudit(self.db, store:auditOf(self.actor, events:EXTERNAL_SHARE_SUBMITTED,
                     EXTERNAL_SHARE_TABLE, c.id, {evidenceHost: c.evidence.host}));
             check commit;
         }
+    }
+
+    // Counts the claimant's claims on the UTC day of `c.createdAt` under a per-employee advisory lock, so a second
+    // request from the same person waits until the first commits and then sees its row (any replica). The process
+    // already runs one transaction at a time (`store:inTransaction`); the lock arbitrates between processes.
+    private isolated transactional function checkDailyLimit(ExternalShare c, int dailyLimit) returns error? {
+        check lockDailyLimit(self.db, c.employeeId);
+        [time:Utc, time:Utc] [dayStart, dayEnd] = check utcDayOf(c.createdAt);
+        int submitted = check self.db->queryRow(`
+            SELECT count(*)::int FROM external_sharing_external_share
+            WHERE employee_id = ${c.employeeId}
+              AND created_at >= CAST(${store:ts(dayStart)} AS timestamptz)
+              AND created_at < CAST(${store:ts(dayEnd)} AS timestamptz)`);
+        if submitted >= dailyLimit {
+            fail dailyLimitReached(dailyLimit);
+        }
+    }
+}
+
+# Advisory lock class for the own-post daily limit (two-key form: this class and a hash of the employee id), apart
+# from the single-key locks (`store:RECOGNITION_LOCK_KEY`, the jobs run lock, the migrate lock).
+const int DAILY_LIMIT_LOCK_CLASS = 4242103;
+
+# Longest wait for the daily-limit lock, seconds: its holder keeps it for one count and one insert.
+const decimal DAILY_LIMIT_LOCK_WAIT_SECONDS = 2;
+
+# Takes the transaction-scoped daily-limit lock for one employee, released at commit or rollback. Polls
+# `pg_try_advisory_xact_lock` rather than blocking, for the same reason as `store:lockRecognition` (R-13).
+#
+# + db - Client, inside the caller's transaction
+# + employeeId - Claimant
+# + return - An error on failure, or when the lock stays busy for `DAILY_LIMIT_LOCK_WAIT_SECONDS`
+isolated transactional function lockDailyLimit(postgresql:Client db, types:EmployeeId employeeId) returns error? {
+    decimal waited = 0;
+    decimal pause = 0.005;
+    while true {
+        boolean acquired = check db->queryRow(
+            `SELECT pg_try_advisory_xact_lock(CAST(${DAILY_LIMIT_LOCK_CLASS} AS int), hashtext(${employeeId}))`);
+        if acquired {
+            return;
+        }
+        if waited >= DAILY_LIMIT_LOCK_WAIT_SECONDS {
+            return error("Another of your submissions is in progress; retry");
+        }
+        runtime:sleep(pause);
+        waited += pause;
+        pause = pause < 0.1d ? pause * 2 : 0.1d;
     }
 }
 
@@ -198,6 +250,7 @@ isolated function toClaim(ExternalShareRow|error row) returns ExternalShare|erro
         decisionReason: row.decision_reason,
         amplifiedAt: row.amplified_at,
         createdAt: row.created_at,
-        version: row.version
+        version: row.version,
+        note: row.note
     };
 }
