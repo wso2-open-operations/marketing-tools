@@ -58,19 +58,21 @@ public isolated function newExternalShare(ExternalShareClaim claim, string id, t
         return types:domainError(types:ERR_NOTE_TOO_LONG,
                 string `The note for the reviewer must be at most ${NOTE_MAX_LENGTH} characters`);
     }
+    // Stored at the column's precision, so the daily limit's UTC day and the saved `created_at` always agree.
+    time:Utc at = toMicroseconds(now);
     return {
         id,
         employeeId: claim.employeeId,
         campaignId: claim.campaignId,
         action: types:OWN_POST,
         evidence,
-        certifiedAt: now,
+        certifiedAt: at,
         decision: (),
         decidedBy: (),
         decidedAt: (),
         decisionReason: (),
         amplifiedAt: (),
-        createdAt: now,
+        createdAt: at,
         version: 1,
         note
     };
@@ -156,6 +158,13 @@ public isolated function utcDayOf(time:Utc t) returns [time:Utc, time:Utc]|error
     time:Utc 'start = check utcDayStart(t);
     return ['start, time:utcAddSeconds('start, 86400)];
 }
+
+# Truncates a time to whole microseconds, the precision of a `timestamptz` column. Truncating, not rounding,
+# keeps a time just before midnight on its own day (Postgres would round it up into the next).
+#
+# + t - The time
+# + return - `t` with its fraction cut to six digits
+isolated function toMicroseconds(time:Utc t) returns time:Utc => [t[0], (t[1] * 1000000d).floor() / 1000000d];
 
 # The refusal when the claimant has used the day's own-post limit.
 #
