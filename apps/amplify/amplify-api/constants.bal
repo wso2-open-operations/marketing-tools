@@ -95,6 +95,8 @@ const string TEAM_SCOPE = "TEAM_SCOPE";
 const string UNKNOWN_SETTING = "UNKNOWN_SETTING";
 # Setting value out of range.
 const string INVALID_SETTING = "INVALID_SETTING";
+# Past-month leaderboard: not `YYYY-MM`, not a closed month, or before `leaderboardHistoryFrom`.
+const string INVALID_MONTH = "INVALID_MONTH";
 
 // ---- M5: settings keys (config_app_setting) -------------------------------------------------------
 

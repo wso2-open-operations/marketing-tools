@@ -770,6 +770,16 @@ service http:InterceptableService / on apiListener {
             returns http:Response|ProblemResponse|error =>
         okJson(changeSettings(check principalOf(ctx), cid(ctx), body));
 
+    # A closed month's final company leaderboard, for admins (screenshots, records). Ranked like the Celebrate
+    # board in month scope; every read is audited.
+    #
+    # + ctx - Request context
+    # + month - `YYYY-MM`
+    # + return - The ranked month, or problem details (400 `INVALID_MONTH`)
+    resource function get admin/leaderboard/months/[string month](http:RequestContext ctx)
+            returns http:Response|ProblemResponse|error =>
+        monthBoard(check principalOf(ctx), cid(ctx), month, time:utcNow());
+
     # Converges the scheduler jobs to the schedule settings (ADR-026).
     #
     # + ctx - Request context
