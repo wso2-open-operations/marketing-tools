@@ -101,19 +101,15 @@ public type ExternalShareRepository isolated object {
     # + return - True if claimed, or an error
     public isolated function isClaimed(string normalizedUrl, types:ExternalAction action) returns boolean|error;
 
-    # How many claims the employee submitted at or after `since` (the daily submission limit).
-    #
-    # + employeeId - Claimant
-    # + since - Start of the window
-    # + return - The count, or an error
-    public isolated function submittedSince(types:EmployeeId employeeId, time:Utc since) returns int|error;
-
-    # Inserts a claim with its events. The unique key backs up `isClaimed` under a race.
+    # Inserts a claim with its events. The unique key backs up `isClaimed` under a race. With a daily limit, the
+    # claimant's claims on the UTC day of `claim.createdAt` are counted in the same transaction as the insert, under a
+    # per-employee lock, so two requests at once can't both pass the limit.
     #
     # + claim - New claim
     # + outbox - Events
-    # + return - `EVIDENCE_ALREADY_CLAIMED` on the unique key, or another error
-    public isolated function insert(ExternalShare claim, events:OutboxEvent[] outbox) returns error?;
+    # + dailyLimit - Claims one employee may submit per UTC day; 0 or less = no limit
+    # + return - `EVIDENCE_ALREADY_CLAIMED` on the unique key, `DAILY_LIMIT_REACHED`, or another error
+    public isolated function insert(ExternalShare claim, events:OutboxEvent[] outbox, int dailyLimit = 0) returns error?;
 
     # Updates a claim if its stored version still equals `expectedVersion`.
     #

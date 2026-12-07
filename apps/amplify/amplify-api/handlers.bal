@@ -496,7 +496,7 @@ isolated function claimExternalShare(auth:Principal p, string? correlationId, Ex
         returns http:StatusCodeResponse {
     do {
         string? campaignId = body.campaignId;
-        check maxLen(body.note, external_sharing:NOTE_MAX_LENGTH, "note");
+        // The note's length is checked by the domain after trimming, as 400 `NOTE_TOO_LONG` (the documented code).
         string evidenceUrl = check evidenceUrlOf(body);
         Settings settings = check loadSettings();
         external_sharing:ExternalShare claim = check external_sharing:submitExternalShare(

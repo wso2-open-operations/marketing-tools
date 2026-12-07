@@ -216,11 +216,16 @@ function testOwnPostNoteAndDailyLimit() returns error? {
     }
     http:Response tooLong = check send("POST", "/external-shares",
             {evidenceUrl: "https://dev.to/note-poster/long", certified: true, note: long}, token);
-    test:assertEquals(tooLong.statusCode, 400);
-    test:assertEquals(check codeIn(tooLong), "VALIDATION_FAILED");
+    test:assertEquals(tooLong.statusCode, 422, "a domain input error, like INVALID_EVIDENCE_URL");
+    test:assertEquals(check codeIn(tooLong), "NOTE_TOO_LONG", "the code the spec documents");
 
-    // The default daily limit is 3: two more go in, the fourth today is refused with 429.
-    foreach string slug in ["two", "three"] {
+    // 500 characters with padding around them: the length counts after trimming, so it goes in.
+    http:Response padded = check send("POST", "/external-shares",
+            {evidenceUrl: "https://dev.to/note-poster/two", certified: true, note: "  " + long.substring(1) + "  "}, token);
+    test:assertEquals(padded.statusCode, 201, "500 characters once trimmed");
+
+    // The default daily limit is 3: one more goes in, the fourth today is refused with 429.
+    foreach string slug in ["three"] {
         http:Response ok = check send("POST", "/external-shares",
                 {evidenceUrl: "https://dev.to/note-poster/" + slug, certified: true}, token);
         test:assertEquals(ok.statusCode, 201, slug);

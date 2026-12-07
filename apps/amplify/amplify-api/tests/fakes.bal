@@ -261,20 +261,22 @@ isolated class FakeExternalShares {
         }
     }
 
-    public isolated function submittedSince(types:EmployeeId employeeId, time:Utc since) returns int|error {
+    public isolated function insert(external_sharing:ExternalShare c, events:OutboxEvent[] outbox, int dailyLimit = 0)
+            returns error? {
+        [time:Utc, time:Utc] [dayStart, dayEnd] = check external_sharing:utcDayOf(c.createdAt);
         lock {
-            int n = 0;
-            foreach var c in self.rows {
-                if c.employeeId == employeeId && time:utcDiffSeconds(c.createdAt, since) >= 0d {
-                    n += 1;
+            if dailyLimit > 0 {
+                int n = 0;
+                foreach var r in self.rows {
+                    if r.employeeId == c.employeeId && time:utcDiffSeconds(r.createdAt, dayStart) >= 0d
+                            && time:utcDiffSeconds(dayEnd, r.createdAt) > 0d {
+                        n += 1;
+                    }
+                }
+                if n >= dailyLimit {
+                    return external_sharing:dailyLimitReached(dailyLimit);
                 }
             }
-            return n;
-        }
-    }
-
-    public isolated function insert(external_sharing:ExternalShare c, events:OutboxEvent[] outbox) returns error? {
-        lock {
             self.rows[c.id] = c.clone();
         }
     }
