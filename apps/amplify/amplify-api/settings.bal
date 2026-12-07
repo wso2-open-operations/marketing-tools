@@ -94,8 +94,10 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_RUN_ENABLED]: {kind: "boolean"},
     [SETTING_MAINTENANCE_SCHEDULE]: {kind: "schedule", min: 3600},
     [SETTING_EXTERNAL_SHARE_DAILY_LIMIT]: {kind: "int", min: 0, max: 50},
-    [SETTING_COIN_BLOCK_POINTS]: {kind: "int", min: 1, max: 100000},
-    [SETTING_COIN_BLOCK_COINS]: {kind: "int", min: 1, max: 100000},
+    // Tight on purpose: the PO team changes these without an admin, and one typo would mis-convert everyone's
+    // held points at the next run. The ratio is checked too (`coinRateProblem`): at most 1 Coin per point.
+    [SETTING_COIN_BLOCK_POINTS]: {kind: "int", min: 10, max: 10000},
+    [SETTING_COIN_BLOCK_COINS]: {kind: "int", min: 1, max: 1000},
     [SETTING_COIN_SCHEDULE]: {kind: "enum", values: ["MONTHLY", "WEEKLY", "DAILY"]},
     [SETTING_COIN_WALLETS_ENABLED]: {kind: "boolean"}
 };

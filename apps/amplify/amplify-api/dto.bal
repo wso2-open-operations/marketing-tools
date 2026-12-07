@@ -316,6 +316,8 @@ isolated function ledgerDtoForTeammate(types:LedgerEntry e) returns json {
     _ = row.remove("actorId");
     boolean byPo = e.sourceType == types:ADJUSTMENT || e.sourceType == types:REVERSAL;
     row["reason"] = byPo ? PO_ADJUSTMENT_LABEL : ();
+    // No status either: a missing one means "waiting for the PO team", which is the owner's and the PO's to see.
+    _ = row.remove("status");
     return row;
 }
 

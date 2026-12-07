@@ -646,6 +646,36 @@ function testReviewItemsAndHistoryRowsCarryWhatTheScreensShow() {
 }
 
 @test:Config
+function testATeammateSeesNoSettlementOrBalance() {
+    types:LedgerEntry e = {
+        reference: "R9", employeeId: "e1", campaignId: (), sourceType: types:ENGAGEMENT, action: types:REPOST,
+        points: 2, reason: (), reversesReference: (), actorId: "system", createdAt: [1760000000, 0], status: (),
+        sourceId: (), ruleId: (), correlationId: (), statusChangedAt: (), paidAt: (), coinReference: ()
+    };
+    map<json> row = <map<json>>historyItem(ledgerDtoForTeammate(e), e, {"R9": "REV-9"}, {}, false);
+    test:assertFalse(row.hasKey("settlement"), "under review is the owner's and the PO's to see");
+    test:assertFalse(row.hasKey("reversedBy"));
+    test:assertFalse(row.hasKey("status"));
+    test:assertEquals(row["points"], 2, "the points themselves stay visible");
+
+    test:assertEquals(settlementOf(types:HELD), "HELD");
+    test:assertEquals(settlementOf(types:PAID), "PAID");
+    test:assertEquals(settlementOf(()), "ACTION_REQUIRED");
+    test:assertEquals(heldOf({total: 10, held: -5, paid: 15, actionRequired: 0}), 0, "a reversal of paid points never shows as negative");
+}
+
+@test:Config
+function testTheCoinsRateIsCheckedAsAPair() {
+    Settings s = {coinBlockPoints: 100, coinBlockCoins: 10};
+    test:assertEquals(coinRateProblem([{key: "coin.block_coins", value: 100, expectedVersion: 1}], s), ());
+    test:assertTrue(coinRateProblem([{key: "coin.block_coins", value: 101, expectedVersion: 1}], s) is string);
+    test:assertTrue(coinRateProblem([{key: "coin.block_points", value: 9, expectedVersion: 1}], s) is string,
+            "shrinking the block below its Coins is caught too");
+    test:assertEquals(coinRateProblem([{key: "coin.block_points", value: 20, expectedVersion: 1},
+        {key: "coin.block_coins", value: 20, expectedVersion: 1}], s), (), "both in one save");
+}
+
+@test:Config
 function testCoinsProgressIsTheRestOfTheBlock() {
     Settings s = {coinBlockPoints: 100, coinBlockCoins: 10};
     json coins = coinsOf(s, {total: 1240, held: 1240, paid: 0, actionRequired: 0});

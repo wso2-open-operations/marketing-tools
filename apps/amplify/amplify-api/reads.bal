@@ -391,11 +391,17 @@ isolated function history(auth:Principal p, string? correlationId, string employ
         scoring:PointsSummary summary = check pointsSummary(target);
         map<string> reversals = check reversalsAmong(from types:LedgerEntry e in result.items select e.reference);
         map<string> titles = check campaignTitles(campaignIdsOf(result.items));
+        // Totals, settlement and reversals are the owner's and the PO team's only: a teammate sees the rows and
+        // points, never a colleague's balance or which rows are under review (threat model 5.4).
+        boolean full = own || adjuster;
         json[] items = from types:LedgerEntry e in result.items
             select historyItem(adjuster ? ledgerDto(e).toJson() : own ? ledgerDtoForSelf(e) : ledgerDtoForTeammate(e),
-                    e, reversals, titles);
+                    e, reversals, titles, full);
+        if !full {
+            return {employeeId: target, page, size, total: result.total, items};
+        }
         return {employeeId: target, page, size, total: result.total, totalPoints: summary.total,
-            heldPoints: summary.held, items};
+            heldPoints: heldOf(summary), items};
     } on fail error e {
         return failure(e, correlationId, "Points history");
     }
@@ -558,8 +564,9 @@ isolated function changeSettings(auth:Principal p, string? correlationId, Settin
         boolean topNChanged = false;
         foreach SettingChangeBody c in body.changes {
             if allowedKeys is string[] && allowedKeys.indexOf(c.key) is () {
-                // The PO team's endpoint: switches, limits and schedules are changed by an admin.
-                return forbidden(ROLE_NOT_PERMITTED, correlationId, string `${c.key} is changed by an admin`);
+                // The PO team's endpoint: switches, limits and schedules are changed by an admin. The key is not
+                // echoed back (it may not exist at all).
+                return forbidden(ROLE_NOT_PERMITTED, correlationId, "Not a PO-editable setting");
             }
             [string, string]? problemOf = checkSettingChange(c.key, c.value);
             if problemOf is [string, string] {
@@ -567,6 +574,10 @@ isolated function changeSettings(auth:Principal p, string? correlationId, Settin
             }
             topNChanged = topNChanged || c.key == SETTING_TOP_N;
             changes.push({key: c.key, value: c.value, expectedVersion: c.version});
+        }
+        string? rateProblem = coinRateProblem(changes, check loadSettings());
+        if rateProblem is string {
+            return unprocessable(INVALID_SETTING, rateProblem, correlationId);
         }
         check saveSettings(actorOf(p, correlationId), changes);
         if topNChanged {
@@ -682,16 +693,61 @@ isolated function campaignIdsOf(types:LedgerEntry[] rows) returns string[] {
 # + e - Ledger row
 # + reversals - Reversed reference -> reversal reference
 # + titles - Campaign id -> title
+# + full - Whether the caller is the owner or the PO team (settlement and reversals are theirs only)
 # + return - The row
-isolated function historyItem(json base, types:LedgerEntry e, map<string> reversals, map<string> titles) returns json {
+isolated function historyItem(json base, types:LedgerEntry e, map<string> reversals, map<string> titles,
+        boolean full = true) returns json {
     map<json> row = <map<json>>base;
     string? campaignId = e.campaignId;
     row["campaignTitle"] = campaignId is string ? titles[campaignId] : ();
-    row["reversedBy"] = reversals[e.reference];
-    types:LedgerStatus? status = e.status;
-    row["settlement"] = status is () ? "ACTION_REQUIRED" : status == types:PAID ? "PAID" : "HELD";
+    if full {
+        row["reversedBy"] = reversals[e.reference];
+        row["settlement"] = settlementOf(e.status);
+    }
     return row;
 }
+
+# The Coins rate after these changes, checked as a pair: a block never becomes more Coins than it has points. A
+# new rate applies at the next conversion to every held point (only whole blocks convert), so a typo here
+# would reach everyone.
+#
+# + changes - The changes asked for
+# + current - The settings in force
+# + return - The problem, or `()` when the rate is sane
+isolated function coinRateProblem(store:SettingChange[] changes, Settings current) returns string? {
+    int points = current.coinBlockPoints;
+    int coins = current.coinBlockCoins;
+    foreach store:SettingChange c in changes {
+        if c.key == SETTING_COIN_BLOCK_POINTS && c.value is int {
+            points = <int>c.value;
+        } else if c.key == SETTING_COIN_BLOCK_COINS && c.value is int {
+            coins = <int>c.value;
+        }
+    }
+    return coins > points ? string `A block of ${points} points can't become ${coins} Coins (at most 1 Coin per point)` : ();
+}
+
+# Where a row stands: `HELD` and `PAID` by name; no status (or any status added later) waits for the PO team,
+# so a new status never shows as "counts toward next Coins" by accident.
+#
+# + status - Ledger status
+# + return - `HELD`, `PAID` or `ACTION_REQUIRED`
+isolated function settlementOf(types:LedgerStatus? status) returns string {
+    if status == types:HELD {
+        return "HELD";
+    }
+    if status == types:PAID {
+        return "PAID";
+    }
+    return "ACTION_REQUIRED";
+}
+
+# Points not yet paid out, never below 0 (a reversal of already-paid points can take the raw sum negative; it
+# reduces the next conversion instead).
+#
+# + summary - Points summary
+# + return - Held points, at least 0
+isolated function heldOf(scoring:PointsSummary summary) returns int => summary.held < 0 ? 0 : summary.held;
 
 # A review item with who sent it (name and work email), when they are known.
 #
@@ -713,13 +769,13 @@ isolated function withClaimant(json base, identity:EmployeeMatch? person) return
 # + summary - The caller's points summary
 # + return - The block
 isolated function coinsOf(Settings settings, scoring:PointsSummary summary) returns json {
-    int held = summary.held < 0 ? 0 : summary.held;
+    int held = heldOf(summary);
     return {
         walletsEnabled: settings.coinWalletsEnabled,
         blockPoints: settings.coinBlockPoints,
         blockCoins: settings.coinBlockCoins,
         schedule: settings.coinSchedule,
-        heldPoints: summary.held,
+        heldPoints: held,
         pointsTowardNext: held % settings.coinBlockPoints,
         coinsReceived: 0
     };
@@ -741,6 +797,9 @@ isolated function pointValues(string? correlationId) returns json|ProblemRespons
             scoring:PointRule|types:DomainError current = scoring:ruleInForce(rules, r.action, now);
             if current is scoring:PointRule {
                 values[r.action] = current.points;
+            } else {
+                // Only future versions, say: the screen shows no value, so leave a trace of why.
+                log:printWarn("No point rule in force", action = r.action, correlationId = correlationId);
             }
         }
         return {values};

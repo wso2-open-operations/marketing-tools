@@ -274,6 +274,37 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
     test:assertEquals(bad.statusCode, 422, "values are checked like the admin's");
     http:Response employeeTry = check send("GET", "/po/settings", (), check employee("not-a-po"));
     test:assertEquals(employeeTry.statusCode, 403);
+
+    // A mixed batch (an allowed key and an admin's) changes nothing.
+    resetSync();
+    http:Response mixed = check send("PUT", "/po/settings", {changes: [{key: "coin.block_points", value: 50, version: 1},
+        {key: "run.enabled", value: false, version: 1}]}, token);
+    test:assertEquals(mixed.statusCode, 403);
+    test:assertEquals(check codeIn(mixed), "ROLE_NOT_PERMITTED");
+    test:assertEquals(takeEvents(), [], "nothing is saved");
+
+    // A rate of more Coins than points is refused, even split across two saves.
+    http:Response tooRich = check send("PUT", "/po/settings",
+            {changes: [{key: "coin.block_coins", value: 200, version: 1}]}, token);
+    test:assertEquals(tooRich.statusCode, 422, "100 points can't become 200 Coins");
+    test:assertEquals(check codeIn(tooRich), "INVALID_SETTING");
+
+    // A stale version is a 409.
+    setSaveConflicts(true);
+    http:Response stale = check send("PUT", "/po/settings",
+            {changes: [{key: "coin.block_points", value: 50, version: 1}]}, token);
+    setSaveConflicts(false);
+    test:assertEquals(stale.statusCode, 409);
+    test:assertEquals(check codeIn(stale), "VERSION_CONFLICT");
+
+    // The happy path: the new block size is what employees see on `/me/points`.
+    http:Response saved = check send("PUT", "/po/settings",
+            {changes: [{key: "coin.block_points", value: 50, version: 1}]}, token);
+    test:assertEquals(saved.statusCode, 200);
+    http:Response mine = check send("GET", "/me/points", (), check employee("rate-reader"));
+    test:assertEquals(check (check (check mine.getJsonPayload()).coins).blockPoints, 50);
+    resetSync();
+    forgetSettings();
 }
 
 // ---- Announcements -----------------------------------------------------------------------------------

@@ -413,5 +413,8 @@ isolated function employeesIn(types:EmployeeId[] ids) returns map<identity:Emplo
 # Every point rule version, for `GET /point-values`.
 #
 # + return - Rules, or an error
-isolated function pointRulesNow() returns scoring:PointRule[]|error =>
-    (check pointRuleRepository(store:SYSTEM)).all();
+isolated function pointRulesNow() returns scoring:PointRule[]|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check (check pointRuleRepository(store:SYSTEM)).all();
+    }
+}
