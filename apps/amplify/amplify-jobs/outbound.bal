@@ -96,7 +96,8 @@ isolated function productionDeps(PgRunStore db, PgRunLock lockDb) returns Deps =
     linkedIn: linkedInAdapter,
     cipher: tokenCipher,
     config: runConfig(),
-    breakers: breakerStates
+    breakers: breakerStates,
+    noveraStats: db
 };
 
 isolated function runConfig() returns RunConfig => {
@@ -110,9 +111,15 @@ isolated function runConfig() returns RunConfig => {
     deferSeconds,
     linkedinMaxPostsPerRun,
     linkedinMaxPostsPerDay,
+    linkedinMaxPostsPerHour,
     publishGapSeconds: sharePublishGapMinutes * 60,
     publishJitterSeconds: sharePublishJitterMinutes * 60,
+    spreadSeconds: shareSpreadMinutes * 60,
     noveraButtonUrl: noveraButtonUrl.trim(),
     cardAvatarUrl: noveraIconUrl.trim() == "" ? () : noveraIconUrl.trim(),
-    defaultImageUrl: noveraDefaultImageUrl.trim() == "" ? () : noveraDefaultImageUrl.trim()
+    defaultImageUrl: noveraDefaultImageUrl.trim() == "" ? () : noveraDefaultImageUrl.trim(),
+    noveraSeenStatsEnabled,
+    noveraStatsWindowDays,
+    noveraStatsRefreshSeconds,
+    noveraStatsBatch
 };

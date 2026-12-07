@@ -177,10 +177,50 @@ configurations:
           displayName: Announce shares through Novera (true or false; default true)
           type: boolean
           required: false
+    - name: BAL_CONFIG_VAR_NOVERASEENSTATSENABLED
+      valueFrom:
+        configForm:
+          displayName: "Novera seen counts: send each card's post id and copy Novera's count of who read it (true or false; default false). Turn on only after Novera supports it"
+          type: boolean
+          required: false
+    - name: BAL_CONFIG_VAR_NOVERASTATSREFRESHSECONDS
+      valueFrom:
+        configForm:
+          displayName: "Novera seen counts: least seconds between two counts of one card (default 240, so every 5-minute run; minimum 60)"
+          type: number
+          required: false
+    # Release switch (ADR-049): phase 2-4 routes and jobs answer only when true. Staging true; production unset until go-live.
+    - name: BAL_CONFIG_VAR_PHASE3ENABLED
+      valueFrom:
+        configForm:
+          displayName: Phase 2–4 features (keep false in prod until go-live; default false)
+          type: boolean
+          required: false
     # Pacing: least minutes between two LinkedIn posts of the same employee (default 10; 0 = off).
     - name: BAL_CONFIG_VAR_SHAREPUBLISHGAPMINUTES
       valueFrom:
         configForm:
           displayName: Minutes between one employee's LinkedIn posts (default 10, 0 = off)
+          type: number
+          required: false
+    # Spread: each campaign's reposts wait for a point inside this many minutes after it opens (default 120; 0 = off).
+    - name: BAL_CONFIG_VAR_SHARESPREADMINUTES
+      valueFrom:
+        configForm:
+          displayName: Minutes each campaign's LinkedIn posts are spread over after it opens (default 120, 0 = off)
+          type: number
+          required: false
+    # App ceilings on LinkedIn posts, counted from published shares. Keep the day under LinkedIn's app limit
+    # (500 a day on the development tier).
+    - name: BAL_CONFIG_VAR_LINKEDINMAXPOSTSPERDAY
+      valueFrom:
+        configForm:
+          displayName: Most LinkedIn posts per UTC day (default 450)
+          type: number
+          required: false
+    - name: BAL_CONFIG_VAR_LINKEDINMAXPOSTSPERHOUR
+      valueFrom:
+        configForm:
+          displayName: Most LinkedIn posts in any hour (default 60, 0 = off)
           type: number
           required: false

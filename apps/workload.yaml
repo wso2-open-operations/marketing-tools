@@ -1,0 +1,12 @@
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: amplify-jobs
+endpoints:
+- name: amplify-jobs
+  displayName: Amplify Jobs
+  port: 9091
+  type: HTTP
+  basePath: /
+  visibility:
+  - project
+  schemaFile: amplify/amplify-jobs/openapi.yaml

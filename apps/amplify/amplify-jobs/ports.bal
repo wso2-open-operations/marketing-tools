@@ -50,14 +50,27 @@ type RunConfig record {|
     decimal deferSeconds;
     int linkedinMaxPostsPerRun;
     int linkedinMaxPostsPerDay;
+    # LinkedIn posts in any rolling hour; 0 = no hourly cap
+    int linkedinMaxPostsPerHour = 0;
     # Least seconds between two posts of the same employee (pacing.bal); 0 = no pacing
     int publishGapSeconds = 0;
     # Most extra seconds added to a paced post
     int publishJitterSeconds = 0;
+    # Window after a campaign opens that its shares are spread over (pacing.bal); 0 = no spread
+    int spreadSeconds = 0;
     # Novera card button URL template (`noveraButtonUrl`); empty = not configured
     string noveraButtonUrl;
     string? cardAvatarUrl = ();
     string? defaultImageUrl = ();
+    # Send `reference` with each card and refresh Novera's seen counts (`noveraSeenStatsEnabled`). Off until Novera
+    # knows the field: an older Novera refuses the whole card
+    boolean noveraSeenStatsEnabled = false;
+    # Count only broadcasts sent this many days back or less (`noveraStatsWindowDays`)
+    int noveraStatsWindowDays = 14;
+    # Least time between two counts of one broadcast, seconds (`noveraStatsRefreshSeconds`)
+    int noveraStatsRefreshSeconds = 240;
+    # Most broadcasts counted per run (`noveraStatsBatch`)
+    int noveraStatsBatch = 20;
 |};
 
 # App settings a run reads once (`config_app_setting`).
@@ -87,6 +100,8 @@ type RunStore isolated object {
     isolated function settings() returns RunSettings|error;
     isolated function connectionSweep() returns ConnectionSweep|error;
     isolated function publishedToday(time:Utc now) returns int|error;
+    # LinkedIn posts published at or after `since` (the hourly cap counts the last hour)
+    isolated function publishedSince(time:Utc since) returns int|error;
     # Store for one outbox row's writes, carrying its correlation id (audit and outbox rows).
     isolated function forRow(string correlationId, int topN) returns Store;
 };
@@ -116,6 +131,15 @@ type Store isolated object {
     isolated function appendLedger(scoring:LedgerAppend append) returns boolean|error;
 };
 
+# Announcements' Novera seen counts: which are due, and saving one.
+type NoveraStatsStore isolated object {
+    isolated function noveraStatsDue(int windowDays, int refreshSeconds, int 'limit)
+        returns announcements:NoveraStatsTarget[]|error;
+    # `stats = ()`: Novera doesn't know the broadcast; only the time is kept.
+    isolated function saveNoveraStats(string campaignId, announcements:NoveraSeenStats? stats, time:Utc checkedAt)
+        returns error?;
+};
+
 # One run at a time across replicas.
 type RunLock isolated object {
     isolated function tryAcquire() returns boolean|error;
@@ -131,6 +155,8 @@ type Deps record {|
     crypto:TokenCipher? cipher;
     RunConfig config;
     isolated function () returns map<string> breakers;
+    # Where seen counts are read and saved; `()` = no refresh
+    NoveraStatsStore? noveraStats = ();
 |};
 
 // ---- PostgreSQL ------------------------------------------------------------------------------------
@@ -138,6 +164,7 @@ type Deps record {|
 # `RunStore` over the `amplify_jobs` client.
 isolated class PgRunStore {
     *RunStore;
+    *NoveraStatsStore;
 
     private final postgresql:Client db;
 
@@ -167,11 +194,21 @@ isolated class PgRunStore {
 
     isolated function publishedToday(time:Utc now) returns int|error {
         time:Utc dayStart = check time:utcFromString(time:utcToString(now).substring(0, 10) + "T00:00:00Z");
-        return (check sharing:shareHealth(self.db, dayStart)).published;
+        return sharing:countPublishedSince(self.db, dayStart);
     }
+
+    isolated function publishedSince(time:Utc since) returns int|error =>
+        sharing:countPublishedSince(self.db, since);
 
     isolated function forRow(string correlationId, int topN) returns Store =>
         new PgStore(self.db, {actorId: store:SYSTEM.actorId, roles: store:SYSTEM.roles, correlationId}, topN);
+
+    isolated function noveraStatsDue(int windowDays, int refreshSeconds, int 'limit)
+            returns announcements:NoveraStatsTarget[]|error =>
+        announcements:noveraStatsDue(self.db, windowDays, refreshSeconds, 'limit);
+
+    isolated function saveNoveraStats(string campaignId, announcements:NoveraSeenStats? stats, time:Utc checkedAt)
+            returns error? => announcements:saveNoveraStats(self.db, campaignId, stats, checkedAt);
 }
 
 # `Store` over the context repositories, acting as `system` with the row's correlation id.
