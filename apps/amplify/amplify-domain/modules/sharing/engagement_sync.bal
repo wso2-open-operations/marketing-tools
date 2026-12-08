@@ -49,8 +49,11 @@ public type Observed record {|
     string targetUrn;
     # Comment URN or reshare URN; `()` for a reaction (its id embeds the member URN, so it isn't kept)
     string? activityUrn = ();
-    # A reshare with the member's own words
+    # A reshare with any words
     boolean hasCommentary = false;
+    # A reshare's words, for the own-words check only (`SyncSettings.minOwnWords`): held in memory for the run, never
+    # stored or logged
+    string? commentary = ();
     # When it happened
     time:Utc occurredAt;
 |};
@@ -63,8 +66,10 @@ public type ObservedPage record {|
     int fetched;
 |};
 
-# Why the source stopped the sync. The cursors stay where they are; the next run carries on.
-public type SourceStop "RATE_LIMITED"|"UNAVAILABLE"|"UNAUTHORIZED"|"REJECTED";
+# Why the source stopped the sync. The cursors stay where they are; the next run carries on. `UNREADABLE` is per
+# post: the page token can't read that campaign's post (403, 404 or 400 on its reactions or comments). That campaign
+# is skipped and reported, and the run goes on with the others.
+public type SourceStop "RATE_LIMITED"|"UNAVAILABLE"|"UNAUTHORIZED"|"REJECTED"|"UNREADABLE";
 
 # Detail of a source failure.
 public type SourceErrorDetail record {|
@@ -113,6 +118,10 @@ public type SyncCampaign record {|
     time:Utc opensAt;
     # Window end
     time:Utc closesAt;
+    # Title, for the own-words check of a native reshare
+    string title = "";
+    # Summary, for the own-words check of a native reshare
+    string? summary = ();
 |};
 
 # What the sync reads and writes. Each method stays on its own context's tables.
@@ -177,6 +186,13 @@ public type SyncSettings record {|
     int notificationOverlapSeconds = 3600;
     # The first run reads share notifications back to the oldest open campaign, at most this long, seconds
     int firstLookbackSeconds = 2592000;
+    # Words of their own a native reshare needs to count as one with commentary, the same rule as the in-app share
+    # (`ownWordCount`); 0 = any words count
+    int minOwnWords = 0;
+    # Reactions and comments are read again from this many items before the saved offset. LinkedIn pages these finders
+    # by offset only, so a deleted earlier item would otherwise shift the next new one behind the cursor for good. The
+    # overlap is caught by the engagement unique keys and costs no extra call (each run reads at least one page anyway).
+    int cursorOverlap = 20;
 |};
 
 # How a run ended.
@@ -200,6 +216,8 @@ public type SyncReport record {|
     int alreadyRecorded = 0;
     # Items whose actor is no connected employee (or not a member), or outside the campaign window: dropped
     int dropped = 0;
+    # Campaigns skipped because the page token can't read their post (`UNREADABLE`); the others were synced
+    string[] unreadableCampaigns = [];
 |};
 
 // ---- Rules (pure) ---------------------------------------------------------------------------------
@@ -212,9 +230,10 @@ public type SyncReport record {|
 # + employeeId - The employee connected with it
 # + id - New UUIDv7
 # + now - Current time
+# + minOwnWords - Words of their own a reshare needs to count as one with commentary; 0 = any words
 # + return - The fact (`COMMUNITY_MANAGEMENT`, `API_SYNC`)
 public isolated function syncedEngagement(Observed observed, SyncCampaign campaign, types:MemberUrn memberUrn,
-        types:EmployeeId employeeId, string id, time:Utc now) returns Engagement => {
+        types:EmployeeId employeeId, string id, time:Utc now, int minOwnWords = 0) returns Engagement => {
     id,
     provider: types:LINKEDIN,
     providerApi: types:COMMUNITY_MANAGEMENT,
@@ -223,7 +242,7 @@ public isolated function syncedEngagement(Observed observed, SyncCampaign campai
     campaignId: campaign.id,
     actorMemberUrn: memberUrn,
     employeeId,
-    action: syncedAction(observed),
+    action: syncedAction(observed, campaign, minOwnWords),
     activityUrn: observed.kind == "REACTION" ? () : observed.activityUrn,
     occurredAt: observed.occurredAt,
     observedAt: now,
@@ -231,11 +250,16 @@ public isolated function syncedEngagement(Observed observed, SyncCampaign campai
     deletedAt: ()
 };
 
-# The action a synced item records: a reshare with words is `REPOST_COMMENTARY`, without `REPOST`.
+# The action a synced item records: a reshare with commentary is `REPOST_COMMENTARY`, without `REPOST`. With
+# `minOwnWords` set, a reshare counts as one with commentary only when its words hold that many of the employee's
+# own (`ownWordCount`, the in-app share's rule), so pasting the post's title back earns the plain repost points.
 #
 # + observed - The item
+# + campaign - Its campaign (title and summary), needed for the own-words check
+# + minOwnWords - Words of their own needed; 0 = any words count
 # + return - The action
-public isolated function syncedAction(Observed observed) returns types:EngagementAction {
+public isolated function syncedAction(Observed observed, SyncCampaign? campaign = (), int minOwnWords = 0)
+        returns types:EngagementAction {
     match observed.kind {
         "REACTION" => {
             return types:REACTION;
@@ -244,7 +268,12 @@ public isolated function syncedAction(Observed observed) returns types:Engagemen
             return types:COMMENT;
         }
     }
-    return observed.hasCommentary ? types:REPOST_COMMENTARY : types:REPOST;
+    if minOwnWords <= 0 || campaign is () {
+        return observed.hasCommentary ? types:REPOST_COMMENTARY : types:REPOST;
+    }
+    string? words = observed.commentary;
+    return words is string && ownWordCountOf(words, campaign.title, campaign.summary) >= minOwnWords
+        ? types:REPOST_COMMENTARY : types:REPOST;
 }
 
 # Whether an item falls inside its campaign's window.
@@ -290,6 +319,11 @@ public isolated function syncEngagement(EngagementSource linkedIn, SyncStore sto
     foreach SyncCampaign c in campaigns {
         foreach SyncEndpoint endpoint in <SyncEndpoint[]>[REACTIONS, COMMENTS] {
             SyncStatus? stop = check syncPost(linkedIn, store, settings, c, endpoint, now, report);
+            if stop == "UNREADABLE" {
+                // This post only: skip the campaign, report it, and carry on with the others.
+                report.unreadableCampaigns.push(c.id);
+                break;
+            }
             if stop is SyncStatus {
                 report.status = stop;
                 return report;
@@ -305,8 +339,11 @@ public isolated function syncEngagement(EngagementSource linkedIn, SyncStore sto
 
 isolated function syncPost(EngagementSource linkedIn, SyncStore store, SyncSettings settings, SyncCampaign c,
         SyncEndpoint endpoint, time:Utc now, SyncReport report) returns SyncStatus?|error {
-    string? saved = check store.cursor(c.resourceUrn, endpoint);
-    int offset = offsetOf(saved);
+    string? savedCursor = check store.cursor(c.resourceUrn, endpoint);
+    int saved = offsetOf(savedCursor);
+    // Start a little behind the saved offset: an earlier item deleted since the last run shifts everything after it
+    // back by one, which would otherwise hide the next new item behind the cursor.
+    int offset = saved > settings.cursorOverlap ? saved - settings.cursorOverlap : 0;
     foreach int _ in 0 ..< settings.maxPagesPerFinder {
         if !check store.takeCall(now, settings.dailyBudget) {
             return "BUDGET_REACHED";
@@ -318,7 +355,7 @@ isolated function syncPost(EngagementSource linkedIn, SyncStore store, SyncSetti
         if page is SourceError {
             return page.detail().reason;
         }
-        check recordAll(store, page.items, [c], now, report);
+        check recordAll(store, page.items, [c], settings, now, report);
         if page.fetched > 0 {
             offset += page.fetched;
             check store.saveCursor(c.resourceUrn, endpoint, offset.toString(), now);
@@ -358,7 +395,7 @@ isolated function syncReshares(EngagementSource linkedIn, SyncStore store, SyncS
         if page is SourceError {
             return page.detail().reason;
         }
-        check recordAll(store, page.items, campaigns, now, report);
+        check recordAll(store, page.items, campaigns, settings, now, report);
         offset += page.fetched;
         if page.fetched < settings.pageSize {
             break;
@@ -369,8 +406,8 @@ isolated function syncReshares(EngagementSource linkedIn, SyncStore store, SyncS
     return ();
 }
 
-isolated function recordAll(SyncStore store, Observed[] items, SyncCampaign[] campaigns, time:Utc now,
-        SyncReport report) returns error? {
+isolated function recordAll(SyncStore store, Observed[] items, SyncCampaign[] campaigns, SyncSettings settings,
+        time:Utc now, SyncReport report) returns error? {
     string[] members = [];
     foreach Observed o in items {
         if types:parseMemberUrn(o.actorUrn) is types:MemberUrn && members.indexOf(o.actorUrn) is () {
@@ -385,7 +422,7 @@ isolated function recordAll(SyncStore store, Observed[] items, SyncCampaign[] ca
             report.dropped += 1;
             continue;
         }
-        Engagement e = syncedEngagement(o, c, o.actorUrn, employeeId, types:newUuidV7(), now);
+        Engagement e = syncedEngagement(o, c, o.actorUrn, employeeId, types:newUuidV7(), now, settings.minOwnWords);
         if !check store.recordSynced(e, now) {
             report.alreadyRecorded += 1;
             continue;

@@ -42,6 +42,9 @@ const int DEFAULT_DAILY_CALL_BUDGET = 450;
 configurable int engagementPageSize = 50;
 # Most pages per post and finder in one sync run.
 configurable int engagementMaxPagesPerFinder = 10;
+# Words of their own a native reshare needs to count as one with commentary: the same rule and number as the in-app
+# share (amplify-api `commentaryMinOwnWords`). 0 = any words count.
+configurable int commentaryMinOwnWords = 5;
 
 # Returned when another sync holds the lock.
 type EngagementSyncSkipped record {|
@@ -128,8 +131,13 @@ isolated function runEngagementSync(EngagementStore st, linkedin:CommunityPort? 
                 pageUrn: org.orgUrn,
                 dailyBudget: settings.dailyBudget,
                 pageSize: engagementPageSize,
-                maxPagesPerFinder: engagementMaxPagesPerFinder
+                maxPagesPerFinder: engagementMaxPagesPerFinder,
+                minOwnWords: commentaryMinOwnWords
             }, now);
+    if report.unreadableCampaigns.length() > 0 {
+        log:printWarn("Engagement sync skipped campaigns whose post the page token can't read",
+                campaigns = report.unreadableCampaigns);
+    }
     return {status: report.status, tokenRefreshed: refreshed, sync: report};
 }
 
@@ -198,7 +206,7 @@ isolated class CommunitySource {
         linkedin:ReactionPage|linkedin:ProviderError page = self.community.listReactions(self.bearer, targetUrn, 'start,
                 count);
         if page is linkedin:ProviderError {
-            return sourceError(page);
+            return postError(page);
         }
         return {
             items: from linkedin:Reaction r in page.items
@@ -213,7 +221,7 @@ isolated class CommunitySource {
         linkedin:CommentPage|linkedin:ProviderError page = self.community.listComments(self.bearer, targetUrn, 'start,
                 count);
         if page is linkedin:ProviderError {
-            return sourceError(page);
+            return postError(page);
         }
         return {
             items: from linkedin:Comment c in page.items
@@ -235,10 +243,27 @@ isolated class CommunitySource {
             items: from linkedin:ShareNotification n in page.items
                 where n.action == "SHARE"
                 select {kind: "RESHARE", actorUrn: n.actorUrn, targetUrn: n.sourcePostUrn, activityUrn: n.activityUrn,
-                    hasCommentary: n.hasCommentary, occurredAt: sharing:fromEpochMillis(n.occurredAtMs)},
+                    hasCommentary: n.hasCommentary, commentary: n.text,
+                    occurredAt: sharing:fromEpochMillis(n.occurredAtMs)},
             fetched: page.fetched
         };
     }
+}
+
+# Why a failure on one post's reactions or comments stops the sync. A 403 (FORBIDDEN) or a 400/404 (REJECTED) there
+# means the page token can't read that post: `UNREADABLE`, and only that campaign is skipped. A refused token (401),
+# a rate limit or an outage still stops the run.
+#
+# + err - Provider error
+# + return - The source error
+isolated function postError(linkedin:ProviderError err) returns sharing:SourceError {
+    linkedin:ProviderErrorCode code = err.detail().code;
+    if code == linkedin:FORBIDDEN || code == linkedin:REJECTED {
+        log:printWarn("Engagement sync: the page token can't read a campaign post", errorCode = code,
+                httpStatus = err.detail().httpStatus);
+        return error sharing:SourceError("LinkedIn refused this post", reason = "UNREADABLE");
+    }
+    return sourceError(err);
 }
 
 # Why a provider failure stops the sync.
@@ -316,7 +341,8 @@ isolated class PgSyncStore {
     public isolated function openCampaigns(time:Utc now) returns sharing:SyncCampaign[]|error {
         campaign:OpenCampaign[] open = check campaign:openCampaignsOf(self.db, self.orgUrn, now);
         return from campaign:OpenCampaign c in open
-            select {id: c.id, resourceUrn: c.resourceUrn, opensAt: c.opensAt, closesAt: c.closesAt};
+            select {id: c.id, resourceUrn: c.resourceUrn, opensAt: c.opensAt, closesAt: c.closesAt, title: c.title,
+                summary: c.summary};
     }
 
     public isolated function employeesOf(string[] memberUrns) returns map<types:EmployeeId>|error =>

@@ -91,8 +91,11 @@ public type ShareNotification record {|
     string activityUrn;
     # Who reshared (`decoratedGeneratedActivity.share.owner`)
     string actorUrn;
-    # Whether the reshare carried the member's own words. Only this flag is kept, never the text
+    # Whether the reshare carried any words. Only this flag is stored, never the text
     boolean hasCommentary;
+    # The reshare's words, for the own-words check in the sync only: held in memory for the run, never stored or
+    # logged
+    string? text = ();
     # Page post that was reshared (`sourcePost`)
     string sourcePostUrn;
     # When, epoch milliseconds (`lastModifiedAt`)
@@ -477,6 +480,7 @@ isolated function parseShareNotifications(json body) returns NotificationPage|Pr
                 activityUrn: activity,
                 actorUrn: owner,
                 hasCommentary: text is string && text.trim().length() > 0,
+                text,
                 sourcePostUrn: sourcePost,
                 occurredAtMs: time
             });
