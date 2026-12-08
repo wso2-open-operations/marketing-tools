@@ -58,3 +58,22 @@ likely to leak. One shared key meant that leak opened `rebuild-recognition` and 
 - **Asgardeo client-credentials tokens considered and rejected for now.** The pinned scheduler image sends static headers and cannot
   fetch tokens, and a token-fetching sidecar is not worth building for a component that will be replaced. Revisit when the scheduler is
   replaced.
+
+## Amendment (2026-12-08): the scheduler key now opens the Phase 2 jobs
+
+Phase 2 added `POST /engagement/sync` and `POST /coins/convert` to the scheduler key (and Phase 4 adds
+`POST /reach/refresh`). The 2026-11-01 amendment accepted an unauthenticated scheduler because its key opened only
+bounded routes; that reasoning now has to hold for a route that moves Coins. It is kept, on these conditions:
+
+- **Every scheduler route is safe to call early, late or twice.** `/runs` and partition maintenance as before. The
+  engagement sync stops at `engagement.daily_call_budget`: an early or repeated call can use up the day's LinkedIn
+  budget (the sync then waits for the next day, no points are wrongly given), which is recorded as a residual. A
+  conversion pays only what the schedule would have paid, once per employee per period: one conversion at a time in
+  the process and across replicas, a carry can be used only once, and an unclear transfer answer is reconciled, never
+  resent (ADR-048 amendment 2026-12-08).
+- **`/maintenance/partitions` runs the leaver sweep** when `leaverSweepMode` is on. The scheduler key can therefore start
+  a sweep, but not more often than the sweep's own limits allow (grace days, trusted directory size, per-run and
+  percentage caps). The earlier claim that the key "cannot reach the leaver sweep" was wrong and is corrected in
+  `auth.bal`; only `POST /maintenance/leavers` and the recognition rebuild remain internal-key only.
+- **The scheduler's own API stays unauthenticated**, so anything that reaches it can also re-point or re-time these jobs.
+  This stays an open risk (AMP-R1, scheduler part) until the scheduler is replaced.

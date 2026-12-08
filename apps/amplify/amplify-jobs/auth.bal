@@ -22,9 +22,13 @@
 //
 // - `internalApiKey` opens every route. amplify-api uses it for its own triggers ("Save & Share Now").
 // - `schedulerApiKey` opens only `POST /runs`, `POST /maintenance/partitions`, `POST /engagement/sync` and
-//   `POST /coins/convert`. It is
-//   the key the scheduler holds (a static header on each registered job, and so also in the scheduler's own
-//   database), so a leak of it cannot reach the rebuild or the leaver sweep.
+//   `POST /coins/convert`. It is the key the scheduler holds (a static header on each registered job, and so also in
+//   the scheduler's own database, whose API has no authentication). A leak of it cannot reach the recognition rebuild
+//   or `POST /maintenance/leavers`, but it can run every route it opens at any time: `/maintenance/partitions` runs
+//   the leaver sweep when `leaverSweepMode` is on, `/engagement/sync` spends the day's LinkedIn call budget, and
+//   `/coins/convert` sends Coins. Each of those is safe to call early or twice (ADR-039 amendment 2026-12-08): the
+//   sweep has its own grace, size and percentage limits, the sync stops at the daily budget, and a conversion pays
+//   only what the schedule would have paid, once.
 
 import amplify_common.crypto;
 

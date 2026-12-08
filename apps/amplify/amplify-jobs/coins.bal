@@ -21,6 +21,7 @@
 
 import amplify_common.coins;
 import amplify_common.resilience;
+import amplify_domain.identity;
 import amplify_domain.scoring;
 import amplify_domain.store;
 
@@ -64,7 +65,60 @@ type CoinsSkipped record {|
 type CoinConversionStore isolated object {
     isolated function settings() returns scoring:CoinSettings|error;
     isolated function repository() returns scoring:CoinRepository;
+    # Employees (not erased) whose work email is not among `directoryEmails`.
+    isolated function employeesNotIn(string[] directoryEmails) returns string[]|error;
 };
+
+# Reads every work email the people directory lists now (the leaver sweep's reader); `()` when no directory is
+# configured.
+type DirectoryReader isolated function () returns string[]|error;
+
+isolated boolean coinsInProgress = false;
+
+# Takes the in-process conversion flag. The database lock alone does not stop two calls in this process: both share
+# the conversion's one-connection client, and a PostgreSQL session lock is re-entrant, so the second call would take
+# it too. `/runs` has the same flag.
+#
+# + return - True when taken; false when a conversion is already running here
+isolated function takeCoinsFlag() returns boolean {
+    lock {
+        if coinsInProgress {
+            return false;
+        }
+        coinsInProgress = true;
+        return true;
+    }
+}
+
+isolated function releaseCoinsFlag() {
+    lock {
+        coinsInProgress = false;
+    }
+}
+
+# The employees to pass over because the directory no longer lists them. No directory configured: nobody (logged, so
+# the gap shows). A directory that fails, or answers with fewer people than `leaverMinDirectorySize`, stops the run:
+# Coins are not sent on a guess about who still works here.
+#
+# + st - Database side
+# + directory - Directory reader, `()` when not configured
+# + return - Employee id -> true, or an error that skips the run
+isolated function notInDirectory(CoinConversionStore st, DirectoryReader? directory)
+        returns (readonly & map<boolean>)|error {
+    if directory is () {
+        log:printWarn("Coins conversion: no people directory configured; leavers are not passed over");
+        return {};
+    }
+    string[] emails = check directory();
+    if emails.length() < leaverMinDirectorySize {
+        return error(string `People directory listed ${emails.length()} people, fewer than ${leaverMinDirectorySize}`);
+    }
+    map<boolean> gone = {};
+    foreach string id in check st.employeesNotIn(emails) {
+        gone[id] = true;
+    }
+    return gone.cloneReadOnly();
+}
 
 # The Coins client, `()` when any of the URL, token endpoint or credentials is not set.
 #
@@ -100,11 +154,12 @@ isolated function splitScopes(string raw) returns string[] =>
 #
 # + st - Database side
 # + port - Coins service, `()` when not configured
+# + directory - People directory reader, `()` when not configured
 # + correlationId - Trigger correlation id, sent to the Coins service
 # + now - Run time
 # + return - The run report, a skip, or a database error
-isolated function runCoinConversion(CoinConversionStore st, coins:CoinsPort? port, string? correlationId,
-        time:Utc now) returns scoring:CoinRunReport|CoinsSkipped|error {
+isolated function runCoinConversion(CoinConversionStore st, coins:CoinsPort? port, DirectoryReader? directory,
+        string? correlationId, time:Utc now) returns scoring:CoinRunReport|CoinsSkipped|error {
     scoring:CoinSettings settings = check st.settings();
     if !settings.walletsEnabled {
         return <CoinsSkipped>{reason: scoring:RUN_WALLETS_OFF};
@@ -112,8 +167,31 @@ isolated function runCoinConversion(CoinConversionStore st, coins:CoinsPort? por
     if port is () {
         return <CoinsSkipped>{reason: "COINS_NOT_CONFIGURED"};
     }
-    return scoring:convertCoins(st.repository(), port, settings,
-            {maxSeconds: coinsMaxSeconds, reconcileAfterSeconds: coinsReconcileAfterSeconds, correlationId}, now);
+    (readonly & map<boolean>)|error gone = notInDirectory(st, directory);
+    if gone is error {
+        log:printWarn("Coins conversion skipped: the people directory could not be read", reason = gone.message(),
+                correlationId = correlationId);
+        return <CoinsSkipped>{reason: "DIRECTORY_UNAVAILABLE"};
+    }
+    return scoring:convertCoins(st.repository(), port, settings, {
+        maxSeconds: coinsMaxSeconds,
+        reconcileAfterSeconds: coinsReconcileAfterSeconds,
+        correlationId,
+        notInDirectory: gone
+    }, now);
+}
+
+# The production directory reader: the leaver sweep's HR Entity reader, `()` when no directory is configured.
+#
+# + db - Client for the reader's port object (the reader itself only calls the directory)
+# + correlationId - Sent to the directory
+# + return - The reader, or `()`
+isolated function coinsDirectory(postgresql:Client db, string? correlationId) returns DirectoryReader? {
+    if leaverDirectoryClient is () {
+        return ();
+    }
+    final ProductionLeaverPorts ports = new (db, leaverDirectoryClient, correlationId);
+    return isolated function () returns string[]|error => ports.directoryEmails();
 }
 
 # The conversion settings from rows; missing or malformed values keep the defaults (off, 100 = 10, caps 500 / 50000).
@@ -160,6 +238,7 @@ isolated function logCoinConversion(scoring:CoinRunReport|CoinsSkipped result, s
     log:printInfo("Coins conversion", status = result.status, stopReason = result.stopReason, period = result.period,
             sent = result.sent, coinsSent = result.coinsSent, failed = result.failed, unknown = result.unknown,
             skippedNoWallet = result.skippedNoWallet, passedOver = result.passedOver,
+            notInDirectory = result.notInDirectory,
             reconciledSent = result.reconciledSent, reconciledNotSent = result.reconciledNotSent,
             stillOpen = result.stillOpen, correlationId = correlationId);
 }
@@ -187,6 +266,9 @@ isolated class PgCoinConversionStore {
     isolated function settings() returns scoring:CoinSettings|error => toCoinSettings(check store:readSettings(self.db));
 
     isolated function repository() returns scoring:CoinRepository => new scoring:PgCoinRepository(self.db);
+
+    isolated function employeesNotIn(string[] directoryEmails) returns string[]|error =>
+        identity:employeesNotInDirectory(self.db, directoryEmails);
 }
 
 # The audit row of a conversion run (`CoinRunCompleted`): status, period and counts, no wallet addresses. Each issue

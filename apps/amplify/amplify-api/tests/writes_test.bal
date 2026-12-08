@@ -281,36 +281,46 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
     test:assertEquals(refused.statusCode, 403, "switches are an admin's");
     test:assertEquals(check codeIn(refused), "ROLE_NOT_PERMITTED");
     http:Response bad = check send("PUT", "/po/settings",
-            {changes: [{key: "coin.schedule", value: "HOURLY", version: 1}]}, token);
+            {changes: [{key: "external_share.daily_limit", value: -1, version: 1}]}, token);
     test:assertEquals(bad.statusCode, 422, "values are checked like the admin's");
     http:Response employeeTry = check send("GET", "/po/settings", (), check employee("not-a-po"));
     test:assertEquals(employeeTry.statusCode, 403);
 
+    // The Coins rate and schedule are an admin's: one PO can't change what every employee is paid, or how often.
+    foreach string key in ["coin.block_points", "coin.block_coins", "coin.schedule"] {
+        json value = key == "coin.schedule" ? "DAILY" : 50;
+        http:Response rate = check send("PUT", "/po/settings", {changes: [{key, value, version: 1}]}, token);
+        test:assertEquals(rate.statusCode, 403, key);
+        test:assertEquals(check codeIn(rate), "ROLE_NOT_PERMITTED", key);
+    }
+
     // A mixed batch (an allowed key and an admin's) changes nothing.
     resetSync();
-    http:Response mixed = check send("PUT", "/po/settings", {changes: [{key: "coin.block_points", value: 50, version: 1},
+    http:Response mixed = check send("PUT", "/po/settings",
+            {changes: [{key: "external_share.daily_limit", value: 5, version: 1},
         {key: "run.enabled", value: false, version: 1}]}, token);
     test:assertEquals(mixed.statusCode, 403);
     test:assertEquals(check codeIn(mixed), "ROLE_NOT_PERMITTED");
     test:assertEquals(takeEvents(), [], "nothing is saved");
 
-    // A rate of more Coins than points is refused, even split across two saves.
-    http:Response tooRich = check send("PUT", "/po/settings",
-            {changes: [{key: "coin.block_coins", value: 200, version: 1}]}, token);
-    test:assertEquals(tooRich.statusCode, 422, "100 points can't become 200 Coins");
-    test:assertEquals(check codeIn(tooRich), "INVALID_SETTING");
-
     // A stale version is a 409.
     setSaveConflicts(true);
     http:Response stale = check send("PUT", "/po/settings",
-            {changes: [{key: "coin.block_points", value: 50, version: 1}]}, token);
+            {changes: [{key: "external_share.daily_limit", value: 5, version: 1}]}, token);
     setSaveConflicts(false);
     test:assertEquals(stale.statusCode, 409);
     test:assertEquals(check codeIn(stale), "VERSION_CONFLICT");
 
+    // An admin changes the rate. More Coins than points is refused, even split across two saves.
+    string admin = check mint({sub: "adm-rate", email: "adm-rate@wso2.com", groups: [ADMIN_GROUP]});
+    http:Response tooRich = check send("PUT", "/admin/settings",
+            {changes: [{key: "coin.block_coins", value: 200, version: 1}]}, admin);
+    test:assertEquals(tooRich.statusCode, 422, "100 points can't become 200 Coins");
+    test:assertEquals(check codeIn(tooRich), "INVALID_SETTING");
+
     // The happy path: the new block size is what employees see on `/me/points`.
-    http:Response saved = check send("PUT", "/po/settings",
-            {changes: [{key: "coin.block_points", value: 50, version: 1}]}, token);
+    http:Response saved = check send("PUT", "/admin/settings",
+            {changes: [{key: "coin.block_points", value: 50, version: 1}]}, admin);
     test:assertEquals(saved.statusCode, 200);
     http:Response mine = check send("GET", "/me/points", (), check employee("rate-reader"));
     test:assertEquals(check (check (check mine.getJsonPayload()).coins).blockPoints, 50);

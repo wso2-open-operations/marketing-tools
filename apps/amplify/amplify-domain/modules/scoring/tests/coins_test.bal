@@ -851,11 +851,31 @@ function aTransferThatNeverHappenedConvertsAgain() returns error? {
     _ = check convertCoins(repo, svc, ON, {}, DEC1);
     svc.clearFailures();
     CoinRunReport r = check convertCoins(repo, svc, ON, {}, later(700));
-    test:assertEquals([r.reconciledNotSent, r.sent], [1, 1], "not found -> FAILED, then planned and sent again");
+    test:assertEquals([r.reconciledNotSent, r.sent], [1, 0], "not found -> FAILED, but not resent in the same run");
+    test:assertEquals(svc.transfers().length(), 0, "a transfer the search had not listed yet gets time to show up");
+    CoinRunReport early = check convertCoins(repo, svc, ON, {}, later(700 + 600));
+    test:assertEquals(early.sent, 0, "still inside the back-off");
+    CoinRunReport retried = check convertCoins(repo, svc, ON, {}, later(700 + 900));
+    test:assertEquals(retried.sent, 1, "planned and sent again once the back-off has passed");
     CoinIssue issue = <CoinIssue>repo.issueOf("e1", "2026-12");
     test:assertEquals([issue.status, issue.attempts], [COIN_SENT, 2]);
     test:assertEquals(repo.row(row).status, types:PAID);
     test:assertEquals(svc.transfers().length(), 1);
+}
+
+@test:Config
+function someoneTheDirectoryNoLongerListsIsNotPaid() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("e1", "0xa");
+    repo.addWallet("gone", "0xg");
+    _ = repo.addRow("e1", 200);
+    string left = repo.addRow("gone", 300);
+    FakeCoins svc = new;
+    CoinRunReport r = check convertCoins(repo, svc, ON, {notInDirectory: {"gone": true}}, DEC1);
+    test:assertEquals([r.sent, r.notInDirectory], [1, 1]);
+    test:assertEquals(svc.transfers().length(), 1, "only the current employee is paid");
+    test:assertEquals(repo.row(left).status, types:HELD, "the leaver's points stay HELD, untaken");
+    test:assertTrue(repo.issueOf("gone", "2026-12") is (), "no issue written for the leaver");
 }
 
 @test:Config

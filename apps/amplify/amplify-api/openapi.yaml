@@ -1132,7 +1132,7 @@ paths:
       tags: [S5 Admin]
       operationId: listPoSettings
       x-access: CAN_POINT_RULES
-      description: The business settings the PO team changes on Amplify Admin, `coin.block_points`, `coin.block_coins`, `coin.schedule` and `external_share.daily_limit`.
+      description: The business settings the PO team changes on Amplify Admin, `external_share.daily_limit`. The Coins rate and schedule (`coin.block_points`, `coin.block_coins`, `coin.schedule`) are admin settings (`/admin/settings`); a PO sending them gets 403 `ROLE_NOT_PERMITTED`.
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       responses:
         "200":
