@@ -46,6 +46,23 @@ public isolated function leaverCandidates(postgresql:Client db, string[] directo
         select r.employee_id;
 }
 
+# Every employee the directory no longer lists, with no grace period and no limit: the Coins conversion passes them
+# over, so a person who has left stops being paid even while the leaver sweep is off. Erased rows are left out.
+#
+# + db - Client
+# + directoryEmails - Work emails the directory lists now
+# + return - Employee ids, or an error
+public isolated function employeesNotInDirectory(postgresql:Client db, string[] directoryEmails)
+        returns string[]|error {
+    string listed = store:arrayLiteral(from string e in directoryEmails select e.trim().toLowerAscii());
+    stream<record {|string employee_id;|}, error?> rows = db->query(`
+        SELECT employee_id FROM identity_employee
+        WHERE email::text NOT LIKE 'erased-%@amplify.invalid'
+          AND lower(email::text) <> ALL (CAST(${listed} AS text[]))`);
+    return from var r in rows
+        select r.employee_id;
+}
+
 # How many employees Amplify holds data for (erased ones excluded): the base for the leaver percentage cap.
 #
 # + db - Client

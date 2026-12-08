@@ -21,13 +21,28 @@
 //
 // Every error says whether Coins may have moved (`delivered`): `NO` when nothing reached the service (token fetch,
 // open breaker, refused connection) or the service refused (4xx); `UNKNOWN` when the call was sent and no clear answer
-// came back (timeout, reset, 5xx, or a 201 that could not be read). No HTTP-level retry: a transfer is not idempotent.
+// came back (timeout, reset, 5xx, or a 201 that could not be read). A transfer is stricter: only 401/403, 404, 429 and
+// the two named money refusals are `NO`; any other answer it does not expect is `UNKNOWN`. No HTTP-level retry: a
+// transfer is not idempotent.
 
 import amplify_common.resilience;
 
 import ballerina/http;
 import ballerina/log;
 import ballerina/url;
+
+# The service's own refusal messages (lower case) that say a transfer moved nothing, besides the two told apart by
+# code. A 4xx carrying one of these is `delivered = NO`; any other unexpected transfer answer is `OUTCOME_UNKNOWN`.
+final readonly & string[] SERVICE_REFUSALS = ["cannot transfer to the same wallet"];
+
+isolated function isServiceRefusal(string message) returns boolean {
+    foreach string r in SERVICE_REFUSALS {
+        if message.includes(r) {
+            return true;
+        }
+    }
+    return false;
+}
 
 # `CoinsPort` over the Coins transaction service.
 public isolated class CoinsClient {
@@ -80,7 +95,7 @@ public isolated class CoinsClient {
                 {toAddress, amount: amount.toString()}, resilience:correlationHeaders(correlationId));
         int status = response.statusCode;
         if status != http:STATUS_CREATED && status != http:STATUS_OK {
-            return statusError(response, "transfer");
+            return statusError(response, "transfer", moneyMoved = true);
         }
         json|error body = response.getJsonPayload();
         // The transfer is recorded: an unreadable answer is not a failure, the reconcile finds the reference.
@@ -315,10 +330,16 @@ isolated function searchBody(SearchFilter filter) returns map<json> {
 # Maps a non-success answer. The service answers `{"message": ...}`; only the two money refusals are told apart by
 # their text (it has no error codes yet; the Swag Store matches the same text).
 #
+# A call that may move money (`moneyMoved`, the transfer) is stricter: only an answer that says nothing moved is
+# `delivered = NO` (401/403, 404, 429, and a 4xx naming one of the service's own refusals). Any other answer (another
+# 2xx, a redirect, a bare 400, a gateway 408 or 409) may come after the service recorded the transfer, so it is
+# `OUTCOME_UNKNOWN` and the next run reconciles it instead of giving the rows back and sending again.
+#
 # + response - The answer
 # + what - Call name, for the message
-# + return - The error; every one here is `delivered = NO` except a 5xx
-isolated function statusError(http:Response response, string what) returns CoinsError {
+# + moneyMoved - True for a call that may have moved Coins
+# + return - The error; every one here is `delivered = NO` except a 5xx and, for a money call, an unexpected answer
+isolated function statusError(http:Response response, string what, boolean moneyMoved = false) returns CoinsError {
     int status = response.statusCode;
     if status == http:STATUS_UNAUTHORIZED || status == http:STATUS_FORBIDDEN {
         return coinsError(UNAUTHORIZED, string `Coins refused the ${what} call with HTTP ${status}`, status);
@@ -342,6 +363,10 @@ isolated function statusError(http:Response response, string what) returns Coins
     }
     if message.includes("recipient wallet not found") {
         return coinsError(RECIPIENT_NOT_FOUND, string `Coins ${what}: recipient wallet not found`, status);
+    }
+    if moneyMoved && !(status >= 400 && status < 500 && isServiceRefusal(message)) {
+        return coinsError(OUTCOME_UNKNOWN, string `Coins ${what} answered HTTP ${status}; outcome unknown`, status,
+                "UNKNOWN");
     }
     return coinsError(REJECTED, string `Coins refused the ${what} call with HTTP ${status}`, status);
 }

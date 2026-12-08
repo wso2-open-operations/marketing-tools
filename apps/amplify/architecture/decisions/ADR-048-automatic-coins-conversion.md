@@ -69,6 +69,28 @@ a calling application, from its code:
 
 ## Rejected alternatives
 
-- **Approval step per conversion:** S012 already fixed the conversion as automatic; the PO team changes the rate.
+- **Approval step per conversion:** S012 already fixed the conversion as automatic; an admin changes the rate and schedule (amended 2026-12-08, below).
 - **Mapping employees to wallets with `GET /wallets`:** it carries no email.
 - **Retrying a timed-out transfer at once:** without a caller reference it can pay twice.
+
+## Amendment (2026-12-08): no second transfer, no payment to leavers, rate and schedule are an admin's
+
+From the security review of threat model v0.6 (rows 18.2 and 18.6):
+
+1. **Only a clear refusal gives the rows back.** A transfer answered 401/403, 404, 429, or a 4xx naming one of the
+   service's own refusals (insufficient funds, recipient wallet not found, same wallet) moved nothing and is FAILED.
+   Every other answer the client does not expect (another 2xx, a redirect, a bare 400, a gateway 408 or 409) is
+   `OUTCOME_UNKNOWN`: the rows stay tagged and the next run reconciles the issue. FAILED therefore always means "nothing
+   moved", so FAILED issues are not reconciled.
+2. **No resend in the reconciling run.** A reconcile that finds no transfer marks the issue FAILED with the usual
+   back-off (15 minutes, doubling), not "due now", so a transfer the search had not listed yet gets time to show up.
+3. **One conversion at a time, also in one process.** `POST /coins/convert` takes an in-process flag before the
+   database lock (the lock sits on a one-connection client and a PostgreSQL session lock is re-entrant, so it only kept
+   other replicas out). A plan that uses a carry locks the employee's last SENT issue and refuses when another
+   conversion has started from that carry, so two calls straddling a period boundary cannot both pay it.
+4. **Leavers are not paid.** Each run reads the people directory (the leaver sweep's reader) and passes over everyone
+   it no longer lists, whatever `leaverSweepMode` is. A directory that fails, or lists fewer than
+   `leaverMinDirectorySize` people, skips the run (`DIRECTORY_UNAVAILABLE`). No directory configured: nobody is passed
+   over, and the run logs a warning.
+5. **The rate and the schedule are admin settings.** `coin.block_points`, `coin.block_coins` and `coin.schedule` left
+   `PO_SETTINGS`; only `PUT /admin/settings` changes them. The PO team keeps `external_share.daily_limit`.

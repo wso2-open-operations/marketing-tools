@@ -160,6 +160,9 @@ public isolated class PgCoinRepository {
             if wallet is () {
                 fail error("A transfer needs a wallet");
             }
+            if plan.carryIn > 0 {
+                check self.claimCarry(plan, runId);
+            }
             // A FAILED or skipped issue of this run is the same conversion tried again (attempts + 1, same reference);
             // a SENT, PENDING or UNKNOWN one is never overwritten (no row comes back).
             IssueRow|error row = self.db->queryRow(sql:queryConcat(`
@@ -193,6 +196,36 @@ public isolated class PgCoinRepository {
             check commit;
         }
         return <CoinIssue>started;
+    }
+
+    # Inside `beginTx`: makes sure the carry the plan uses is still free. A carry is the `carry_out` of the employee's
+    # last SENT issue, and nothing tags it, so two conversions planned at once (two calls straddling a period boundary)
+    # could both pay it. The last SENT row is locked first, so a second conversion waits here until the first commits;
+    # then the check runs on a fresh snapshot and sees the first one's issue.
+    #
+    # + plan - Plan with `carryIn > 0`
+    # + runId - Run the plan belongs to (its own FAILED row is a retry, not a competitor)
+    # + return - An error when the carry is no longer free (the transaction fails; the next run plans again)
+    private isolated function claimCarry(CoinPlan plan, string runId) returns error? {
+        record {|string id; int carry_out;|}|error lastPaid = self.db->queryRow(`
+            SELECT id::text AS id, carry_out FROM scoring_coin_issue
+            WHERE employee_id = ${plan.employeeId} AND status = 'SENT'
+            ORDER BY sent_at DESC, created_at DESC LIMIT 1 FOR UPDATE`);
+        if lastPaid is error {
+            return store:isNoRows(lastPaid) ? error("No paid conversion holds this carry") : lastPaid;
+        }
+        if lastPaid.carry_out != plan.carryIn {
+            return error("The carry changed since the plan");
+        }
+        int competing = check self.db->queryRow(`
+            SELECT count(*)::int FROM scoring_coin_issue
+            WHERE employee_id = ${plan.employeeId} AND run_id <> CAST(${runId} AS uuid)
+              AND (status IN ('PENDING', 'UNKNOWN')
+                   OR (status = 'SENT' AND id <> CAST(${lastPaid.id} AS uuid)
+                       AND created_at > (SELECT created_at FROM scoring_coin_issue WHERE id = CAST(${lastPaid.id} AS uuid))))`);
+        if competing > 0 {
+            return error("Another conversion already took this carry");
+        }
     }
 
     public isolated function skipNoWallet(CoinPlan plan, string runId, time:Utc now) returns error? {

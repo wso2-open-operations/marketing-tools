@@ -88,6 +88,24 @@ service / on coinsListener {
                 res.setTextPayload("not json");
                 return res;
             }
+            "0xaccepted" => {
+                return answer(202, {status: "queued"});
+            }
+            "0xnocontent" => {
+                res.statusCode = 204;
+                return res;
+            }
+            "0xmoved" => {
+                res.statusCode = 302;
+                res.setHeader("Location", "/elsewhere");
+                return res;
+            }
+            "0xbare400" => {
+                return answer(400, {message: "Bad request"});
+            }
+            "0xgateway408" => {
+                return answer(408, {message: "Request timed out"});
+            }
             "0xslow" => {
                 runtime:sleep(3);
             }
@@ -234,6 +252,21 @@ function testNoClearAnswerMayHaveMovedCoins() returns error? {
     Transfer|CoinsError slow = impatient.transfer("0xslow", 10);
     test:assertEquals(code(slow), OUTCOME_UNKNOWN, "a timeout after sending");
     test:assertEquals(delivered(slow), "UNKNOWN");
+}
+
+@test:Config
+function testAnUnexpectedTransferAnswerIsUnknownNotRefused() returns error? {
+    // Not a clear refusal: the service may have recorded the transfer, so the run reconciles instead of giving the
+    // rows back and sending again. A fresh client per case keeps an earlier answer from opening the breaker.
+    foreach string to in ["0xaccepted", "0xnocontent", "0xmoved", "0xbare400", "0xgateway408"] {
+        CoinsClient c = check coinsClient();
+        Transfer|CoinsError r = c.transfer(to, 10);
+        test:assertEquals(code(r), OUTCOME_UNKNOWN, to);
+        test:assertEquals(delivered(r), "UNKNOWN", to);
+    }
+    // A 4xx naming one of the service's own refusals still moved nothing.
+    CoinsClient c = check coinsClient();
+    test:assertEquals(delivered(c.transfer("0xself", 10)), "NO", "same-wallet refusal");
 }
 
 @test:Config

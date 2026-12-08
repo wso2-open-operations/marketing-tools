@@ -235,6 +235,8 @@ public type CoinRunReport record {|
     int skippedNoWallet = 0;
     # Employees passed over: an open issue, already SENT this period, or a FAILED retry not due yet
     int passedOver = 0;
+    # Employees passed over because the directory no longer lists them
+    int notInDirectory = 0;
     # The period's totals
     CoinRunTotals? totals = ();
 |};
@@ -247,6 +249,9 @@ public type ConvertOptions record {|
     decimal reconcileAfterSeconds = 600;
     # Sent to the Coins service with every call
     string? correlationId = ();
+    # Employees the directory no longer lists: passed over, so a person who has left is not paid (their points stay
+    # HELD; the leaver sweep, when on, erases them later)
+    readonly & map<boolean> notInDirectory = {};
 |};
 
 # Persistence port of the conversion (`scoring_coin_*`, the ledger's settlement columns).
@@ -552,6 +557,10 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     CoinPlan[] sends = [];
     CoinPlan[] noWallet = [];
     foreach CoinCandidate c in check repo.candidates() {
+        if options.notInDirectory.hasKey(c.employeeId) {
+            report.notInDirectory += 1;
+            continue;
+        }
         CoinIssue? ex = existing[c.employeeId];
         if open.hasKey(c.employeeId) || (ex is CoinIssue && !retryDue(ex, now)) {
             report.passedOver += 1;
@@ -740,7 +749,9 @@ isolated function reconcileOpen(CoinRepository repo, coins:CoinsPort port, strin
             check repo.markSent(issue, matches[0], now);
             report.reconciledSent += 1;
         } else if matches.length() == 0 && page.total <= page.transactions.length() {
-            check repo.markFailed(issue, ERR_NOT_SENT, now, now);
+            // Not retried in this run: the usual back-off (15 minutes, doubling) gives a transfer the search had not
+            // listed yet another chance to show up before anything is sent again.
+            check repo.markFailed(issue, ERR_NOT_SENT, retryAt(issue.attempts, now), now);
             report.reconciledNotSent += 1;
         } else {
             // Two candidates, or more pages than one search reads: never guess with money.
