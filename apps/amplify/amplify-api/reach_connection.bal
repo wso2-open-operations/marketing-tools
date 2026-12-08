@@ -84,8 +84,9 @@ isolated function completeReachConnect(auth:Principal p, string? correlationId, 
         if grant is linkedin:ProviderError {
             return providerFailure(grant, correlationId);
         }
-        // LinkedIn lists the granted scopes; an empty list (some grants omit it) is taken as what was asked for.
-        if grant.scopes.length() > 0 && grant.scopes.indexOf(linkedin:REACH_SCOPES[0]) is () {
+        // Only a grant that names `r_member_postAnalytics` is kept. An empty scope list is not taken as the asked scope:
+        // without the scope every reach read would fail, so the employee is told now instead (threat model 17.1).
+        if grant.scopes.indexOf(linkedin:REACH_SCOPES[0]) is () {
             linkedin:ProviderError? revoked = analytics.revokeToken(grant.accessToken);
             if revoked is linkedin:ProviderError {
                 log:printWarn("Could not revoke a Reach token without the analytics scope",
@@ -105,7 +106,7 @@ isolated function completeReachConnect(auth:Principal p, string? correlationId, 
         }
         connection:ReachConnectionRepository repo = check reachConnectionRepository(actorOf(p, correlationId));
         connection:ReachConnection? existing = check repo.find(p.employeeId);
-        string[] scopes = grant.scopes.length() > 0 ? grant.scopes : [...linkedin:REACH_SCOPES];
+        string[] scopes = grant.scopes;
         connection:ReachChange change = connection:connectReach(existing, p.employeeId, scopes, access, refresh, now);
         check repo.save(change, existing is connection:ReachConnection ? existing.version : ());
         return <http:Ok>{body: reachStatusBody(change.connection, now)};

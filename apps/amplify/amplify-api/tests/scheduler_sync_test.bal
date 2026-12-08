@@ -242,10 +242,10 @@ function testSchedulerDownSaveStillSucceeds() returns error? {
     fakeScheduler.setUp(true);
     SchedulerSyncResult first = syncScheduler((), "test");
     test:assertEquals(first.status, "SYNCED");
-    test:assertEquals(first.jobs.map(j => j.result), ["CREATED", "CREATED", "CREATED", "CREATED", "CREATED"]);
+    test:assertEquals(first.jobs.map(j => j.result), ["CREATED", "CREATED", "CREATED", "CREATED", "CREATED", "CREATED"]);
     test:assertEquals((check fakeScheduler.job(JOB_MAINTENANCE).ensureType(scheduler:JobSpec)).schedule, "30 3 * * *");
     SchedulerSyncResult again = syncScheduler((), "test");
-    test:assertEquals(again.jobs.map(j => j.result), ["UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED"]);
+    test:assertEquals(again.jobs.map(j => j.result), ["UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED"]);
 }
 
 @test:Config {groups: ["scheduler"]}
@@ -256,7 +256,7 @@ function testReconcileFixesDriftedJob() returns error? {
     drifted.schedule = "@every 1m";
     fakeScheduler.put(drifted);
     SchedulerSyncResult result = syncScheduler((), "test");
-    test:assertEquals(result.jobs.map(j => j.result), ["UPDATED", "CREATED", "CREATED", "CREATED", "CREATED"]);
+    test:assertEquals(result.jobs.map(j => j.result), ["UPDATED", "CREATED", "CREATED", "CREATED", "CREATED", "CREATED"]);
     test:assertEquals((check fakeScheduler.job(JOB_RUN).ensureType(scheduler:JobSpec)).schedule, "@every 5m");
 }
 
@@ -305,7 +305,7 @@ function testAdminSyncEndpoint() returns error? {
     test:assertEquals(ok.statusCode, 200);
     json body = check ok.getJsonPayload();
     test:assertEquals(check body.schedulerSync, "SYNCED");
-    test:assertEquals((<json[]>check body.jobs).length(), 5);
+    test:assertEquals((<json[]>check body.jobs).length(), 6);
 
     fakeScheduler.setUp(false);
     http:Response down = check send("POST", "/admin/scheduler/sync", {}, token);
@@ -441,7 +441,7 @@ function testCoinsConversionJobFollowsTheCoinSettings() returns error? {
 
 @test:Config {groups: ["scheduler"]}
 function testCoinsVerifyJobRunsAnHourBeforeTheConversion() {
-    scheduler:JobSpec off = desiredJobs({})[4];
+    scheduler:JobSpec off = desiredJobs({})[5];
     test:assertEquals(off.id, JOB_COINS_VERIFY);
     test:assertEquals(off.uri, "http://amplify-jobs:9598/coins/verify");
     test:assertFalse(off.enabled, "off until an admin turns wallets on");
@@ -455,7 +455,7 @@ function testCoinsVerifyJobRunsAnHourBeforeTheConversion() {
 @test:Config {groups: ["scheduler"]}
 function testReachRefreshJobFollowsTheReachSettings() returns error? {
     resetSync();
-    scheduler:JobSpec off = desiredJobs({})[4];
+    scheduler:JobSpec off = desiredJobs({})[5];
     test:assertEquals(off.id, JOB_REACH_REFRESH);
     test:assertEquals(off.uri, "http://amplify-jobs:9598/reach/refresh");
     test:assertFalse(off.enabled, "off until an admin turns reach on");

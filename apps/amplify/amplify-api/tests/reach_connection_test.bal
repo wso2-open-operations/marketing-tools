@@ -45,6 +45,7 @@ isolated class FakeReachPort {
     public isolated function exchangeMemberCode(string code, string redirectUri)
             returns linkedin:TokenGrant|linkedin:ProviderError =>
         code == "c-noscope" ? {accessToken: "reach-token-" + code, expiresInSeconds: 5184000, scopes: ["openid"]}
+            : code == "c-emptyscope" ? {accessToken: "reach-token-" + code, expiresInSeconds: 5184000, scopes: []}
             : {accessToken: "reach-token-" + code, expiresInSeconds: 5184000, scopes: linkedin:REACH_SCOPES,
                 refreshToken: "reach-refresh-" + code, refreshExpiresInSeconds: 31536000};
 
@@ -163,6 +164,14 @@ function testReachStatesAreTheirOwnFlow() returns error? {
     test:assertEquals(noScope.statusCode, 422);
     test:assertEquals(check codeIn(noScope), "REACH_SCOPE_MISSING");
     test:assertTrue(reachRevokedSoFar().indexOf("reach-token-c-noscope") !is ());
+
+    // A grant that lists no scope at all is not taken as the asked one: refused and given back too.
+    string s4 = check stateOf(check send("POST", "/me/connections/reach/start", (), emp));
+    http:Response emptyScope = check send("POST", "/me/connections/reach/complete",
+            {code: "c-emptyscope", state: s4, redirectUri: TEST_REDIRECT_URI}, emp);
+    test:assertEquals(emptyScope.statusCode, 422);
+    test:assertEquals(check codeIn(emptyScope), "REACH_SCOPE_MISSING");
+    test:assertTrue(reachRevokedSoFar().indexOf("reach-token-c-emptyscope") !is ());
 }
 
 @test:Config {groups: ["reach"], dependsOn: [testReachStatesAreTheirOwnFlow]}
