@@ -441,7 +441,7 @@ function testCoinsConversionJobFollowsTheCoinSettings() returns error? {
 
 @test:Config {groups: ["scheduler"]}
 function testCoinsVerifyJobRunsAnHourBeforeTheConversion() {
-    scheduler:JobSpec off = desiredJobs({})[5];
+    scheduler:JobSpec off = desiredJobs({})[4];
     test:assertEquals(off.id, JOB_COINS_VERIFY);
     test:assertEquals(off.uri, "http://amplify-jobs:9598/coins/verify");
     test:assertFalse(off.enabled, "off until an admin turns wallets on");

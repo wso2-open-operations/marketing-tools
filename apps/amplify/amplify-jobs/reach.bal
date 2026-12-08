@@ -76,6 +76,29 @@ type ReachJobStore isolated object {
     isolated function reachStore(types:EmployeeId[] employeeIds) returns sharing:ReachStore;
 };
 
+# Whether a reach refresh is running in this process (the advisory lock covers the other replicas).
+isolated boolean reachRefreshInProgress = false;
+
+# Claims the in-process reach refresh flag.
+#
+# + return - True when this caller now holds it, false when a refresh is already running here
+isolated function claimReachRefresh() returns boolean {
+    lock {
+        if reachRefreshInProgress {
+            return false;
+        }
+        reachRefreshInProgress = true;
+        return true;
+    }
+}
+
+# Releases the in-process reach refresh flag.
+isolated function releaseReachRefresh() {
+    lock {
+        reachRefreshInProgress = false;
+    }
+}
+
 # One refresh.
 #
 # + st - Database side
@@ -98,7 +121,10 @@ isolated function runReachRefresh(ReachJobStore st, linkedin:MemberAnalyticsPort
         return {status: "NO_CONSENT"};
     }
     ReachTokenReader reader = new (st, analytics, cipher, consenting, now);
+    // Only connections that can still give a token (access valid, or a usable refresh token): an expired one would
+    // reserve budget for every post of the employee and then be skipped.
     types:EmployeeId[] ids = from connection:ReachConnection c in consenting
+        where connection:reachStatus(c, now) == connection:REACH_CONNECTED
         select c.employeeId;
     sharing:ReachReport report = check sharing:refreshReach(st.reachStore(ids), reader,
             {windowDays: settings.windowDays, dailyBudget: settings.dailyBudget, maxPosts}, now);
@@ -133,6 +159,10 @@ isolated class ReachTokenReader {
 
     public isolated function read(sharing:ReachTarget target) returns sharing:ReachReading|sharing:ReachSkip|sharing:SourceError {
         string|sharing:ReachSkip|error bearer = self.bearerOf(target.employeeId);
+        if bearer is sharing:SourceError {
+            // LinkedIn's OAuth is rate limited or down and the access token can't be used without it: stop the run.
+            return bearer;
+        }
         if bearer is error {
             log:printError("Reach token could not be opened", bearer);
             return "NO_TOKEN";
@@ -180,10 +210,18 @@ isolated class ReachTokenReader {
         }
         connection:ReachConnection c = found;
         if connection:needsReachRefresh(c, self.now) {
-            connection:ReachConnection|sharing:ReachSkip renewed = check self.renew(c);
+            connection:ReachConnection|sharing:ReachSkip|error renewed = self.renew(c);
+            boolean accessUsable = time:utcDiffSeconds(c.accessExpiresAt, self.now) > 60d;
             if renewed is connection:ReachConnection {
                 c = renewed;
-            } else if time:utcDiffSeconds(c.accessExpiresAt, self.now) <= 60d {
+            } else if renewed is sharing:SourceError {
+                // A transient OAuth failure: keep using the access token while it lasts, else stop the run.
+                if !accessUsable {
+                    return renewed;
+                }
+            } else if renewed is error {
+                return renewed;
+            } else if !accessUsable {
                 return renewed;
             }
         }
@@ -209,7 +247,11 @@ isolated class ReachTokenReader {
         }
         linkedin:TokenGrant|linkedin:ProviderError grant = self.analytics.refresh(refreshToken);
         if grant is linkedin:ProviderError {
-            log:printWarn("Reach token refresh failed", errorCode = grant.detail().code);
+            linkedin:ProviderErrorCode code = grant.detail().code;
+            log:printWarn("Reach token refresh failed", errorCode = code);
+            if code == linkedin:RATE_LIMITED || code == linkedin:UNAVAILABLE || code == linkedin:OUTCOME_UNKNOWN {
+                return reachSourceError(grant);
+            }
             return "NO_TOKEN";
         }
         connection:StoredToken access = check connection:sealReachToken(self.cipher, grant.accessToken, c.employeeId,

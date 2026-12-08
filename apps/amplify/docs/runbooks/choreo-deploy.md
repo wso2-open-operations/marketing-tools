@@ -144,6 +144,8 @@ Same names in two components (`DBHOST`, `DBPORT`, `DBNAME`, `DBUSER`, `DBPASSWOR
 | `COINSCLIENTID` | cfg | O | | TBD, that application's client id (the same application as Jobs is fine) |
 | `COINSCLIENTSECRET` | secret | O | | TBD |
 | `COINSSCOPES` | cfg | O | empty | Empty unless the Coins API needs a scope |
+| `LINKEDINPAGECLIENTID` | cfg | O | empty | The Community Management app's client id (page connection and Reach consent). Empty = both answer 503 |
+| `LINKEDINPAGECLIENTSECRET` | secret | O | | That app's client secret |
 
 ### G2. Amplify Jobs
 
@@ -183,6 +185,8 @@ Same names in two components (`DBHOST`, `DBPORT`, `DBNAME`, `DBUSER`, `DBPASSWOR
 | `COINSCLIENTID` | cfg | O | | TBD, the application the Coins team maps to Amplify's funded master wallet (`client_master_wallet`) |
 | `COINSCLIENTSECRET` | secret | O | | TBD |
 | `COINSSCOPES` | cfg | O | empty | Empty unless the Coins API needs a scope |
+| `LINKEDINPAGECLIENTID` | cfg | O | empty | The same Community Management app as the Backend. Jobs refreshes the page token and each employee's Reach token with it: empty or another app = no refresh, so the sync needs a reconnect and Reach skips employees once their access tokens expire |
+| `LINKEDINPAGECLIENTSECRET` | secret | O | | The same app's client secret, as on the Backend |
 
 ### G3. Amplify Scheduler
 
@@ -220,7 +224,8 @@ No environment has `BAL_CONFIG_VAR_ENVIRONMENT=local`, `DEVLOCALJWTENABLED`, `CH
 ## Post reach (Reach connection, #1781)
 
 Employees consent to Amplify reading the analytics of their own posts through the Community Management app (the same
-app and `LINKEDINPAGECLIENTID` / `LINKEDINPAGECLIENTSECRET` as the page connection; no new config). Before turning it on:
+app and `LINKEDINPAGECLIENTID` / `LINKEDINPAGECLIENTSECRET` as the page connection; no new config). Set both on the
+Backend **and** on Jobs, with the same app: Jobs renews the employees' Reach tokens with them. Before turning it on:
 
 1. On the Community Management app at LinkedIn, make sure the Member Post Analytics product (`r_member_postAnalytics`)
    is granted, and add the member callback page (`LINKEDINREDIRECTURI`, `/amplify/connect/callback`) to its authorized

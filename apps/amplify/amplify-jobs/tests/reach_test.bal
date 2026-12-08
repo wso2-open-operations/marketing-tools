@@ -32,6 +32,12 @@ final time:Utc REACH_T0 = [1790100000, 0];
 isolated class FakeAnalytics {
     *linkedin:MemberAnalyticsPort;
     private string[] calls = [];
+    // When set, `refresh` fails with this code.
+    private final linkedin:ProviderErrorCode? refreshFails;
+
+    isolated function init(linkedin:ProviderErrorCode? refreshFails = ()) {
+        self.refreshFails = refreshFails;
+    }
 
     isolated function log() returns string[] {
         lock {
@@ -48,6 +54,11 @@ isolated class FakeAnalytics {
     public isolated function refresh(string refreshToken) returns linkedin:TokenGrant|linkedin:ProviderError {
         lock {
             self.calls.push("refresh " + refreshToken);
+        }
+        linkedin:ProviderErrorCode? fails = self.refreshFails;
+        if fails is linkedin:ProviderErrorCode {
+            return error linkedin:ProviderError("refresh failed", code = fails, httpStatus = 503, serviceErrorCode = (),
+                    retryable = true);
         }
         return {accessToken: "reach-access-2", expiresInSeconds: 5184000, scopes: []};
     }
@@ -71,12 +82,31 @@ isolated class MemoryReachStore {
     *sharing:ReachStore;
     private final readonly & sharing:ReachTarget[] queue;
     private sharing:ReachReading[] saved = [];
+    // The employees the refresh asked for (`reachStore(ids)`), as the PostgreSQL store's target query filters.
+    private string[]? only = ();
+
+    isolated function restrictTo(string[] ids) {
+        lock {
+            self.only = ids.clone();
+        }
+    }
 
     isolated function init(sharing:ReachTarget[] queue) {
         self.queue = queue.cloneReadOnly();
     }
 
-    public isolated function targets(time:Utc since, string today) returns sharing:ReachTarget[]|error => self.queue;
+    public isolated function targets(time:Utc since, string today) returns sharing:ReachTarget[]|error {
+        string[]? ids;
+        lock {
+            ids = self.only.clone();
+        }
+        if ids is () {
+            return self.queue;
+        }
+        return from sharing:ReachTarget t in self.queue
+            where ids.indexOf(t.employeeId) !is ()
+            select t;
+    }
 
     public isolated function takeCall(time:Utc now, int budget) returns boolean|error => true;
 
@@ -138,7 +168,10 @@ isolated class FakeReachJobStore {
         }
     }
 
-    isolated function reachStore(types:EmployeeId[] employeeIds) returns sharing:ReachStore => self.inner;
+    isolated function reachStore(types:EmployeeId[] employeeIds) returns sharing:ReachStore {
+        self.inner.restrictTo(employeeIds);
+        return self.inner;
+    }
 
     isolated function savedCount() returns int {
         lock {
@@ -179,7 +212,7 @@ function testReachReadsWithEachEmployeesOwnToken() returns error? {
     var [a, aTokens] = check reachConn("emp-a", 5184000, false);
     // b's token expires within the refresh lead: renewed once, before the first read.
     var [b, bTokens] = check reachConn("emp-b", 3600, true);
-    // c's token expired and cannot be renewed: skipped without a call.
+    // c's token expired and cannot be renewed: left out of the targets, so it reserves no budget.
     var [c, cTokens] = check reachConn("emp-c", -10, false);
     FakeReachJobStore st = new ({enabled: true}, [a, b, c], [...aTokens, ...bTokens, ...cTokens], [
         {engagementId: "e1", employeeId: "emp-a", postUrn: "urn:li:share:1"},
@@ -195,7 +228,8 @@ function testReachReadsWithEachEmployeesOwnToken() returns error? {
     sharing:ReachReport report = check r.report.ensureType();
     test:assertEquals(report.measured, 2);
     test:assertEquals(report.skippedNotReadable, 1);
-    test:assertEquals(report.skippedNoToken, 1);
+    test:assertEquals(report.skippedNoToken, 0, "c's posts are not targets at all");
+    test:assertEquals(report.targets, 3);
     test:assertEquals(st.readings()[0], {impressions: 900, membersReached: 400});
     test:assertEquals(st.savedCount(), 1, "the renewed token is saved");
     string[] calls = analytics.log();
@@ -233,4 +267,46 @@ function testReachProviderErrorMapping() {
     linkedin:ProviderError down = error linkedin:ProviderError("x", code = linkedin:UNAVAILABLE, httpStatus = 503,
         serviceErrorCode = (), retryable = true);
     test:assertEquals(reachSourceError(down).detail().reason, "UNAVAILABLE");
+}
+
+@test:Config {}
+function testReachStopsWhenTheTokenRefreshIsRateLimitedAndTheAccessTokenIsDone() returns error? {
+    // The access token expires in 30 s: it can't be used without the refresh, which LinkedIn rate limits.
+    var [b, bTokens] = check reachConn("emp-b", 30, true);
+    var [d, dTokens] = check reachConn("emp-d", 5184000, false);
+    FakeReachJobStore st = new ({enabled: true}, [b, d], [...bTokens, ...dTokens], [
+        {engagementId: "e1", employeeId: "emp-b", postUrn: "urn:li:share:1"},
+        {engagementId: "e2", employeeId: "emp-d", postUrn: "urn:li:share:2"}
+    ]);
+    FakeAnalytics analytics = new (linkedin:RATE_LIMITED);
+    ReachRefreshResult r = check runReachRefresh(st, analytics, syncCipher, 10, REACH_T0);
+    sharing:ReachReport report = check r.report.ensureType();
+    test:assertEquals(report.status, "RATE_LIMITED", "the run stops instead of spending budget on everyone else");
+    test:assertEquals(report.measured, 0);
+    test:assertFalse(analytics.log().toString().includes("share:2"), "no read after the stop");
+}
+
+@test:Config {}
+function testReachKeepsAUsableAccessTokenWhenTheRefreshIsUnavailable() returns error? {
+    // An hour left: inside the refresh lead, but still usable, so an OAuth outage doesn't stop the run.
+    var [b, bTokens] = check reachConn("emp-b", 3600, true);
+    FakeReachJobStore st = new ({enabled: true}, [b], bTokens, [
+        {engagementId: "e1", employeeId: "emp-b", postUrn: "urn:li:share:1"}
+    ]);
+    FakeAnalytics analytics = new (linkedin:UNAVAILABLE);
+    ReachRefreshResult r = check runReachRefresh(st, analytics, syncCipher, 10, REACH_T0);
+    sharing:ReachReport report = check r.report.ensureType();
+    test:assertEquals(report.status, "DONE");
+    test:assertEquals(report.measured, 1);
+    test:assertEquals(analytics.log()[1], "IMPRESSION reach-access-emp-b urn:li:share:1", "reads with the old token");
+    test:assertEquals(r.tokensRefreshed, 0);
+}
+
+@test:Config {}
+function testReachRefreshFlagAdmitsOneAtATime() {
+    test:assertTrue(claimReachRefresh());
+    test:assertFalse(claimReachRefresh(), "a second request in this process is skipped");
+    releaseReachRefresh();
+    test:assertTrue(claimReachRefresh());
+    releaseReachRefresh();
 }

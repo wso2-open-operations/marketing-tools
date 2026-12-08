@@ -311,21 +311,30 @@ service http:InterceptableService / on jobsListener {
             log:printError("Reach refresh: database unavailable", resilience:loggable(dbc));
             return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
         }
+        // In-process first: every request shares the one cached session, and a session advisory lock is re-entrant
+        // within it, so the lock alone would let a second request here run beside the first.
+        if !claimReachRefresh() {
+            log:printInfo("Reach refresh skipped: another refresh is in progress", correlationId = correlationId);
+            return <http:Accepted>{body: <ReachSkipped>{}};
+        }
         PgRunLock guard = new (dbc, REACH_LOCK_KEY);
-        boolean|error acquired = guard.tryAcquire();
+        boolean|error acquired = trap guard.tryAcquire();
         if acquired is error {
+            releaseReachRefresh();
             recordDbFailure(acquired);
             log:printError("Reach refresh: could not take the lock", resilience:loggable(acquired));
             return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
         }
         if !acquired {
+            releaseReachRefresh();
             log:printInfo("Reach refresh skipped: another refresh is in progress", correlationId = correlationId);
             return <http:Accepted>{body: <ReachSkipped>{}};
         }
-        // `trap`: however the refresh ends (error or panic), the session lock is released below.
+        // `trap`: however the refresh ends (error or panic), the session lock and the flag are released below.
         ReachRefreshResult|error result = trap runReachRefresh(new PgReachJobStore(dbc), communityAdapter, tokenCipher,
                 reachMaxPostsPerRun, time:utcNow());
         error? released = guard.release();
+        releaseReachRefresh();
         if released is error {
             log:printError("Reach refresh lock release failed (the session drop releases it)", released);
         }
