@@ -85,7 +85,8 @@ public const REPOST = "REPOST";
 public const REPOST_COMMENTARY = "REPOST_COMMENTARY";
 # New post linking to the campaign post (D5 fallback, B4). `SHARE` is the shared constant above.
 public const SHARE_COMMENTARY = "SHARE_COMMENTARY";
-# Employee's own post, claimed through External Sharing.
+# Employee's own post: written in Amplify and published by it (`POST /own-posts`), or, before that existed, claimed
+# through External Sharing.
 public const OWN_POST = "OWN_POST";
 # Own post amplified by Choreo Labs or a senior leader (T4 top-up, C4).
 public const OWN_POST_AMPLIFIED = "OWN_POST_AMPLIFIED";
@@ -99,25 +100,29 @@ public const CHALLENGE_ENTRY = "CHALLENGE_ENTRY";
 # Amplify Challenge winner (a PO adjustment until the Challenge has its own flow).
 public const CHALLENGE_WINNER = "CHALLENGE_WINNER";
 
-# What an in-app share does on LinkedIn. The kind sets the tier.
+# What an in-app share of a campaign does on LinkedIn. The kind sets the tier.
 public type ShareKind REPOST|REPOST_COMMENTARY|SHARE|SHARE_COMMENTARY;
 
-# Engagement action: the in-app share kinds, plus a reaction or a comment on an Amplify post that the
+# What Amplify posts on LinkedIn for an employee: a campaign share, or the employee's own post (`OWN_POST`, written
+# in Amplify; no campaign).
+public type PostKind ShareKind|OWN_POST;
+
+# Engagement action: what Amplify posted for the employee, plus a reaction or a comment on an Amplify post that the
 # Community Management sync reads (phase 4). A native reshare the sync detects is a `REPOST` or
 # `REPOST_COMMENTARY`.
-public type EngagementAction ShareKind|REACTION|COMMENT;
+public type EngagementAction PostKind|REACTION|COMMENT;
 
 # External share action. Phase 1 has only `OWN_POST`.
 public type ExternalAction OWN_POST;
 
 # Action a point rule prices and a ledger row records.
-public type PointAction ShareKind|OWN_POST|OWN_POST_AMPLIFIED|REACTION|COMMENT|CHALLENGE_ENTRY|CHALLENGE_WINNER;
+public type PointAction PostKind|OWN_POST_AMPLIFIED|REACTION|COMMENT|CHALLENGE_ENTRY|CHALLENGE_WINNER;
 
 # Whether a share kind carries the employee's commentary.
 #
 # + kind - Share kind
 # + return - True for `REPOST_COMMENTARY` and `SHARE_COMMENTARY`
-public isolated function hasCommentary(ShareKind kind) returns boolean =>
+public isolated function hasCommentary(PostKind kind) returns boolean =>
     kind == REPOST_COMMENTARY || kind == SHARE_COMMENTARY;
 
 // ---- Share failures -----------------------------------------------------------------------------

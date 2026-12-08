@@ -300,6 +300,32 @@ function littleTextEscaping() {
     test:assertEquals(escapeLittleText("plain text"), "plain text");
 }
 
+// Own posts (ADR-051): the employee's text alone, no reshare and no article, with `#tags` as LinkedIn hashtags.
+@test:Config
+function ownPostIsTheTextAlone() {
+    json body = buildPostPayload({authorUrn: "urn:li:person:a", kind: types:OWN_POST, targetUrn: (),
+        commentary: "Shipped it #ChoreoLabs"});
+    test:assertEquals(body, {
+        author: "urn:li:person:a",
+        commentary: "Shipped it {hashtag|\\#|ChoreoLabs}",
+        visibility: "PUBLIC",
+        distribution: {feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: []},
+        lifecycleState: "PUBLISHED",
+        isReshareDisabledByAuthor: false
+    });
+}
+
+@test:Config
+function ownPostHashtagsAndEscaping() {
+    test:assertEquals(ownPostText("#Start and #end"), "{hashtag|\\#|Start} and {hashtag|\\#|end}");
+    // A `#` inside a word, a lone `#` and other markup characters stay text, escaped as typed.
+    test:assertEquals(ownPostText("C# is # fine @you (x)"), "C\\# is \\# fine \\@you \\(x\\)");
+    // The space or line break before a tag is kept; the tag ends at the first character that isn't a letter or digit.
+    test:assertEquals(ownPostText("Hi\n#Café_2026!"), "Hi\n{hashtag|\\#|Café}\\_2026!");
+    test:assertEquals(ownPostText("plain text"), "plain text");
+    test:assertEquals(ownPostText(""), "");
+}
+
 @test:Config
 function exchangeCodeKeepsTheIdToken() returns error? {
     TokenGrant grant = check (check adapter()).exchangeCode("oidc-code");

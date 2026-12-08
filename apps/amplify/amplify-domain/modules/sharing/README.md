@@ -1,21 +1,23 @@
 # amplify_domain.sharing
 
-Core context: share through Amplify. One `ShareRequest` per campaign per employee, and the verified `Engagement` facts that scoring reads. Tables: `sharing_share_request` (view `sharing_share_request_v`), `sharing_engagement` (view `sharing_engagement_v`), `sharing_sync_cursor`, `sharing_api_usage`, `sharing_native_intent` (V025).
+Core context: share through Amplify. One `ShareRequest` per campaign per employee, or one per own post the employee writes in Amplify (kind `OWN_POST`, no campaign, ADR-051), and the verified `Engagement` facts that scoring reads. Tables: `sharing_share_request` (view `sharing_share_request_v`), `sharing_engagement` (view `sharing_engagement_v`), `sharing_sync_cursor`, `sharing_api_usage`, `sharing_native_intent` (V025).
 
 ## Types and ports
 
 File: `modules/sharing/types.bal`.
 
-- `ShareRequest`, `Engagement`, `ShareCommand`, `PublishResult`, and the read-only snapshots `CampaignSnapshot` and `ConnectionSnapshot` (so this module does not import `campaign` or `connection`).
+- `ShareRequest`, `Engagement`, `ShareCommand`, `OwnPostCommand`, `OwnPostRules`, `PublishResult`, and the read-only snapshots `CampaignSnapshot` and `ConnectionSnapshot` (so this module does not import `campaign` or `connection`).
 - `ShareStatus`: `QUEUED`, `PUBLISHED`, `FAILED`. `COMMENTARY_MAX_LENGTH` (3000).
-- `ShareRepository` port: `findByCampaignAndEmployee`, `insert`, `update` (each with the outbox rows).
+- `ShareRepository` port: `findByCampaignAndEmployee`, `insert`, `insertOwnPost` (counts the weekly limit under a per-employee lock), `update` (each with the outbox rows). `PgShareRepository.findById` for amplify-jobs.
 
 ## Service and use cases
 
 File: `modules/sharing/service.bal`.
 
 - Pure rules: `shareStatus`, `newShareRequest` (campaign open, connection usable), `retryShare` (only a `FAILED` request, same row, bumps `attempts` and `version`), `ensurePublishable` (guard before calling LinkedIn: a rerun after a failed record write does not post again; a lost LinkedIn answer is retried by the outbox and can post twice, see the amplify-jobs README), `markPublished` (clears commentary, builds the engagement fact), `asDuplicatePublish`, `markFailed`, `failForLostConnection` (reaction to `ConnectionRevoked` / `ConnectionRemoved`).
-- Use case: `requestShare`.
+- Own posts: `newOwnPost` and `validOwnPostText` (connection usable; text required, at most 3000 characters, `own_post.min_length`, `own_post.required_text`), `weeklyLimitReached`. `markPublished` puts an own post's engagement on the new post itself.
+- Use cases: `requestShare`, `requestOwnPost`.
+- Reads (`queries.bal`): `sharesOf` (campaign shares only), `ownPostsOf` (with the LinkedIn URN once published), `ownPostsSince`.
 - Invalid activity (`invalid_activity.bal`, ADR-010 amendment 2026-11-26): `InvalidActivityRepository` port and `PgInvalidActivityRepository` (`markInvalid`: sets `sharing_engagement.invalidated_at` and `invalid_reason` once, audits `EngagementInvalidated`, `NOT_FOUND` for an unknown engagement) and `markEngagementInvalid` (from an `ActivityRemoved` event; amplify-api right after the removal, amplify-jobs as the backstop). `engagement_v` then reads `INVALID`.
 
 ## Engagement sync (Community Management, phase 4)

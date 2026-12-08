@@ -116,7 +116,12 @@ const string SETTING_TOKEN_GRACE_DAYS = "connection.token_grace_days";
 const string SETTING_AUDIT_RETENTION = "audit.retention_months";
 const string SETTING_SHARING_ENABLED = "sharing.enabled";
 const string SETTING_ANNOUNCEMENTS_ENABLED = "announcements.enabled";
-# Own posts one employee may submit per UTC day; 0 = no limit
+# Own posts written in Amplify (ADR-051): how many one employee may publish in any 7 days (0 = no limit), the fewest
+# characters a post needs (0 = no minimum), and text every post must contain (empty = none)
+const string SETTING_OWN_POST_WEEKLY_LIMIT = "own_post.weekly_limit";
+const string SETTING_OWN_POST_MIN_LENGTH = "own_post.min_length";
+const string SETTING_OWN_POST_REQUIRED_TEXT = "own_post.required_text";
+# Retired with pasting post links (ADR-051): still seeded, no longer read or listed
 const string SETTING_EXTERNAL_SHARE_DAILY_LIMIT = "external_share.daily_limit";
 # Coins (phase 2, ADR-048): points per block and Coins per block (only whole blocks convert), how often points convert,
 # and whether Coins are sent to wallets (the automatic conversion runs only when true)

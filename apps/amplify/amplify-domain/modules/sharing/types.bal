@@ -33,24 +33,25 @@ public const int COMMENTARY_MAX_LENGTH = 3000;
 # their own is a distinct word of two or more letters or digits that isn't in the campaign title or summary.
 public const int COMMENTARY_MIN_OWN_WORDS_OFF = 0;
 
-# Share request aggregate (`sharing_share_request`): the command "Amplify, share this for me".
-# Unique per `(campaignId, employeeId)` in phase 1 (B3); a retry after `FAILED` reuses the row (C2, ADR-015).
+# Share request aggregate (`sharing_share_request`): the command "Amplify, post this for me". A campaign share
+# (`REPOST*`, `SHARE*`) is unique per `(campaignId, employeeId)` (B3) and a retry after `FAILED` reuses the row (C2,
+# ADR-015). An own post (`OWN_POST`, ADR-051) has no campaign and no target: one row per post the employee writes.
 public type ShareRequest record {|
     # UUIDv7
     string id;
-    # Campaign
-    string campaignId;
+    # Campaign; `()` for an own post
+    string? campaignId;
     # Employee
     types:EmployeeId employeeId;
     # Provider
     types:Provider provider;
     # API product used to post
     types:ProviderApi providerApi;
-    # Campaign resource being shared
-    types:PostUrn targetResourceUrn;
-    # Share kind; sets the tier
-    types:ShareKind kind;
-    # Employee's words; cleared once published
+    # Campaign resource being shared; `()` for an own post
+    types:PostUrn? targetResourceUrn;
+    # Post kind; sets the tier
+    types:PostKind kind;
+    # Employee's words (an own post's whole text); cleared once published
     string? commentary;
     # First request time
     time:Utc requestedAt;
@@ -137,6 +138,24 @@ public type ShareCommand record {|
     string? commentary = ();
 |};
 
+# An employee's own post, written in Amplify (`POST /own-posts`, ADR-051).
+public type OwnPostCommand record {|
+    # Signed-in employee
+    types:EmployeeId employeeId;
+    # The post text, plain text
+    string text;
+|};
+
+# The rules an own post must meet (`own_post.*` settings, changed by the PO team).
+public type OwnPostRules record {|
+    # Own posts one employee may publish through Amplify in any 7 days; 0 = no limit
+    int weeklyLimit = 3;
+    # Fewest characters the text needs (after trimming); 0 = no minimum
+    int minLength = 0;
+    # Text the post must contain, compared without case (for example `#ChoreoLabs`); `()` or blank = none
+    string? requiredText = ();
+|};
+
 # Outcome of a publish: the published request and its engagement fact.
 public type PublishResult record {|
     # Published request (commentary cleared)
@@ -162,6 +181,16 @@ public type ShareRepository isolated object {
     # + outbox - Events
     # + return - An error on failure (including the `(campaign_id, employee_id)` unique key)
     public isolated function insert(ShareRequest request, events:OutboxEvent[] outbox) returns error?;
+
+    # Inserts a new own post with its events, unless the employee already has `weeklyLimit` own posts that did not
+    # fail in the 7 days before it. The count and the insert are one transaction under a per-employee lock.
+    #
+    # + request - New own post (`OWN_POST`)
+    # + outbox - Events
+    # + weeklyLimit - Own posts allowed in any 7 days; 0 or less = no limit
+    # + return - `WEEKLY_LIMIT_REACHED`, or another error
+    public isolated function insertOwnPost(ShareRequest request, events:OutboxEvent[] outbox, int weeklyLimit)
+            returns error?;
 
     # Updates a request if its stored version still equals `expectedVersion`.
     #

@@ -427,19 +427,28 @@ service http:InterceptableService / on apiListener {
 
     // ---- S3 External Sharing -----------------------------------------------------------------------
 
-    # Claims an external share.
+    # Writes the caller's own post; Amplify publishes it on LinkedIn (ADR-051).
     #
     # + ctx - Request context
     # + req - Request
-    # + body - Evidence URL and certification
-    # + return - 201 with the claim, or problem details
-    resource function post external\-shares(http:RequestContext ctx, http:Request req,
-            @http:Payload ExternalShareBody body) returns http:Response|error {
+    # + body - The text
+    # + return - 202 with the queued post, or problem details
+    resource function post own\-posts(http:RequestContext ctx, http:Request req, @http:Payload OwnPostBody body)
+            returns http:Response|error {
         final auth:Principal & readonly p = (check principalOf(ctx)).cloneReadOnly();
         final string? id = cid(ctx);
-        final readonly & ExternalShareBody b = body.cloneReadOnly();
-        return idempotent(ctx, req, p, "/external-shares", b.toJson(),
-                isolated function() returns http:StatusCodeResponse => claimExternalShare(p, id, b));
+        final readonly & OwnPostBody b = body.cloneReadOnly();
+        return idempotent(ctx, req, p, "/own-posts", b.toJson(),
+                isolated function() returns http:StatusCodeResponse => requestOwnPost(p, id, b));
+    }
+
+    # The caller's own posts, newest first, and the rules a new one must meet.
+    #
+    # + ctx - Request context
+    # + return - `{items, rules}`, or problem details
+    resource function get me/own\-posts(http:RequestContext ctx) returns http:Response|ProblemResponse|error {
+        auth:Principal p = check principalOf(ctx);
+        return okJson(myOwnPosts(p.employeeId, cid(ctx)));
     }
 
     # The caller's claims.

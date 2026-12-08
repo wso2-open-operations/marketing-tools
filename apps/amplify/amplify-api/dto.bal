@@ -18,6 +18,7 @@
 // Request and response bodies of the published API (openapi.yaml) and the mapping from domain records.
 // Times are RFC 3339 strings. Requests are closed records, so unknown fields are a 400.
 
+import amplify_common.linkedin;
 import amplify_common.types;
 import amplify_domain.announcements;
 import amplify_domain.campaign;
@@ -85,16 +86,10 @@ type ShareBody record {|
     string? commentary = ();
 |};
 
-# `POST /external-shares` body.
-type ExternalShareBody record {|
-    # Any public HTTPS URL. Send this or `activityId`, not both.
-    string? evidenceUrl = ();
-    # A LinkedIn post number (digits). Amplify builds the canonical post URL from it.
-    string? activityId = ();
-    boolean certified;
-    string? campaignId = ();
-    # Optional note for the reviewer, at most 500 characters
-    string? note = ();
+# `POST /own-posts` body.
+type OwnPostBody record {|
+    # The post, plain text; `#tags` become LinkedIn hashtags
+    string text;
 |};
 
 # Reason body (reject, reverse).
@@ -179,6 +174,33 @@ type ShareDto record {|
     string? publishedAt;
     string? failedAt;
     json metrics = ();
+|};
+
+# An own post written in Amplify (`POST /own-posts`, `GET /me/own-posts`). The text isn't returned: it is kept only
+# until LinkedIn has it.
+type OwnPostDto record {|
+    string id;
+    string status;
+    string? failureReason;
+    string requestedAt;
+    string? publishedAt;
+    string? failedAt;
+    # The post on LinkedIn, once published
+    string? postUrl;
+|};
+
+# The own-post rules, with what the caller has used of the weekly limit (`GET /me/own-posts`).
+type OwnPostRulesDto record {|
+    # Own posts allowed in any 7 days; 0 = no limit
+    int weeklyLimit;
+    # Own posts the caller wrote in the last 7 days that didn't fail
+    int usedThisWeek;
+    # Fewest characters; 0 = no minimum
+    int minLength;
+    # Most characters (LinkedIn's limit)
+    int maxLength;
+    # Text every post must contain; `()` = none
+    string? requiredText;
 |};
 
 type ExternalShareDto record {|
@@ -276,7 +298,7 @@ isolated function campaignDto(campaign:Campaign c, time:Utc now) returns Campaig
 
 isolated function shareDto(sharing:ShareRequest r) returns ShareDto => {
     id: r.id,
-    campaignId: r.campaignId,
+    campaignId: r.campaignId ?: "",
     kind: r.kind,
     status: sharing:shareStatus(r),
     failureReason: r.failureReason,
@@ -297,6 +319,29 @@ isolated function shareViewDto(sharing:ShareView v) returns ShareDto => {
     publishedAt: tsOpt(v.publishedAt),
     failedAt: tsOpt(v.failedAt)
 };
+
+isolated function ownPostDto(sharing:ShareRequest r) returns OwnPostDto => {
+    id: r.id,
+    status: sharing:shareStatus(r),
+    failureReason: r.failureReason,
+    requestedAt: ts(r.requestedAt),
+    publishedAt: tsOpt(r.publishedAt),
+    failedAt: tsOpt(r.failedAt),
+    postUrl: ()
+};
+
+isolated function ownPostViewDto(sharing:OwnPostView v) returns OwnPostDto {
+    types:PostUrn? urn = v.postUrn;
+    return {
+        id: v.id,
+        status: v.status,
+        failureReason: v.failureReason,
+        requestedAt: ts(v.requestedAt),
+        publishedAt: tsOpt(v.publishedAt),
+        failedAt: tsOpt(v.failedAt),
+        postUrl: urn is () ? () : linkedin:postUrl(urn)
+    };
+}
 
 isolated function externalShareDto(external_sharing:ExternalShare c) returns ExternalShareDto => {
     id: c.id,

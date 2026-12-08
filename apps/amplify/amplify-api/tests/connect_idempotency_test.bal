@@ -164,10 +164,11 @@ function testRemoveConnection() returns error? {
 @test:Config {groups: ["idempotency"]}
 function testIdempotencyInProgressStoredAndReleased() returns error? {
     string token = check employee("emp-idem-1");
-    json body = {evidenceUrl: "https://example.org/uncertified", certified: false};
-    http:Response first = check send("POST", "/external-shares", body, token, {"Idempotency-Key": "idem-4xx"});
+    connect("emp-idem-1");
+    json body = {text: "   "};
+    http:Response first = check send("POST", "/own-posts", body, token, {"Idempotency-Key": "idem-4xx"});
     test:assertEquals(first.statusCode, 422);
-    http:Response replay = check send("POST", "/external-shares", body, token, {"Idempotency-Key": "idem-4xx"});
+    http:Response replay = check send("POST", "/own-posts", body, token, {"Idempotency-Key": "idem-4xx"});
     test:assertEquals(replay.statusCode, 422, "a 4xx is stored and replayed");
     test:assertEquals(replay.getHeader("Idempotent-Replayed"), "true");
     test:assertEquals(replay.getContentType(), "application/problem+json");
@@ -179,13 +180,13 @@ function testIdempotencyInProgressStoredAndReleased() returns error? {
         test:assertFail("key row missing");
     }
     putIdemRow("emp-idem-1", "idem-4xx", {requestHash: row.requestHash, responseStatus: (), responseBody: ()});
-    http:Response running = check send("POST", "/external-shares", body, token, {"Idempotency-Key": "idem-4xx"});
+    http:Response running = check send("POST", "/own-posts", body, token, {"Idempotency-Key": "idem-4xx"});
     test:assertEquals(running.statusCode, 409);
     test:assertEquals(check codeIn(running), "IDEMPOTENCY_IN_PROGRESS");
 
     // (An empty key can't be sent: the HTTP client refuses an empty header value.)
     foreach string bad in ["k".padEnd(256, "k")] {
-        http:Response res = check send("POST", "/external-shares", body, token, {"Idempotency-Key": bad});
+        http:Response res = check send("POST", "/own-posts", body, token, {"Idempotency-Key": bad});
         test:assertEquals(res.statusCode, 400, string `key of ${bad.length()}`);
     }
 
@@ -210,8 +211,8 @@ function testIdempotencyStoreFailuresCountAgainstTheDbBreaker() returns error? {
     do {
         string token = check employee("emp-idem-2");
         foreach int i in 0 ..< 3 {
-            http:Response res = check send("POST", "/external-shares",
-                    {evidenceUrl: "https://example.org/x" + i.toString(), certified: true}, token,
+            http:Response res = check send("POST", "/own-posts",
+                    {text: "An own post about integration number " + i.toString()}, token,
                     {"Idempotency-Key": "idem-db-" + i.toString()});
             test:assertEquals(res.statusCode, 503);
             test:assertEquals(check codeIn(res), "DEPENDENCY_UNAVAILABLE");

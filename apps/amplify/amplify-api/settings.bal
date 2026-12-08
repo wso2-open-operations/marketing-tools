@@ -53,8 +53,12 @@ type Settings record {|
     boolean runEnabled = true;
     # `maintenance.schedule`: when the scheduler calls `POST /maintenance/partitions`
     string maintenanceSchedule = "0 2 * * *";
-    # `external_share.daily_limit`: own posts one employee may submit per UTC day; 0 = no limit
-    int externalShareDailyLimit = 3;
+    # `own_post.weekly_limit`: own posts one employee may publish through Amplify in any 7 days; 0 = no limit
+    int ownPostWeeklyLimit = 3;
+    # `own_post.min_length`: fewest characters an own post needs; 0 = no minimum
+    int ownPostMinLength = 50;
+    # `own_post.required_text`: text every own post must contain (for example `#ChoreoLabs`); empty = none
+    string ownPostRequiredText = "";
     # `coin.block_points`: points in one conversion block
     int coinBlockPoints = 100;
     # `coin.block_coins`: Coins one block becomes
@@ -99,11 +103,11 @@ type Settings record {|
 
 # One editable key: its kind and allowed range.
 type SettingRule record {|
-    # `int`, `boolean`, `enum` or `schedule` (scheduler format, ADR-026)
-    "int"|"boolean"|"enum"|"schedule" kind;
+    # `int`, `boolean`, `enum`, `schedule` (scheduler format, ADR-026) or `text`
+    "int"|"boolean"|"enum"|"schedule"|"text" kind;
     # Smallest int; for `schedule`, the shortest `@every` interval in seconds
     int min = 0;
-    # Largest int
+    # Largest int; for `text`, the most characters
     int max = 0;
     # Allowed strings for `enum`
     string[] values = [];
@@ -125,7 +129,9 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_RUN_SCHEDULE]: {kind: "schedule", min: minRunIntervalSeconds},
     [SETTING_RUN_ENABLED]: {kind: "boolean"},
     [SETTING_MAINTENANCE_SCHEDULE]: {kind: "schedule", min: 3600},
-    [SETTING_EXTERNAL_SHARE_DAILY_LIMIT]: {kind: "int", min: 0, max: 50},
+    [SETTING_OWN_POST_WEEKLY_LIMIT]: {kind: "int", min: 0, max: 50},
+    [SETTING_OWN_POST_MIN_LENGTH]: {kind: "int", min: 0, max: 1000},
+    [SETTING_OWN_POST_REQUIRED_TEXT]: {kind: "text", max: 100},
     // Tight on purpose: the PO team changes these without an admin, and one typo would mis-convert everyone's
     // held points at the next run. The ratio is checked too (`coinRateProblem`): at most 1 Coin per point.
     [SETTING_COIN_BLOCK_POINTS]: {kind: "int", min: 10, max: 10000},
@@ -159,7 +165,7 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
 # The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`). Switches and schedules stay
 # with admins (`PUT /admin/settings`, which can change these too).
 final readonly & string[] PO_SETTINGS = [SETTING_COIN_BLOCK_POINTS, SETTING_COIN_BLOCK_COINS, SETTING_COIN_SCHEDULE,
-    SETTING_EXTERNAL_SHARE_DAILY_LIMIT];
+    SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_OWN_POST_MIN_LENGTH, SETTING_OWN_POST_REQUIRED_TEXT];
 
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,
@@ -172,7 +178,7 @@ final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN
 # + key - Setting key
 # + return - True when listed
 isolated function isVisibleSetting(string key) returns boolean =>
-    !key.startsWith("coin.") || EDITABLE_SETTINGS.hasKey(key);
+    key != SETTING_EXTERNAL_SHARE_DAILY_LIMIT && (!key.startsWith("coin.") || EDITABLE_SETTINGS.hasKey(key));
 
 # Loads the typed settings; unknown or malformed values fall back to the defaults.
 #
@@ -273,8 +279,14 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
             SETTING_ANNOUNCEMENTS_ENABLED => {
                 s.announcementsEnabled = v != false;
             }
-            SETTING_EXTERNAL_SHARE_DAILY_LIMIT => {
-                s.externalShareDailyLimit = v is int && v >= 0 ? v : s.externalShareDailyLimit;
+            SETTING_OWN_POST_WEEKLY_LIMIT => {
+                s.ownPostWeeklyLimit = v is int && v >= 0 ? v : s.ownPostWeeklyLimit;
+            }
+            SETTING_OWN_POST_MIN_LENGTH => {
+                s.ownPostMinLength = v is int && v >= 0 ? v : s.ownPostMinLength;
+            }
+            SETTING_OWN_POST_REQUIRED_TEXT => {
+                s.ownPostRequiredText = v is string ? v.trim() : s.ownPostRequiredText;
             }
             SETTING_COIN_BLOCK_POINTS => {
                 s.coinBlockPoints = v is int && v > 0 ? v : s.coinBlockPoints;
@@ -372,6 +384,11 @@ isolated function checkSettingChange(string key, json value) returns [string, st
         "boolean" => {
             if value !is boolean {
                 return [INVALID_SETTING, string `${key} must be true or false`];
+            }
+        }
+        "text" => {
+            if value !is string || value.trim().length() > rule.max {
+                return [INVALID_SETTING, string `${key} must be text of at most ${rule.max} characters`];
             }
         }
         "schedule" => {

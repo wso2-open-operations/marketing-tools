@@ -59,7 +59,8 @@ final Rule[] & readonly MATRIX_PART_1 = [
     {method: "POST", path: "/campaigns/{id}/native-intent", requires: EMPLOYEE, capability: "shares.native", useCase: "Own; campaign OPEN, else 404; a later click restarts the 24 h look unless detected"},
     {method: "GET", path: "/me/native-intents", requires: EMPLOYEE, capability: "shares.native", useCase: "Own; nativeStatus LOOKING (under 24 h) / DETECTED / NOT_FOUND"},
     // S3 External Sharing
-    {method: "POST", path: "/external-shares", requires: EMPLOYEE, capability: "external_shares.submit", useCase: "Own; (evidence_url, action) unique (ADR-017); host allow-list"},
+    {method: "POST", path: "/own-posts", requires: EMPLOYEE, capability: "own_posts.write", useCase: "Own; posted as the caller; own_post.* rules, weekly limit (ADR-051)"},
+    {method: "GET", path: "/me/own-posts", requires: EMPLOYEE, capability: "own_posts.read_own"},
     {method: "GET", path: "/me/external-shares", requires: EMPLOYEE, capability: "external_shares.read_own"},
     {method: "GET", path: "/po/external-shares", requires: CAN_REVIEW_SHARES, capability: "external_shares.review"},
     {method: "POST", path: "/po/external-shares/{id}/approve", requires: CAN_REVIEW_SHARES, capability: "external_shares.review", useCase: "Only while PENDING; not own claim"},

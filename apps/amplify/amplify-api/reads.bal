@@ -897,3 +897,28 @@ isolated function pointValues(string? correlationId) returns json|ProblemRespons
         return failure(e, correlationId, "Point values");
     }
 }
+
+// ---- Own posts (ADR-051) ----------------------------------------------------------------------------
+
+# `GET /me/own-posts`: the caller's own posts and the rules a new one must meet, with the weekly limit used.
+#
+# + employeeId - Caller
+# + correlationId - Correlation id
+# + return - `{items, rules}`, or problem details
+isolated function myOwnPosts(types:EmployeeId employeeId, string? correlationId) returns json|ProblemResponse {
+    do {
+        Settings settings = check loadSettings();
+        sharing:OwnPostView[] posts = check ownPostsOf(employeeId);
+        int used = check ownPostsSince(employeeId, time:utcAddSeconds(time:utcNow(), -604800));
+        OwnPostRulesDto rules = {
+            weeklyLimit: settings.ownPostWeeklyLimit,
+            usedThisWeek: used,
+            minLength: settings.ownPostMinLength,
+            maxLength: sharing:COMMENTARY_MAX_LENGTH,
+            requiredText: types:trimToNil(settings.ownPostRequiredText)
+        };
+        return {items: from sharing:OwnPostView v in posts select ownPostViewDto(v).toJson(), rules: rules.toJson()};
+    } on fail error e {
+        return failure(e, correlationId, "My own posts");
+    }
+}

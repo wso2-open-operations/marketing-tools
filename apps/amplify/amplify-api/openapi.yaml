@@ -474,12 +474,19 @@ paths:
         "401": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
 
-  /external-shares:
+  /own-posts:
     post:
-      tags: [S3 External Sharing]
-      operationId: claimExternalShare
+      tags: [C1 Sharing]
+      operationId: writeOwnPost
       x-access: EMPLOYEE
-      description: Claims promotion done outside Amplify (My Campaign). Any public HTTPS URL (not a `lnkd.in` short link), or just a LinkedIn post number; one claim per normalized URL across everyone (`EVIDENCE_ALREADY_CLAIMED`), and at most `external_share.daily_limit` claims per employee per UTC day (429 `DAILY_LIMIT_REACHED`).
+      description: >-
+        Writes the caller's own post (ADR-051). amplify-jobs publishes it on LinkedIn as the caller, through the same
+        queue, pacing and ceilings as a campaign share, and the `OWN_POST` points are awarded when LinkedIn accepts it,
+        with no review. The text must meet the PO team's rules (`own_post.min_length`, `own_post.required_text`,
+        422 `POST_TEXT_*`), and at most `own_post.weekly_limit` own posts that didn't fail count in any 7 days
+        (429 `WEEKLY_LIMIT_REACHED`). The same text while an earlier one still waits to be posted is a double click
+        (409 `DUPLICATE_ACTION`). A `#tag` becomes a LinkedIn hashtag. The text is kept only until it is
+        published. This replaces pasting a link to a post written elsewhere (`POST /external-shares`, retired).
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {$ref: "#/components/parameters/IdempotencyKey"}
@@ -487,13 +494,13 @@ paths:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/ExternalShareClaim"}
+            schema: {$ref: "#/components/schemas/OwnPostBody"}
       responses:
-        "201":
-          description: Pending review
+        "202":
+          description: Queued for publishing
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/ExternalShare"}
+              schema: {$ref: "#/components/schemas/OwnPost"}
         "400": {$ref: "#/components/responses/Problem"}
         "413": {$ref: "#/components/responses/Problem"}
         "401": {$ref: "#/components/responses/Problem"}
@@ -501,6 +508,22 @@ paths:
         "422": {$ref: "#/components/responses/Problem"}
         "429": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /me/own-posts:
+    get:
+      tags: [C1 Sharing]
+      operationId: listMyOwnPosts
+      x-access: EMPLOYEE
+      description: The caller's own posts written in Amplify, newest first, and the rules a new one must meet with how much of the weekly limit is used.
+      parameters: [{$ref: "#/components/parameters/CorrelationId"}]
+      responses:
+        "200":
+          description: Own posts and rules
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OwnPostList"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+
   /me/external-shares:
     get:
       tags: [S3 External Sharing]
@@ -1325,7 +1348,7 @@ paths:
       tags: [S5 Admin]
       operationId: listPoSettings
       x-access: CAN_POINT_RULES
-      description: The business settings the PO team changes on Amplify Admin, `coin.block_points`, `coin.block_coins`, `coin.schedule` and `external_share.daily_limit`.
+      description: The business settings the PO team changes on Amplify Admin, `coin.block_points`, `coin.block_coins`, `coin.schedule`, and the own-post rules `own_post.weekly_limit`, `own_post.min_length` and `own_post.required_text`.
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       responses:
         "200":
@@ -1550,6 +1573,7 @@ components:
             ANNOUNCEMENT_NOT_FAILED, UNKNOWN_SETTING, INVALID_SETTING, SCHEDULER_UNAVAILABLE, INVALID_EMPLOYEE_ID,
             INVALID_EMAIL, INVALID_MEMBER_URN, INVALID_POST_URN, INVALID_UUID, SHARE_NOT_QUEUED, PAID_NOT_ALLOWED,
             ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS, DAILY_LIMIT_REACHED, NOTE_TOO_LONG,
+            POST_TEXT_REQUIRED, POST_TEXT_TOO_LONG, POST_TEXT_TOO_SHORT, POST_TEXT_MISSING_REQUIRED, WEEKLY_LIMIT_REACHED,
             NOT_PAGE_ADMIN, ALREADY_PAID, NO_WALLET, COINS_UNAVAILABLE, REACH_SCOPE_MISSING, INVALID_MONTH]
         detail: {type: string, nullable: true}
         correlationId: {type: string, nullable: true}
@@ -1828,20 +1852,39 @@ components:
         dailyBudget: {type: integer, minimum: 0}
         lastSyncAt: {type: string, format: date-time, nullable: true, description: "When the engagement sync last read LinkedIn (latest sync cursor save); null if it never ran"}
 
-    ExternalShareClaim:
+    OwnPostBody:
       type: object
       additionalProperties: false
-      required: [certified]
-      description: "Send exactly one of `evidenceUrl` and `activityId` (both or neither is a `VALIDATION_FAILED` 400), and `certified` must be true."
-      oneOf:
-        - required: [evidenceUrl]
-        - required: [activityId]
+      required: [text]
       properties:
-        evidenceUrl: {type: string, minLength: 1, maxLength: 2048, description: "Any public HTTPS URL; never fetched. `lnkd.in` short links are refused (`INVALID_EVIDENCE_URL`): one post could otherwise be claimed twice"}
-        activityId: {type: string, minLength: 1, maxLength: 100, pattern: "^[0-9]+$", description: "A LinkedIn post number (the activity id: the digits in `urn:li:activity:<number>` or `...-activity-<number>-...`). Amplify builds the canonical post URL from it, stores that as `evidenceUrl`, and so it collides with any other form of the same post (`EVIDENCE_ALREADY_CLAIMED`)"}
-        certified: {type: boolean, enum: [true], description: "\"I certify this is related to Choreo Labs\" (must be true)"}
-        campaignId: {type: string, format: uuid}
-        note: {type: string, description: "Optional note for the reviewer; blank counts as none. At most 500 characters once trimmed (so no raw maxLength here); past that, 422 `NOTE_TOO_LONG`"}
+        text: {type: string, description: "The post, plain text, at most 3000 characters once trimmed; `#tags` become LinkedIn hashtags"}
+    OwnPost:
+      type: object
+      required: [id, status, requestedAt]
+      description: An own post written in Amplify. The text isn't returned.
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [QUEUED, PUBLISHED, FAILED]}
+        failureReason: {type: string, nullable: true, enum: [NEEDS_RECONNECT, PROVIDER_REJECTED, RETRIES_EXHAUSTED, null]}
+        requestedAt: {type: string, format: date-time}
+        publishedAt: {type: string, format: date-time, nullable: true}
+        failedAt: {type: string, format: date-time, nullable: true}
+        postUrl: {type: string, nullable: true, description: "The post on LinkedIn, once published"}
+    OwnPostRules:
+      type: object
+      required: [weeklyLimit, usedThisWeek, minLength, maxLength]
+      properties:
+        weeklyLimit: {type: integer, minimum: 0, description: "Own posts allowed in any 7 days; 0 = no limit"}
+        usedThisWeek: {type: integer, minimum: 0, description: "Own posts the caller wrote in the last 7 days that didn't fail"}
+        minLength: {type: integer, minimum: 0, description: "Fewest characters; 0 = no minimum"}
+        maxLength: {type: integer, description: "LinkedIn's post text limit"}
+        requiredText: {type: string, nullable: true, description: "Text every post must contain, compared without case"}
+    OwnPostList:
+      type: object
+      required: [items, rules]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/OwnPost"}}
+        rules: {$ref: "#/components/schemas/OwnPostRules"}
     ExternalShare:
       type: object
       required: [id, employeeId, action, evidenceUrl, evidenceHost, evidenceProvider, status, createdAt, version]

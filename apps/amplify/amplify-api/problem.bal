@@ -160,7 +160,7 @@ isolated function failure(error err, string? correlationId, string context) retu
         if code == types:ERR_SELF_REVIEW {
             return forbidden(code, correlationId, detail);
         }
-        if code == types:ERR_DAILY_LIMIT_REACHED {
+        if code == types:ERR_DAILY_LIMIT_REACHED || code == types:ERR_WEEKLY_LIMIT_REACHED {
             return tooMany(code, detail, correlationId);
         }
         if CONFLICT_CODES.indexOf(code) !is () {
