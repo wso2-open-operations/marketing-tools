@@ -213,26 +213,36 @@ service http:InterceptableService / on jobsListener {
     # + return - What was done, 202 when skipped, 503 when the database isn't reachable, or 500
     resource function post coins/convert(@http:Header {name: "X-Correlation-ID"} string? correlationId)
             returns scoring:CoinRunReport|http:Accepted|http:ServiceUnavailable|http:InternalServerError {
+        // In this process first: the database lock below is re-entrant on the conversion's one session, so it only
+        // keeps other replicas out.
+        if !takeCoinsFlag() {
+            log:printInfo("Coins conversion skipped: another conversion is in progress", correlationId = correlationId);
+            return <http:Accepted>{body: <CoinsSkipped>{reason: "CONVERSION_IN_PROGRESS"}};
+        }
         postgresql:Client|error dbc = coinsDb();
         if dbc is error {
+            releaseCoinsFlag();
             log:printError("Coins conversion: database unavailable", resilience:loggable(dbc));
             return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
         }
         PgRunLock guard = new (dbc, COINS_LOCK_KEY);
         boolean|error acquired = guard.tryAcquire();
         if acquired is error {
+            releaseCoinsFlag();
             recordDbFailure(acquired);
             log:printError("Coins conversion: could not take the lock", resilience:loggable(acquired));
             return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
         }
         if !acquired {
+            releaseCoinsFlag();
             log:printInfo("Coins conversion skipped: another conversion is in progress", correlationId = correlationId);
             return <http:Accepted>{body: <CoinsSkipped>{reason: "CONVERSION_IN_PROGRESS"}};
         }
-        // `trap`: however the conversion ends (error or panic), the session lock is released below.
+        // `trap`: however the conversion ends (error or panic), the session lock and the flag are released below.
         scoring:CoinRunReport|CoinsSkipped|error result = trap runCoinConversion(new PgCoinConversionStore(dbc),
-                coinsPort(), correlationId, time:utcNow());
+                coinsPort(), coinsDirectory(dbc, correlationId), correlationId, time:utcNow());
         error? released = guard.release();
+        releaseCoinsFlag();
         if released is error {
             log:printError("Coins conversion lock release failed (the session drop releases it)", released);
         }
