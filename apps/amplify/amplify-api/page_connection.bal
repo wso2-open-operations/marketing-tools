@@ -19,6 +19,7 @@
 // flow refuses it (and the other way round). Tokens are sealed as ORG and never logged or audited.
 
 import amplify_api.auth;
+import amplify_common.crypto;
 import amplify_common.linkedin;
 import amplify_common.types;
 import amplify_domain.campaign;
@@ -124,8 +125,11 @@ isolated function completePageConnect(auth:Principal p, string? correlationId, C
     }
 }
 
-# `DELETE /admin/linkedin-page`: revokes the page token at LinkedIn, deletes both token rows and marks the
-# connection revoked (audited). Nothing to do when there is no connection.
+# `DELETE /admin/linkedin-page`: revokes both page tokens at LinkedIn, deletes both token rows and marks the
+# connection revoked (audited). Backups keep the sealed rows, so the revoke at LinkedIn is what ends them: the access
+# token is revoked, and the refresh token too (LinkedIn keeps it valid for about a year). When the access token has
+# already expired but the refresh token still works, a refresh first gives a live access token to revoke. Nothing to do
+# when there is no connection.
 #
 # + p - Admin
 # + correlationId - Correlation id
@@ -138,23 +142,35 @@ isolated function disconnectPage(auth:Principal p, string? correlationId) return
         if existing is () || existing.revokedAt !is () {
             return http:NO_CONTENT;
         }
-        connection:TokenRef? ref = existing.accessToken;
-        linkedin:CommunityPort? community = communityProvider();
-        var sealer = cipher();
-        if ref is connection:TokenRef && time:utcDiffSeconds(existing.accessExpiresAt, now) > 0d {
+        connection:TokenRef? accessRef = existing.accessToken;
+        connection:TokenRef? refreshRef = existing.refreshToken;
+        boolean accessLive = accessRef is connection:TokenRef && time:utcDiffSeconds(existing.accessExpiresAt, now) > 0d;
+        boolean refreshLive = refreshRef is connection:TokenRef && connection:canRefresh(existing, now);
+        if accessLive || refreshLive {
+            linkedin:CommunityPort? community = communityProvider();
+            var sealer = cipher();
             if community is () || sealer is () {
                 return unavailable(DEPENDENCY_UNAVAILABLE, correlationId);
             }
-            connection:StoredToken? token = check (check tokenRepository()).find(ref);
-            string|error bearer = token is () ? error("gone") : connection:openToken(sealer, token);
-            if bearer is string {
-                linkedin:ProviderError? revoked = community.revokeToken(bearer);
-                if revoked is linkedin:ProviderError && revoked.detail().code != linkedin:UNAUTHORIZED
-                        && revoked.detail().code != linkedin:REJECTED {
-                    log:printWarn("LinkedIn page revoke failed; connection kept", errorCode = revoked.detail().code,
-                            correlationId = correlationId);
-                    return unavailable(DEPENDENCY_UNAVAILABLE, correlationId,
-                            "LinkedIn couldn't be reached, so the page was not disconnected. Try again shortly.");
+            connection:TokenRepository tokens = check tokenRepository();
+            string? access = accessLive ? check openPageToken(tokens, sealer, <connection:TokenRef>accessRef) : ();
+            string? refresh = refreshLive ? check openPageToken(tokens, sealer, <connection:TokenRef>refreshRef) : ();
+            if access is () && refresh is string {
+                // The access token has expired: a refresh gives a live one to revoke.
+                linkedin:TokenGrant|linkedin:ProviderError renewed = community.refresh(refresh);
+                if renewed is linkedin:TokenGrant {
+                    access = renewed.accessToken;
+                    refresh = renewed.refreshToken ?: refresh;
+                } else if !alreadyInvalid(renewed) {
+                    return revokeFailed(renewed, correlationId);
+                }
+            }
+            foreach string? token in [access, refresh] {
+                if token is string {
+                    linkedin:ProviderError? revoked = community.revokeToken(token);
+                    if revoked is linkedin:ProviderError && !alreadyInvalid(revoked) {
+                        return revokeFailed(revoked, correlationId);
+                    }
                 }
             }
         }
@@ -163,6 +179,41 @@ isolated function disconnectPage(auth:Principal p, string? correlationId) return
     } on fail error e {
         return failure(e, correlationId, "Disconnect LinkedIn page");
     }
+}
+
+# Opens one stored page token; `()` when its row is gone or can't be opened (nothing to revoke with it).
+#
+# + tokens - Token repository
+# + sealer - Token key ring
+# + ref - The token row
+# + return - The token, `()`, or a database error
+isolated function openPageToken(connection:TokenRepository tokens, crypto:TokenCipher sealer, connection:TokenRef ref)
+        returns string?|error {
+    connection:StoredToken? stored = check tokens.find(ref);
+    if stored is () {
+        return ();
+    }
+    string|error token = connection:openToken(sealer, stored);
+    return token is string ? token : ();
+}
+
+# A 401 or a refused (400) revoke or refresh means LinkedIn no longer honours the token: nothing left to end.
+#
+# + err - Provider error
+# + return - True when the token is already invalid
+isolated function alreadyInvalid(linkedin:ProviderError err) returns boolean =>
+    err.detail().code == linkedin:UNAUTHORIZED || err.detail().code == linkedin:REJECTED;
+
+# 503 for a revoke LinkedIn couldn't confirm: the connection is kept, so the admin can try again.
+#
+# + err - Provider error
+# + correlationId - Correlation id
+# + return - The problem response
+isolated function revokeFailed(linkedin:ProviderError err, string? correlationId) returns ProblemResponse {
+    log:printWarn("LinkedIn page revoke failed; connection kept", errorCode = err.detail().code,
+            correlationId = correlationId);
+    return unavailable(DEPENDENCY_UNAVAILABLE, correlationId,
+            "LinkedIn couldn't be reached, so the page was not disconnected. Try again shortly.");
 }
 
 # `GET /admin/linkedin-page`.

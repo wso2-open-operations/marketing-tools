@@ -54,7 +54,8 @@ type EngagementSyncSkipped record {|
 # What `POST /engagement/sync` did.
 type EngagementSyncResult record {|
     # `OFF` (setting false), `NOT_CONFIGURED` (no Community Management client or token keys), `NOT_CONNECTED` (no
-    # page connection), `NEEDS_RECONNECT` (token expired or refused), else the sync's own status: `DONE`,
+    # page connection), `NEEDS_RECONNECT` (token expired or refused), `ADMIN_LOST` (the person who connected the page
+    # is no longer its administrator: the connection was revoked), else the sync's own status: `DONE`,
     # `BUDGET_REACHED`, `RATE_LIMITED`, `UNAVAILABLE`, `UNAUTHORIZED`, `REJECTED`
     string status;
     # The access token was refreshed first
@@ -123,6 +124,10 @@ isolated function runEngagementSync(EngagementStore st, linkedin:CommunityPort? 
         log:printError("Page token could not be decrypted (key ring?)", bearer);
         return {status: "NEEDS_RECONNECT", tokenRefreshed: refreshed};
     }
+    string? stop = check checkPageAdmin(st, community, org, bearer, settings.dailyBudget, now);
+    if stop is string {
+        return {status: stop, tokenRefreshed: refreshed};
+    }
     sharing:SyncReport report = check sharing:syncEngagement(new CommunitySource(community, bearer, org.orgUrn),
             st.syncStore(org.orgUrn), {
                 pageUrn: org.orgUrn,
@@ -131,6 +136,46 @@ isolated function runEngagementSync(EngagementStore st, linkedin:CommunityPort? 
                 maxPagesPerFinder: engagementMaxPagesPerFinder
             }, now);
     return {status: report.status, tokenRefreshed: refreshed, sync: report};
+}
+
+# Checks, before every sync, that the person who connected the page is still an approved administrator of it
+# (`organizationAcls`, as at connect). Admin rights were checked only at connect, so a token kept working after its
+# owner lost the page role. Not an admin any more: the token is revoked at LinkedIn, the connection is revoked with an
+# `OrgConnectionAdminLost` audit row, and the run stops with `ADMIN_LOST` (the admin page shows the page as not
+# connected; an alert watches the warning). LinkedIn can't answer: the run is skipped and nothing is revoked.
+#
+# + st - Database side
+# + community - Community Management client
+# + org - Page connection
+# + bearer - Its access token
+# + dailyBudget - `engagement.daily_call_budget` (the check is one call)
+# + now - Run time
+# + return - A status to stop with, `()` to go on, or a database error
+isolated function checkPageAdmin(EngagementStore st, linkedin:CommunityPort community, connection:OrgConnection org,
+        string bearer, int dailyBudget, time:Utc now) returns string?|error {
+    if !check st.syncStore(org.orgUrn).takeCall(now, dailyBudget) {
+        return "BUDGET_REACHED";
+    }
+    boolean|linkedin:ProviderError admin = community.isAdmin(bearer, org.orgUrn);
+    if admin is linkedin:ProviderError {
+        linkedin:ProviderErrorCode code = admin.detail().code;
+        log:printWarn("Page admin check failed; sync skipped", errorCode = code, httpStatus = admin.detail().httpStatus);
+        return code == linkedin:UNAUTHORIZED ? "NEEDS_RECONNECT"
+            : code == linkedin:RATE_LIMITED ? "RATE_LIMITED" : "UNAVAILABLE";
+    }
+    if admin {
+        return ();
+    }
+    linkedin:ProviderError? revoked = community.revokeToken(bearer);
+    if revoked is linkedin:ProviderError {
+        // The connection is revoked here anyway: Amplify stops using the token, and LinkedIn ends it at expiry.
+        log:printWarn("Could not revoke the page token of an admin who lost the page role",
+                errorCode = revoked.detail().code);
+    }
+    check st.saveOrg(connection:revokeOrgAdminLost(org, now), org.version);
+    log:printWarn("Page connection revoked: the person who connected it is no longer a page administrator",
+            connectedBy = org.connectedBy);
+    return "ADMIN_LOST";
 }
 
 # Refreshes the page's access token with its refresh token and stores the new rows. A refresh LinkedIn refuses
