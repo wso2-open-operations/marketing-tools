@@ -140,7 +140,7 @@ Same names in two components (`DBHOST`, `DBPORT`, `DBNAME`, `DBUSER`, `DBPASSWOR
 | `SCHEDULERAPIKEY` | secret | R | | Ops-generated, at least 32 characters, different from the internal key, the same value as Jobs (C2) |
 | `COINSBASEURL` | cfg | O | empty | TBD, the WSO2 Coins transaction service's gateway URL (https). Empty = wallet capture answers 503 `COINS_UNAVAILABLE` (ADR-048) |
 | `COINSTOKENURL` | cfg | O | | TBD, the token endpoint of the application subscribed to the Coins API |
-| `COINSCLIENTID` | cfg | O | | TBD, that application's client id (the same application as Jobs is fine) |
+| `COINSCLIENTID` | cfg | O | | TBD, the client id of the Backend's **own** application: subscribed to the Coins API for `GET /wallets/me` only and **not** mapped to the master wallet. Never Jobs' application (only Jobs moves Coins) |
 | `COINSCLIENTSECRET` | secret | O | | TBD |
 | `COINSSCOPES` | cfg | O | empty | Empty unless the Coins API needs a scope |
 

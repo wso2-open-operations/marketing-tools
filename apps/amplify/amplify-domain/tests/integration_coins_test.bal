@@ -64,6 +64,12 @@ function testCoinRepositoryRoundTrip() returns error? {
     test:assertEquals(check wallets.walletOf(bob), ());
     test:assertEquals(check count(db, `SELECT count(*)::int FROM audit_log WHERE action = 'CoinWalletCaptured'
         AND entity_id = ${alice} AND after::text LIKE '%…%'`), 3, "audited with the masked address only");
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM audit_log WHERE action = 'CoinWalletCaptured'
+        AND entity_id = ${alice} AND after->>'changed' = 'true'
+        AND after->>'previousWalletAddress' = '0xalic…aaaa' AND after->>'walletAddress' = '0xalic…bbbb'`), 1,
+        "a change keeps the masked address it replaced");
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM audit_log WHERE action = 'CoinWalletCaptured'
+        AND entity_id = ${alice} AND after::text LIKE '%0xalice%'`), 0, "never a full address");
 
     scoring:PgCoinRepository repo = new (db);
     // A period of its own: the shared database may hold others, and a rerun on the same database must not reuse it.
@@ -157,4 +163,27 @@ function testCoinRepositoryRoundTrip() returns error? {
     scoring:TimelinePage bobs = check scoring:timelineOf(db, bob, 0, 10);
     test:assertEquals(bobs.total, 1, "SKIPPED_NO_WALLET is not a history row");
     check db.close();
+}
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testSettledIssueWalletsAreMasked() returns error? {
+    postgresql:Client db = check jobs();
+    string carol = check newEmployee(db, "coin-carol");
+    scoring:PgCoinRepository repo = new (db);
+    int n = check int:fromHexString(uniq().substring(0, 4));
+    string period = string `2092-${(n / 100 % 100).toString().padZero(2)}-${(n % 100).toString().padZero(2)}`;
+    scoring:CoinRun run = check repo.openRun(period, time:utcNow());
+    _ = check db->execute(`
+        INSERT INTO scoring_coin_issue (run_id, employee_id, points_in, carry_in, coins, carry_out, block_points,
+            block_coins, wallet_address, reference, status, attempts, created_at, updated_at)
+        VALUES (CAST(${run.id} AS uuid), ${carol}, 100, 0, 10, 0, 100, 10, '0xcarol0000cccc', ${scoring:newCoinReference()},
+            'SENT', 1, now() - interval '40 days', now() - interval '40 days')`);
+    test:assertTrue(check scoring:maskSettledIssueWallets(db, 30) >= 1);
+    string masked = check db->queryRow(`SELECT wallet_address FROM scoring_coin_issue
+        WHERE run_id = CAST(${run.id} AS uuid) AND employee_id = ${carol}`);
+    test:assertEquals(masked, "0xcaro…cccc", "settled and older than the retention: masked");
+    test:assertEquals(check scoring:maskSettledIssueWallets(db, 30) >= 0, true);
+    string still = check db->queryRow(`SELECT wallet_address FROM scoring_coin_issue
+        WHERE run_id = CAST(${run.id} AS uuid) AND employee_id = ${carol}`);
+    test:assertEquals(still, "0xcaro…cccc", "masking twice changes nothing");
 }

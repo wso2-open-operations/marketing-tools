@@ -48,6 +48,9 @@ configurable resilience:HttpResilience coinsResilience = {};
 configurable decimal coinsMaxSeconds = 540;
 # An open (PENDING/UNKNOWN) issue is reconciled only once its attempt is this old, seconds.
 configurable decimal coinsReconcileAfterSeconds = 600;
+# Days a settled coin issue keeps the full wallet address before daily maintenance masks it (the reconcile needs it
+# only while an issue is open). The privacy notice states the same period.
+configurable int coinWalletRetentionDays = 30;
 
 final coins:CoinsClient? coinsClient = check newCoinsClient();
 

@@ -294,5 +294,10 @@ isolated function runMaintenance(postgresql:Client dbc) returns MaintenanceRepor
     TokenRotation rotation = rotateTokenKeys(tokenCipher, new connection:PgTokenRepository(dbc));
     // Never fatal and off by default: the sweep reports what it did (or why it did nothing).
     LeaverSweepReport leavers = runConfiguredSweep(dbc);
-    return {...result, idempotency_keys_purged: purged, token_rotation: rotation, leaver_sweep: leavers};
+    int|error masked = scoring:maskSettledIssueWallets(dbc, coinWalletRetentionDays);
+    if masked is error {
+        log:printError("Coin issue wallet masking failed", resilience:loggable(masked));
+    }
+    return {...result, idempotency_keys_purged: purged, token_rotation: rotation, leaver_sweep: leavers,
+        coin_wallets_masked: masked is int ? masked : -1};
 }

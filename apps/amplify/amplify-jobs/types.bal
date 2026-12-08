@@ -30,6 +30,9 @@ type MaintenanceReport record {|
     TokenRotation token_rotation;
     # Leaver sweep: employees gone from the directory (`OFF` unless `leaverSweepMode` is set)
     LeaverSweepReport leaver_sweep;
+    # Settled coin issues whose wallet address was masked after `coinWalletRetentionDays`; -1 when the step failed
+    # (logged; never fatal)
+    int coin_wallets_masked = 0;
 |};
 
 # What the key-rotation step of `POST /maintenance/partitions` did.

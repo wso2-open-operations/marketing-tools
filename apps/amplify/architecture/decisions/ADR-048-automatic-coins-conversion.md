@@ -72,3 +72,17 @@ a calling application, from its code:
 - **Approval step per conversion:** S012 already fixed the conversion as automatic; the PO team changes the rate.
 - **Mapping employees to wallets with `GET /wallets`:** it carries no email.
 - **Retrying a timed-out transfer at once:** without a caller reference it can pay twice.
+
+## Amendment (2026-12-08): one Coins application per component; wallet copies end
+
+From the security review of threat model v0.6 (rows 18.1, 18.7, 18.8):
+
+1. **amplify-api has its own Coins application**, subscribed to the Coins API for `GET /wallets/me` only and not mapped
+   to the master wallet. Only amplify-jobs' application is mapped to it. A compromise of the internet-facing component
+   then can't move Coins. The descriptor and the runbook said the shared application was fine; both are corrected.
+2. **The wallet audit shows a change.** `CoinWalletCaptured` keeps the new masked address and, when there was one, the
+   masked address it replaced, with `changed`. Amplify has no channel to message one employee yet (Novera broadcasts),
+   so a notice to the employee on a change is a follow-up.
+3. **Settled issues lose the full address.** Daily maintenance masks `wallet_address` on SENT, FAILED and
+   SKIPPED_NO_WALLET issues older than `coinWalletRetentionDays` (30): the reconcile needs it only while an issue is
+   open. Erasure already deletes the captured wallet.

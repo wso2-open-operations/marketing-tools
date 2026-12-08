@@ -351,6 +351,13 @@ public isolated class PgCoinWalletRepository {
             returns CoinWallet|error {
         CoinWallet? stored = ();
         transaction {
+            // The address before this capture, so the audit row shows a change (masked on both sides).
+            string|error previous = self.db->queryRow(`
+                SELECT wallet_address FROM scoring_coin_wallet WHERE employee_id = ${employeeId} FOR UPDATE`);
+            if previous is error && !store:isNoRows(previous) {
+                fail previous;
+            }
+            string? before = previous is string ? previous : ();
             WalletRow row = check self.db->queryRow(`
                 INSERT INTO scoring_coin_wallet (employee_id, wallet_address, captured_at, updated_at)
                 VALUES (${employeeId}, ${walletAddress}, CAST(${store:ts(now)} AS timestamptz),
@@ -360,14 +367,39 @@ public isolated class PgCoinWalletRepository {
                         captured_at = CASE WHEN scoring_coin_wallet.wallet_address = EXCLUDED.wallet_address
                                            THEN scoring_coin_wallet.captured_at ELSE EXCLUDED.captured_at END
                 RETURNING employee_id, wallet_address, captured_at`);
-            // The audit keeps the masked address only.
+            // The audit keeps masked addresses only: the new one, and the one it replaced, so a change the employee did
+            // not make can be traced.
             check store:writeAudit(self.db, store:auditOf(self.actor, "CoinWalletCaptured", "scoring_coin_wallet",
-                    employeeId, {walletAddress: maskWallet(walletAddress)}));
+                    employeeId, {
+                        walletAddress: maskWallet(walletAddress),
+                        previousWalletAddress: before is string ? maskWallet(before) : (),
+                        changed: before is string && before != walletAddress
+                    }));
             stored = {employeeId: row.employee_id, walletAddress: row.wallet_address, capturedAt: row.captured_at};
             check commit;
         }
         return <CoinWallet>stored;
     }
+}
+
+# Masks the wallet address on coin issues that are settled (SENT, FAILED, SKIPPED_NO_WALLET) and older than
+# `retentionDays`: the reconcile needs the full address only while an issue is PENDING or UNKNOWN, and a FAILED issue
+# retried in its period is planned again with the captured wallet. The masked form (`0x12ab…9f3c`, the screens' form)
+# keeps the row readable for an operator. Erasure deletes the captured wallet; this ends the copy on the issues.
+#
+# + db - Client
+# + retentionDays - Days a settled issue keeps the full address
+# + return - Issues masked, or an error
+public isolated function maskSettledIssueWallets(postgresql:Client db, int retentionDays) returns int|error {
+    sql:ExecutionResult r = check db->execute(`
+        UPDATE scoring_coin_issue
+           SET wallet_address = CASE WHEN length(btrim(wallet_address)) > 10
+                   THEN left(btrim(wallet_address), 6) || '…' || right(btrim(wallet_address), 4)
+                   ELSE '…' END
+         WHERE status IN ('SENT', 'FAILED', 'SKIPPED_NO_WALLET')
+           AND wallet_address IS NOT NULL AND position('…' IN wallet_address) = 0
+           AND updated_at < now() - (CAST(${retentionDays} AS int) * interval '1 day')`);
+    return r.affectedRowCount ?: 0;
 }
 
 # The issue columns every read selects, in `IssueRow` order.
