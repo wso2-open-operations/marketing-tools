@@ -28,10 +28,17 @@ isolated class FakeLeaverPorts {
     private final readonly & string[] failErasing;
     private string[] erasedIds = [];
     private int candidateLimit = -1;
+    private final map<RevokeOutcome> & readonly revokes;
+    private final map<RevokeOutcome> & readonly pageRevokes;
+    // Each step in order: "revoke:<id>" or "erase:<id>", so a test can see the revoke comes first.
+    private string[] steps = [];
 
     isolated function init(string[] directory, string[] leavers, string[] failErasing = [],
-            boolean directoryDown = false, boolean leaversDown = false, int employees = 1000) {
+            boolean directoryDown = false, boolean leaversDown = false, int employees = 1000,
+            map<RevokeOutcome> revokes = {}, map<RevokeOutcome> pageRevokes = {}) {
         self.employees = employees;
+        self.revokes = revokes.cloneReadOnly();
+        self.pageRevokes = pageRevokes.cloneReadOnly();
         self.directory = directory.cloneReadOnly();
         self.directoryDown = directoryDown;
         self.leavers = leavers.cloneReadOnly();
@@ -59,12 +66,33 @@ isolated class FakeLeaverPorts {
 
     public isolated function knownEmployees() returns int|error => self.employees;
 
+    public isolated function revokeLinkedIn(string employeeId) returns RevokeOutcome {
+        lock {
+            self.steps.push("revoke:" + employeeId);
+        }
+        return self.revokes[employeeId] ?: "NOTHING";
+    }
+
+    public isolated function revokePage(string employeeId) returns RevokeOutcome {
+        lock {
+            self.steps.push("page:" + employeeId);
+        }
+        return self.pageRevokes[employeeId] ?: "NOTHING";
+    }
+
     public isolated function erase(string employeeId) returns error? {
         if self.failErasing.indexOf(employeeId) !is () {
             return error("database said no");
         }
         lock {
             self.erasedIds.push(employeeId);
+            self.steps.push("erase:" + employeeId);
+        }
+    }
+
+    isolated function stepsTaken() returns string[] {
+        lock {
+            return self.steps.clone();
         }
     }
 
@@ -178,6 +206,9 @@ function testSweepSettingsAreCheckedAtStartUp() {
     test:assertTrue(validateSweepConfig(ERASING, false) is error, "erasing needs a directory");
     test:assertEquals(validateSweepConfig(config(OFF), false), (), "off needs nothing");
     test:assertEquals(validateSweepConfig(ERASING, true), ());
+    test:assertTrue(validateSweepConfig(ERASING, true, revokeConfigured = false) is error,
+            "erasing without the LinkedIn secret would leave tokens valid at LinkedIn");
+    test:assertEquals(validateSweepConfig(config(DRY_RUN), true, revokeConfigured = false), (), "a dry run erases nobody");
     test:assertTrue(validateSweepConfig(config(ERASE, graceDays = 0), true) is error);
     test:assertTrue(validateSweepConfig(config(ERASE, maxPerRun = 0), true) is error);
     test:assertTrue(validateSweepConfig(config(ERASE, maxPercent = 0), true) is error);
@@ -213,4 +244,57 @@ function testPagingStopsOnAShortPageAndOnARunawayDirectory() {
     isolated function (int, int) returns [string[], int]|error broken = isolated function(int size, int offset)
             returns [string[], int]|error => error("down");
     test:assertTrue(collectDirectoryEmails(3, broken) is error);
+}
+
+// ---- revoke at LinkedIn before the erase (security review) -------------------------------------------
+
+@test:Config
+function testEachLeaverIsRevokedBeforeTheErase() {
+    FakeLeaverPorts ports = new (crowd(500), ["gone-1", "gone-2"], revokes = {"gone-1": "REVOKED", "gone-2": "NOTHING"});
+    LeaverSweepReport report = sweepLeavers(ports, ERASING);
+    test:assertEquals(ports.stepsTaken(), ["revoke:gone-1", "page:gone-1", "erase:gone-1", "revoke:gone-2", "page:gone-2",
+        "erase:gone-2"]);
+    test:assertEquals(report.erased, 2);
+    test:assertEquals(report.revoked, 1, "a leaver with no live token has nothing to revoke");
+    test:assertEquals(report.revokeSkipped, 0);
+    test:assertEquals(report.revokeDeferred, 0);
+}
+
+@test:Config
+function testALeaverLinkedInCouldNotRevokeIsKeptForTheNextSweep() {
+    FakeLeaverPorts ports = new (crowd(500), ["gone-1", "gone-2"], revokes = {"gone-1": "RETRY", "gone-2": "REVOKED"});
+    LeaverSweepReport report = sweepLeavers(ports, ERASING);
+    test:assertEquals(ports.erased(), ["gone-2"], "kept, so tomorrow's sweep can still revoke the token");
+    test:assertEquals(report.revokeDeferred, 1);
+    test:assertEquals(report.erased, 1);
+}
+
+@test:Config
+function testWithoutRevokeSetUpTheSweepStillErases() {
+    FakeLeaverPorts ports = new (crowd(500), ["gone-1"], revokes = {"gone-1": "NOT_CONFIGURED"});
+    LeaverSweepReport report = sweepLeavers(ports, ERASING);
+    test:assertEquals(ports.erased(), ["gone-1"]);
+    test:assertEquals(report.revokeSkipped, 1);
+    test:assertEquals(report.revoked, 0);
+}
+
+@test:Config
+function testALeaverWhoConnectedThePageEndsThatConnection() {
+    FakeLeaverPorts ports = new (crowd(500), ["admin-gone", "gone-2"],
+        pageRevokes = {"admin-gone": "RETRY"});
+    LeaverSweepReport report = sweepLeavers(ports, ERASING);
+    test:assertEquals(ports.erased(), ["gone-2"], "LinkedIn didn't confirm the page revoke: kept for the next sweep");
+    test:assertEquals([report.revokeDeferred, report.pageConnectionsEnded], [1, 0]);
+
+    FakeLeaverPorts next = new (crowd(500), ["admin-gone"], pageRevokes = {"admin-gone": "REVOKED"});
+    LeaverSweepReport done = sweepLeavers(next, ERASING);
+    test:assertEquals(next.stepsTaken(), ["revoke:admin-gone", "page:admin-gone", "erase:admin-gone"]);
+    test:assertEquals([done.erased, done.pageConnectionsEnded], [1, 1]);
+}
+
+@test:Config
+function testDryRunRevokesNobody() {
+    FakeLeaverPorts ports = new (crowd(500), ["gone-1"], revokes = {"gone-1": "REVOKED"});
+    _ = sweepLeavers(ports, config(DRY_RUN));
+    test:assertEquals(ports.stepsTaken(), []);
 }

@@ -35,7 +35,7 @@ isolated function newLinkedInAdapter() returns linkedin:LinkedInAdapter?|error {
         apiBaseUrl: linkedinApiBaseUrl,
         authBaseUrl: linkedinAuthBaseUrl,
         clientId: linkedinClientId,
-        clientSecret: "",
+        clientSecret: linkedinClientSecret,
         redirectUri: "",
         apiVersion: linkedinApiVersion,
         timeoutSeconds: linkedinTimeoutSeconds,

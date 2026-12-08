@@ -40,7 +40,7 @@ type MaintenanceSkipped record {|
 
 function init() returns error? {
     check checkKeys(internalApiKey, schedulerApiKey);
-    check validateSweepConfig(sweepConfig(), hrEntityBaseUrl.trim() != "");
+    check validateSweepConfig(sweepConfig(), hrEntityBaseUrl.trim() != "", linkedinClientSecret.trim() != "");
     // The database may still be starting: create the next two weeks of token partitions in the background.
     _ = start ensurePartitionsAtStartup();
     check validateRunConfig(runConfig(), longestCallSeconds());

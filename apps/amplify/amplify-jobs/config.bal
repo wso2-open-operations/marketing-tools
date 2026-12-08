@@ -46,6 +46,9 @@ configurable string linkedinApiBaseUrl = "https://api.linkedin.com";
 configurable string linkedinAuthBaseUrl = "https://www.linkedin.com";
 # OAuth client id (the adapter needs it; jobs never runs OAuth).
 configurable string linkedinClientId = "";
+# OAuth client secret of the same app (Choreo secret, the same value as amplify-api). Only the leaver sweep uses it,
+# to revoke a leaver's token at LinkedIn before erasing them. Empty = the sweep erases without revoking.
+configurable string linkedinClientSecret = "";
 # `LinkedIn-Version` header.
 configurable string linkedinApiVersion = "202610";
 # Per-call timeout, seconds.
