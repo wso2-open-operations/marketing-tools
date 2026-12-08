@@ -280,6 +280,28 @@ function testOwnPostRulesComeFromSettings() returns error? {
 }
 
 @test:Config {groups: ["writes"]}
+function testOwnPostRequestIdReplaysInsteadOfPostingTwice() returns error? {
+    string token = check employee("own-retry");
+    connect("own-retry");
+    json body = {text: "A retry after a lost answer must not post this twice #ChoreoLabs", requestId: "draft-1"};
+    http:Response first = check send("POST", "/own-posts", body, token);
+    test:assertEquals(first.statusCode, 202);
+    // The answer was lost and the portal sends the same post again: the first answer comes back, nothing new queues.
+    http:Response resent = check send("POST", "/own-posts", body, token);
+    test:assertEquals(resent.statusCode, 202);
+    test:assertEquals(resent.getHeader("Idempotent-Replayed"), "true");
+    test:assertEquals(check resent.getTextPayload(), check first.getTextPayload());
+    json list = check (check send("GET", "/me/own-posts", (), token)).getJsonPayload();
+    json[] items = check list.items.ensureType();
+    test:assertEquals(items.length(), 1);
+    // A different post under the same id is a client bug, refused.
+    http:Response reused = check send("POST", "/own-posts", {text: "Something else entirely, long enough to pass",
+        requestId: "draft-1"}, token);
+    test:assertEquals(reused.statusCode, 422);
+    test:assertEquals(check codeIn(reused), "IDEMPOTENCY_KEY_REUSED");
+}
+
+@test:Config {groups: ["writes"]}
 function testPastingAPostLinkIsRetired() returns error? {
     http:Response res = check send("POST", "/external-shares",
             {evidenceUrl: "https://dev.to/someone/post", certified: true}, check employee("paster"));

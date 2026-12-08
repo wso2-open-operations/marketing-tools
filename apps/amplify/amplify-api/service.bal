@@ -438,8 +438,10 @@ service http:InterceptableService / on apiListener {
         final auth:Principal & readonly p = (check principalOf(ctx)).cloneReadOnly();
         final string? id = cid(ctx);
         final readonly & OwnPostBody b = body.cloneReadOnly();
+        // The portal can't send `Idempotency-Key` through the gateway, so a `requestId` in the body stands in for it:
+        // a retry after a lost answer replays the first answer instead of posting the text again.
         return idempotent(ctx, req, p, "/own-posts", b.toJson(),
-                isolated function() returns http:StatusCodeResponse => requestOwnPost(p, id, b));
+                isolated function() returns http:StatusCodeResponse => requestOwnPost(p, id, b), b.requestId);
     }
 
     # The caller's own posts, newest first, and the rules a new one must meet.

@@ -533,21 +533,23 @@ function ownPostRowsAreRecheckedBeforePosting() {
         commentary: "We shipped the designer", requestedAt: now, publishedAt: (), failedAt: (), failureReason: (),
         attempts: 1, lastErrorCode: (), engagementId: (), version: 1
     };
-    test:assertEquals(ownPostMismatch(post), ());
+    test:assertEquals(ownPostMismatch(post, "emp-own"), ());
+    // Found by id alone: an event naming someone else must not post this text through their connection.
+    test:assertEquals(ownPostMismatch(post, "emp-other"), "own post belongs to another employee");
     sharing:ShareRequest blank = {...post};
     blank.commentary = "  ";
-    test:assertEquals(ownPostMismatch(blank), "own post text missing");
+    test:assertEquals(ownPostMismatch(blank, "emp-own"), "own post text missing");
     sharing:ShareRequest targeted = {...post};
     targeted.targetResourceUrn = "urn:li:share:1";
-    test:assertEquals(ownPostMismatch(targeted), "own post with a campaign or target");
+    test:assertEquals(ownPostMismatch(targeted, "emp-own"), "own post with a campaign or target");
     sharing:ShareRequest repost = {...post};
     repost.kind = types:REPOST;
-    test:assertEquals(ownPostMismatch(repost), "not an own post");
+    test:assertEquals(ownPostMismatch(repost, "emp-own"), "not an own post");
     string long = "";
     foreach int i in 0 ... sharing:COMMENTARY_MAX_LENGTH {
         long += "x";
     }
     sharing:ShareRequest tooLong = {...post};
     tooLong.commentary = long;
-    test:assertEquals(ownPostMismatch(tooLong), "own post text too long");
+    test:assertEquals(ownPostMismatch(tooLong, "emp-own"), "own post text too long");
 }

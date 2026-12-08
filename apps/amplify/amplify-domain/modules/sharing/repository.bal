@@ -267,6 +267,10 @@ public isolated class PgShareRepository {
     }
 }
 
+# The own-post lock stayed busy: another of the employee's posts is being saved (another replica). Retryable; the
+# API answers 503.
+public type OwnPostLockBusy distinct error;
+
 # The window `own_post.weekly_limit` counts over: 7 days, rolling.
 const decimal OWN_POST_WINDOW_SECONDS = 604800;
 
@@ -282,7 +286,7 @@ const decimal OWN_POST_LOCK_WAIT_SECONDS = 2;
 #
 # + db - Client, inside the caller's transaction
 # + employeeId - Employee
-# + return - An error on failure, or when the lock stays busy for `OWN_POST_LOCK_WAIT_SECONDS`
+# + return - `OwnPostLockBusy` when the lock stays busy for `OWN_POST_LOCK_WAIT_SECONDS`, or another error
 isolated transactional function lockOwnPosts(postgresql:Client db, types:EmployeeId employeeId) returns error? {
     decimal waited = 0;
     decimal pause = 0.005;
@@ -293,7 +297,7 @@ isolated transactional function lockOwnPosts(postgresql:Client db, types:Employe
             return;
         }
         if waited >= OWN_POST_LOCK_WAIT_SECONDS {
-            return error("Another of your posts is being saved; retry");
+            return error OwnPostLockBusy("Another of your posts is being saved; retry");
         }
         runtime:sleep(pause);
         waited += pause;

@@ -296,7 +296,7 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
     } else {
         // An own post has no campaign to check against: its row must be an own post with its text, as amplify-api
         // stores it. Its words are the employee's own (ADR-051), so there is nothing else to compare.
-        string? mismatch = ownPostMismatch(share);
+        string? mismatch = ownPostMismatch(share, event.employeeId);
         if mismatch is string {
             log:printWarn("Own post request is malformed; not posting", reason = mismatch, shareId = share.id,
                     correlationId = ctx.correlationId);
@@ -513,12 +513,17 @@ isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c
     return ();
 }
 
-# Why an own post's row can't be posted as it is (the worker's re-check, ADR-051): it must be an own post with no
-# campaign and no target, and carry its text within LinkedIn's limit.
+# Why an own post's row can't be posted as it is (the worker's re-check, ADR-051): it must be the event's employee's
+# own post (it is found by id alone, and the connection used is the event's employee's), with no campaign and no
+# target, and carry its text within LinkedIn's limit.
 #
 # + share - The row
+# + employeeId - The event's employee
 # + return - The reason, or `()` when it can be posted
-isolated function ownPostMismatch(sharing:ShareRequest share) returns string? {
+isolated function ownPostMismatch(sharing:ShareRequest share, types:EmployeeId employeeId) returns string? {
+    if share.employeeId != employeeId {
+        return "own post belongs to another employee";
+    }
     if share.kind != types:OWN_POST {
         return "not an own post";
     }

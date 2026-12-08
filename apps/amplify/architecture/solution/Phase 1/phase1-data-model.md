@@ -345,13 +345,13 @@ The split: **`share_request` is the command** ("Amplify, repost this for me"). *
 erDiagram
     SHARE_REQUEST["sharing.share_request (AR)"] {
         uuid id PK "uuidv7()"
-        uuid campaign_id UK "one repost per campaign per employee"
+        uuid campaign_id UK "one repost per campaign per employee; NULL for OWN_POST (V033)"
         text employee_id UK
         text provider "linkedin"
         enum provider_api "SHARE_ON_LINKEDIN"
-        text target_resource_urn
-        enum kind "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY"
-        text commentary "nulled after publish"
+        text target_resource_urn "NULL for OWN_POST (the post is new)"
+        enum kind "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY OWN_POST"
+        text commentary "the own post's text for OWN_POST; nulled after publish"
         timestamptz requested_at
         timestamptz published_at
         timestamptz failed_at
@@ -370,7 +370,7 @@ erDiagram
         uuid campaign_id "nullable"
         text actor_member_urn
         text employee_id UK
-        enum action UK "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY (future: COMMENT REACTION MENTION)"
+        enum action UK "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY OWN_POST REACTION COMMENT"
         text activity_urn "provider id of the repost or comment"
         timestamptz occurred_at
         timestamptz observed_at
@@ -414,8 +414,8 @@ erDiagram
 | --- | --- | --- | --- |
 | campaign | `campaign.id` | sharing | `share_request.campaign_id` |
 | campaign | `campaign.id` | sharing | `engagement.campaign_id` |
-| campaign | `campaign.(provider, resource_urn)` | sharing | `share_request.(provider, target_resource_urn)` |
-| campaign | `campaign.(provider, resource_urn)` | sharing | `engagement.(provider, target_resource_urn)` |
+| campaign | `campaign.(provider, resource_urn)` | sharing | `share_request.(provider, target_resource_urn)` (not for `OWN_POST`: no campaign, no target) |
+| campaign | `campaign.(provider, resource_urn)` | sharing | `engagement.(provider, target_resource_urn)` (an `OWN_POST` engagement targets the employee's published post, `= activity_urn`, not a campaign) |
 | identity | `employee.employee_id` | sharing | `share_request.employee_id` |
 | identity | `employee.employee_id` | sharing | `engagement.employee_id` |
 | connection | `member_connection.(provider, member_urn)` | sharing | `engagement.(provider, actor_member_urn)` |

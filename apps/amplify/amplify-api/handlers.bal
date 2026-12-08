@@ -497,6 +497,11 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
                 {employeeId: p.employeeId, text: body.text}, ownPostRules(settings), now);
         return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
+        if e is sharing:OwnPostLockBusy {
+            // Another replica is saving one of this employee's posts: retryable, not a server fault.
+            log:printWarn("Own post lock busy", correlationId = correlationId);
+            return unavailable(DEPENDENCY_UNAVAILABLE, correlationId);
+        }
         return failure(e, correlationId, "Write own post");
     }
 }

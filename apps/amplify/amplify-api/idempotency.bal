@@ -38,15 +38,18 @@ type Handler isolated function () returns http:StatusCodeResponse;
 # + route - Route template, part of the fingerprint
 # + body - Request body (`()` when none), part of the fingerprint
 # + handler - The work
+# + bodyKey - Key named in the body, used when the request has no `Idempotency-Key` header
 # + return - The response (fresh or replayed)
 isolated function idempotent(http:RequestContext ctx, http:Request req, auth:Principal principal, string route,
-        json body, Handler handler) returns http:Response {
+        json body, Handler handler, string? bodyKey = ()) returns http:Response {
     string? correlationId = cid(ctx);
     string|http:HeaderNotFoundError header = req.getHeader(IDEMPOTENCY_HEADER);
-    if header is http:HeaderNotFoundError {
+    // The header wins; a route whose clients can't send it may name a key in the body instead (`bodyKey`).
+    string? given = header is string ? header : bodyKey;
+    if given !is string {
         return toResponse(handler());
     }
-    string key = header.trim();
+    string key = given.trim();
     if key.length() == 0 || key.length() > 255 {
         return toResponse(badRequest("Idempotency-Key must be 1-255 characters", correlationId));
     }

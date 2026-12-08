@@ -90,6 +90,9 @@ type ShareBody record {|
 type OwnPostBody record {|
     # The post, plain text; `#tags` become LinkedIn hashtags
     string text;
+    # The idempotency key when the client can't send the `Idempotency-Key` header (the portal, behind the
+    # gateway's CORS list): one per post the employee writes, the same on every retry of it
+    string? requestId = ();
 |};
 
 # Reason body (reject, reverse).
@@ -186,7 +189,7 @@ type OwnPostDto record {|
     string? publishedAt;
     string? failedAt;
     # The post on LinkedIn, once published
-    string? postUrl;
+    string? linkedinUrl;
 |};
 
 # The own-post rules, with what the caller has used of the weekly limit (`GET /me/own-posts`).
@@ -327,7 +330,7 @@ isolated function ownPostDto(sharing:ShareRequest r) returns OwnPostDto => {
     requestedAt: ts(r.requestedAt),
     publishedAt: tsOpt(r.publishedAt),
     failedAt: tsOpt(r.failedAt),
-    postUrl: ()
+    linkedinUrl: ()
 };
 
 isolated function ownPostViewDto(sharing:OwnPostView v) returns OwnPostDto {
@@ -339,7 +342,7 @@ isolated function ownPostViewDto(sharing:OwnPostView v) returns OwnPostDto {
         requestedAt: ts(v.requestedAt),
         publishedAt: tsOpt(v.publishedAt),
         failedAt: tsOpt(v.failedAt),
-        postUrl: urn is () ? () : linkedin:postUrl(urn)
+        linkedinUrl: urn is () ? () : linkedin:postUrl(urn)
     };
 }
 
