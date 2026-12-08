@@ -786,7 +786,7 @@ paths:
       tags: [S4 Recognition]
       operationId: getMyPoints
       x-access: EMPLOYEE
-      description: Own total, rank and monthly history. Points only, no Coin value (A11).
+      description: Own total, rank and monthly history, and the Coins block (rate, progress, Coins received, the captured wallet masked).
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {$ref: "#/components/parameters/Period"}
@@ -798,6 +798,31 @@ paths:
               schema: {$ref: "#/components/schemas/MyPoints"}
         "400": {$ref: "#/components/responses/Problem"}
         "401": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+  /me/coins/wallet:
+    post:
+      tags: [S4 Recognition]
+      operationId: captureMyCoinsWallet
+      x-access: EMPLOYEE
+      description: >-
+        Captures the caller's WSO2 Coins wallet for the automatic Coins conversion (ADR-048). amplify-api asks the WSO2
+        Coins transaction service for the caller's wallets (`GET /wallets/me`) with its own service token and the
+        caller's backend JWT forwarded as `X-User-Assertion`, takes the default wallet (else the first) and stores it.
+        Calling it again refreshes the wallet. 404 `NO_WALLET` when the Coins service lists none for the caller; 503
+        `COINS_UNAVAILABLE` when the Coins service is not configured or did not answer. The address is answered masked.
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {$ref: "#/components/parameters/IdempotencyKey"}
+      responses:
+        "200":
+          description: Captured
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CoinWallet"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "409": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
   /team:
     get:
@@ -828,7 +853,7 @@ paths:
       tags: [S4 Recognition]
       operationId: getPointsHistory
       x-access: EMPLOYEE
-      description: Ledger rows of one person, newest first. Without `CAN_ADJUST_POINTS` - self or a member of their team, else 403 `TEAM_SCOPE`.
+      description: Ledger rows and Coins conversions (`HistoryItem.kind`) of one person, newest first in one paged list. Without `CAN_ADJUST_POINTS` - self or a member of their team, else 403 `TEAM_SCOPE`.
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {$ref: "#/components/parameters/Page"}
@@ -1332,9 +1357,15 @@ components:
             ANNOUNCEMENT_NOT_FAILED, UNKNOWN_SETTING, INVALID_SETTING, SCHEDULER_UNAVAILABLE, INVALID_EMPLOYEE_ID,
             INVALID_EMAIL, INVALID_MEMBER_URN, INVALID_POST_URN, INVALID_UUID, SHARE_NOT_QUEUED, PAID_NOT_ALLOWED,
             ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS, DAILY_LIMIT_REACHED, NOTE_TOO_LONG,
-            NOT_PAGE_ADMIN, INVALID_MONTH]
+            NOT_PAGE_ADMIN, ALREADY_PAID, NO_WALLET, COINS_UNAVAILABLE, INVALID_MONTH]
         detail: {type: string, nullable: true}
         correlationId: {type: string, nullable: true}
+    CoinWallet:
+      type: object
+      required: [walletAddress, capturedAt]
+      properties:
+        walletAddress: {type: string, description: "Masked: the first 6 and last 4 characters (0x12ab…9f3c)"}
+        capturedAt: {type: string, format: date-time}
     HealthStatus:
       type: object
       required: [component, status]
@@ -1350,7 +1381,7 @@ components:
         database: {type: string, enum: [UP, DOWN]}
         breakers:
           type: object
-          required: [database, jwks, jobs, roster, linkedinOAuth, linkedinApi, linkedinIdTokenJwks]
+          required: [database, jwks, jobs, roster, linkedinOAuth, linkedinApi, linkedinIdTokenJwks, coins]
           properties:
             database: {$ref: "#/components/schemas/BreakerState"}
             jwks: {$ref: "#/components/schemas/BreakerState"}
@@ -1361,6 +1392,9 @@ components:
             linkedinIdTokenJwks:
               allOf: [{$ref: "#/components/schemas/BreakerState"}]
               description: LinkedIn OIDC JWKS (ID-token validation on connect). Reported, never gates readiness; NOT_CONFIGURED while linkedinIdTokenValidation is off
+            coins:
+              allOf: [{$ref: "#/components/schemas/BreakerState"}]
+              description: WSO2 Coins transaction service (wallet capture, ADR-048). Reported, never gates readiness
     BreakerState:
       type: string
       enum: [CLOSED, HALF_OPEN, OPEN, NOT_CONFIGURED]
@@ -1707,9 +1741,41 @@ components:
         actorId: {type: string, description: "The PO's employee id. Omitted for callers who are not a PO"}
         createdAt: {type: string, format: date-time}
         status: {type: string, nullable: true, enum: [HELD, PAID, null]}
+        paidAt: {type: string, format: date-time, nullable: true, description: "When the row became Coins (PAID only)"}
+        coinReference: {type: string, nullable: true, description: "The CNV- reference of the Coins conversion that took the row (set while the transfer is in progress, kept once PAID; ADR-048)"}
         campaignTitle: {type: string, nullable: true, description: "History rows only: the post the points were earned on"}
         reversedBy: {type: string, nullable: true, description: "History rows only: the reference of the row that reversed this one"}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED], description: "History rows only: HELD counts toward the next Coins, PAID became Coins, ACTION_REQUIRED waits for the PO team"}
+
+    HistoryItem:
+      type: object
+      description: >-
+        One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`,
+        `settlement`). `kind: COIN_CONVERSION` is one Coins conversion (ADR-048): `points` converted (whole blocks x
+        block points) became `coins`, dated when sent (else when attempted); the ledger rows it paid carry its
+        `reference` as `coinReference`.
+      required: [kind, reference, employeeId, points, createdAt]
+      properties:
+        kind: {type: string, enum: [LEDGER, COIN_CONVERSION]}
+        reference: {type: string, description: "Ledger reference, or the conversion's CNV- reference"}
+        employeeId: {type: string}
+        points: {type: integer, description: "LEDGER: signed points; COIN_CONVERSION: points converted"}
+        createdAt: {type: string, format: date-time}
+        campaignId: {type: string, nullable: true}
+        sourceType: {type: string, enum: [ENGAGEMENT, EXTERNAL_SHARE, ADJUSTMENT, REVERSAL]}
+        action: {type: string, nullable: true}
+        reason: {type: string, nullable: true, description: "As in LedgerEntry"}
+        reversesReference: {type: string, nullable: true}
+        actorId: {type: string, description: "The PO's employee id. Omitted for callers who are not a PO"}
+        status: {type: string, nullable: true, enum: [HELD, PAID, null]}
+        paidAt: {type: string, format: date-time, nullable: true}
+        coinReference: {type: string, nullable: true}
+        campaignTitle: {type: string, nullable: true}
+        reversedBy: {type: string, nullable: true}
+        settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED]}
+        coins: {type: integer, description: "COIN_CONVERSION only: Coins sent"}
+        conversionStatus: {type: string, enum: [SENT, IN_PROGRESS], description: "COIN_CONVERSION only: SENT, or IN_PROGRESS while the transfer is not confirmed"}
+        transferReference: {type: string, nullable: true, description: "COIN_CONVERSION only: the WSO2 Coins transfer reference (SENT); null for teammates"}
 
     LeaderboardMonth:
       type: object
@@ -1818,16 +1884,22 @@ components:
         standing: {$ref: "#/components/schemas/PersonalStanding"}
         coins:
           type: object
-          description: Coins for points. Points convert automatically, only in whole blocks; the rest carries over.
-          required: [walletsEnabled, blockPoints, blockCoins, schedule, heldPoints, pointsTowardNext, coinsReceived]
+          description: Coins for points. Points convert automatically, only in whole blocks; the rest carries over (ADR-048).
+          required: [walletsEnabled, blockPoints, blockCoins, schedule, heldPoints, carryPoints, pointsTowardNext,
+            coinsReceived, wallet]
           properties:
-            walletsEnabled: {type: boolean, description: "Coins are sent to wallets (false until the WSO2 Coins API exists; points keep counting)"}
+            walletsEnabled: {type: boolean, description: "The automatic conversion sends Coins to captured wallets (false: points keep counting)"}
             blockPoints: {type: integer}
             blockCoins: {type: integer}
             schedule: {type: string, enum: [MONTHLY, WEEKLY, DAILY]}
             heldPoints: {type: integer, description: "Points not yet paid out"}
-            pointsTowardNext: {type: integer, description: "Progress to the next block"}
-            coinsReceived: {type: integer}
+            carryPoints: {type: integer, description: "What the last conversion carried over; counts toward the next block"}
+            pointsTowardNext: {type: integer, description: "Progress to the next block (held plus carry)"}
+            coinsReceived: {type: integer, description: "Coins the conversion has sent to the caller"}
+            wallet:
+              allOf: [{$ref: "#/components/schemas/CoinWallet"}]
+              nullable: true
+              description: The captured wallet (masked), null until `POST /me/coins/wallet`
         monthly:
           type: array
           items:
@@ -2222,7 +2294,7 @@ components:
         total: {type: integer}
         totalPoints: {type: integer, description: "All-time points of this person (every row, not just this page)"}
         heldPoints: {type: integer, description: "Their points not yet paid out as Coins"}
-        items: {type: array, items: {$ref: "#/components/schemas/LedgerEntry"}}
+        items: {type: array, items: {$ref: "#/components/schemas/HistoryItem"}}
 
     PoDashboard:
       type: object
@@ -2362,6 +2434,13 @@ components:
           type: string
           enum: [SYNCED, PENDING, NOT_CONFIGURED]
           description: Only on a PUT that changed a schedule setting (ADR-026)
+        coins:
+          type: object
+          description: Admin view only (`/admin/settings`), not `/po/settings`. Whether the WSO2 Coins service is set up, from the client in memory (no call to it); shown beside `coin.wallets_enabled` (ADR-048)
+          required: [connected, breaker]
+          properties:
+            connected: {type: boolean, description: "The Coins URL, token endpoint and credentials are configured"}
+            breaker: {$ref: "#/components/schemas/BreakerState"}
     SchedulerSync:
       type: object
       required: [schedulerSync, jobs]
