@@ -316,6 +316,19 @@ isolated function ledgerDtoForTeammate(types:LedgerEntry e) returns json {
     _ = row.remove("actorId");
     boolean byPo = e.sourceType == types:ADJUSTMENT || e.sourceType == types:REVERSAL;
     row["reason"] = byPo ? PO_ADJUSTMENT_LABEL : ();
+    // No status either: a missing one means "waiting for the PO team", which is the owner's and the PO's to see.
+    _ = row.remove("status");
+    return row;
+}
+
+# A ledger row for the person it belongs to: the PO's id stays internal, but the reason a PO gave is theirs to
+# read ("When points are removed, the reason is shown on the row", screens 4 and 6).
+#
+# + e - Ledger row
+# + return - The row as JSON without `actorId`
+isolated function ledgerDtoForSelf(types:LedgerEntry e) returns json {
+    map<json> row = <map<json>>ledgerDto(e).toJson();
+    _ = row.remove("actorId");
     return row;
 }
 

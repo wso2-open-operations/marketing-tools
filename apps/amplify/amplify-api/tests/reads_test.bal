@@ -274,8 +274,23 @@ function testHistoryScope() returns error? {
     check assertShape(own, "PointsHistory");
     check assertStandardJson(own);
 
+    map<json> ownBody = <map<json>>(check own.getJsonPayload());
+    test:assertTrue(ownBody.hasKey("totalPoints") && ownBody.hasKey("heldPoints"), "the owner sees their totals");
+
     http:Response mate = check send("GET", "/team/rv-b/history", (), me);
     test:assertEquals(mate.statusCode, 200, "a member of the caller's team");
+    check assertShape(mate, "PointsHistory");
+    map<json> mateBody = <map<json>>(check mate.getJsonPayload());
+    test:assertFalse(mateBody.hasKey("totalPoints"), "a teammate never sees a colleague's totals");
+    test:assertFalse(mateBody.hasKey("heldPoints"));
+    json[] mateItems = <json[]>mateBody["items"];
+    test:assertTrue(mateItems.length() > 0, "the fixture gives the teammate rows to check");
+    foreach json item in mateItems {
+        map<json> row = <map<json>>item;
+        foreach string hidden in ["settlement", "reversedBy", "status", "actorId"] {
+            test:assertFalse(row.hasKey(hidden), hidden + " is the owner's and the PO's only");
+        }
+    }
 
     http:Response stranger = check send("GET", "/team/lb-1/history", (), me);
     test:assertEquals(stranger.statusCode, 403);
@@ -288,6 +303,8 @@ function testHistoryScope() returns error? {
 
     http:Response po = check send("GET", "/team/lb-1/history", (), check rvToken("po-hist", groups = [PO_GROUP]));
     test:assertEquals(po.statusCode, 200, "PO reads any row");
+    map<json> poBody = <map<json>>(check po.getJsonPayload());
+    test:assertTrue(poBody.hasKey("totalPoints") && poBody.hasKey("heldPoints"), "the PO team sees the totals");
 
     // Widening the Team page to the company does not open anyone's ledger history (ADR-035 section 3).
     setSetting("team.visibility", "COMPANY");
@@ -578,4 +595,119 @@ function testHistoryHidesPoReasonAndIdFromTeammates() returns error? {
     map<json> forPo = <map<json>>ledgerDto(adjustment).toJson();
     test:assertEquals(forPo["actorId"], "po-0001");
     test:assertEquals(forPo["reason"], "Duplicate claim, HR looking at conduct");
+}
+
+@test:Config {groups: ["reads"]}
+function testOwnHistoryShowsTheReasonAndWhereItStands() returns error? {
+    // A plain employee reading their own history: the PO's reason is theirs to read, the PO's id is not.
+    http:Response own = check send("GET", "/team/history-self/history", (), check employee("history-self"));
+    test:assertEquals(own.statusCode, 200);
+    check assertShape(own, "PointsHistory");
+    json body = check own.getJsonPayload();
+    test:assertEquals(check body.totalPoints, 10, "all-time points come from the server, not the page");
+    json first = (<json[]>(check body.items))[0];
+    map<json> row = <map<json>>first;
+    test:assertEquals(row["reason"], "Welcome bonus");
+    test:assertFalse(row.hasKey("actorId"), "the PO's id stays internal");
+    test:assertEquals(row["settlement"], "ACTION_REQUIRED");
+    test:assertEquals(row["reversedBy"], ());
+}
+
+@test:Config {groups: ["reads"]}
+function testMyPointsCarriesTheCoinsBlock() returns error? {
+    http:Response res = check send("GET", "/me/points", (), check employee("coins-reader"));
+    test:assertEquals(res.statusCode, 200);
+    check assertShape(res, "MyPoints");
+    json coins = check (check res.getJsonPayload()).coins;
+    test:assertEquals(check coins.walletsEnabled, false, "wallets stay off until the Coins API exists");
+    test:assertEquals(check coins.blockPoints, 100);
+    test:assertEquals(check coins.blockCoins, 10);
+    test:assertEquals(check coins.schedule, "MONTHLY");
+    test:assertEquals(check coins.coinsReceived, 0);
+}
+
+@test:Config {groups: ["reads"]}
+function testPointValuesAreForEveryEmployee() returns error? {
+    http:Response res = check send("GET", "/point-values", (), check employee("values-reader"));
+    test:assertEquals(res.statusCode, 200);
+    json values = check (check res.getJsonPayload()).values;
+    test:assertTrue(values is map<json> && values.length() > 0, values.toString());
+}
+
+@test:Config
+function testReviewItemsAndHistoryRowsCarryWhatTheScreensShow() {
+    map<json> named = <map<json>>withClaimant({id: "c1"},
+        {employeeId: "e1", displayName: "Avery Perera", email: "avery@wso2.com"});
+    test:assertEquals(named["employeeName"], "Avery Perera");
+    test:assertEquals(named["employeeEmail"], "avery@wso2.com");
+    map<json> unknown = <map<json>>withClaimant({id: "c2"}, ());
+    test:assertEquals(unknown["employeeName"], (), "an unknown claimant is null, never a guess");
+
+    types:LedgerEntry paid = {
+        reference: "R1", employeeId: "e1", campaignId: "camp-1", sourceType: types:ENGAGEMENT, action: types:REPOST,
+        points: 2, reason: (), reversesReference: (), actorId: "system", createdAt: [1760000000, 0], status: types:PAID,
+        sourceId: (), ruleId: (), correlationId: (), statusChangedAt: (), paidAt: [1760000100, 0], coinReference: "C-1"
+    };
+    map<json> row = <map<json>>historyItem({reference: "R1"}, paid, {"R1": "REV-1"}, {"camp-1": "Big launch"});
+    test:assertEquals(row["campaignTitle"], "Big launch");
+    test:assertEquals(row["reversedBy"], "REV-1");
+    test:assertEquals(row["settlement"], "PAID");
+    types:LedgerEntry held = paid.clone();
+    held.reference = "R2";
+    held.campaignId = ();
+    held.status = types:HELD;
+    map<json> heldRow = <map<json>>historyItem({reference: "R2"}, held, {}, {});
+    test:assertEquals(heldRow["settlement"], "HELD");
+    test:assertEquals(heldRow["campaignTitle"], ());
+    test:assertEquals(campaignIdsOf([paid, paid, held]), ["camp-1"], "each campaign once");
+}
+
+@test:Config
+function testATeammateSeesNoSettlementOrBalance() {
+    types:LedgerEntry e = {
+        reference: "R9", employeeId: "e1", campaignId: (), sourceType: types:ENGAGEMENT, action: types:REPOST,
+        points: 2, reason: (), reversesReference: (), actorId: "system", createdAt: [1760000000, 0], status: (),
+        sourceId: (), ruleId: (), correlationId: (), statusChangedAt: (), paidAt: (), coinReference: ()
+    };
+    map<json> row = <map<json>>historyItem(ledgerDtoForTeammate(e), e, {"R9": "REV-9"}, {}, false);
+    test:assertFalse(row.hasKey("settlement"), "under review is the owner's and the PO's to see");
+    test:assertFalse(row.hasKey("reversedBy"));
+    test:assertFalse(row.hasKey("status"));
+    test:assertEquals(row["points"], 2, "the points themselves stay visible");
+
+    test:assertEquals(settlementOf(types:HELD), "HELD");
+    test:assertEquals(settlementOf(types:PAID), "PAID");
+    test:assertEquals(settlementOf(()), "ACTION_REQUIRED");
+    test:assertEquals(heldOf({total: 10, held: -5, paid: 15, actionRequired: 0}), 0, "a reversal of paid points never shows as negative");
+}
+
+@test:Config
+function testTheCoinsRateIsCheckedAsAPair() {
+    store:Setting[] rows = [
+        {key: "coin.block_points", value: 100, updatedBy: "po", updatedAt: [1760000000, 0], version: 4},
+        {key: "coin.block_coins", value: 10, updatedBy: "po", updatedAt: [1760000000, 0], version: 7}
+    ];
+    store:SettingChange[]|string ok = withCoinRateChecked([{key: "coin.block_coins", value: 100, expectedVersion: 7}], rows);
+    test:assertEquals(ok, [{key: "coin.block_coins", value: 100, expectedVersion: 7},
+        {key: "coin.block_points", value: 100, expectedVersion: 4}],
+        "the untouched key is saved unchanged at the version read, so a concurrent edit to it is a 409");
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_coins", value: 101, expectedVersion: 7}], rows) is string);
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_points", value: 9, expectedVersion: 4}], rows) is string,
+            "shrinking the block below its Coins is caught too");
+    store:SettingChange[] both = [{key: "coin.block_points", value: 20, expectedVersion: 4},
+        {key: "coin.block_coins", value: 20, expectedVersion: 7}];
+    test:assertEquals(withCoinRateChecked(both, rows), both, "both in one save: nothing to pin");
+    store:SettingChange[] other = [{key: "leaderboard.top_n", value: 5, expectedVersion: 1}];
+    test:assertEquals(withCoinRateChecked(other, rows), other, "other keys are left alone");
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_coins", value: 101, expectedVersion: 1}], []) is string,
+            "no stored rows: checked against the defaults (100 points)");
+}
+
+@test:Config
+function testCoinsProgressIsTheRestOfTheBlock() {
+    Settings s = {coinBlockPoints: 100, coinBlockCoins: 10};
+    json coins = coinsOf(s, {total: 1240, held: 1240, paid: 0, actionRequired: 0});
+    test:assertEquals((<map<json>>coins)["pointsTowardNext"], 40, "1,240 points: 12 blocks and 40 toward the next");
+    json negative = coinsOf(s, {total: -5, held: -5, paid: 0, actionRequired: 0});
+    test:assertEquals((<map<json>>negative)["pointsTowardNext"], 0, "a reversal can't make progress negative");
 }

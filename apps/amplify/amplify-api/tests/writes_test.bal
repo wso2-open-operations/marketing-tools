@@ -255,6 +255,69 @@ function testPeopleSearchIsForThePoTeam() returns error? {
     test:assertEquals(check items[0].employeeId, "emp-avery");
 }
 
+@test:Config {groups: ["writes"], dependsOn: [testSettingsVersionConflictIs409]}
+function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
+    string token = check po();
+    // Every PO key plus admin-only ones are stored: the list must be exactly the PO keys.
+    time:Utc at = time:utcNow();
+    lock {
+        fakeSettingRows = [
+            {key: "coin.block_points", value: 100, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "coin.block_coins", value: 10, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "coin.schedule", value: "MONTHLY", updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "external_share.daily_limit", value: 3, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "run.schedule", value: "*/5 * * * *", updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "sharing.enabled", value: true, updatedBy: "seed", updatedAt: at, version: 1}
+        ];
+    }
+    http:Response listed = check send("GET", "/po/settings", (), token);
+    test:assertEquals(listed.statusCode, 200);
+    json[] rows = <json[]>(check (check listed.getJsonPayload()).settings);
+    string[] keys = from json r in rows order by (check r.key).toString() ascending select (check r.key).toString();
+    string[] expected = from string k in PO_SETTINGS order by k ascending select k;
+    test:assertEquals(keys, expected, "exactly the PO keys: none missing, no admin key leaked");
+    http:Response refused = check send("PUT", "/po/settings",
+            {changes: [{key: "sharing.enabled", value: false, version: 1}]}, token);
+    test:assertEquals(refused.statusCode, 403, "switches are an admin's");
+    test:assertEquals(check codeIn(refused), "ROLE_NOT_PERMITTED");
+    http:Response bad = check send("PUT", "/po/settings",
+            {changes: [{key: "coin.schedule", value: "HOURLY", version: 1}]}, token);
+    test:assertEquals(bad.statusCode, 422, "values are checked like the admin's");
+    http:Response employeeTry = check send("GET", "/po/settings", (), check employee("not-a-po"));
+    test:assertEquals(employeeTry.statusCode, 403);
+
+    // A mixed batch (an allowed key and an admin's) changes nothing.
+    resetSync();
+    http:Response mixed = check send("PUT", "/po/settings", {changes: [{key: "coin.block_points", value: 50, version: 1},
+        {key: "run.enabled", value: false, version: 1}]}, token);
+    test:assertEquals(mixed.statusCode, 403);
+    test:assertEquals(check codeIn(mixed), "ROLE_NOT_PERMITTED");
+    test:assertEquals(takeEvents(), [], "nothing is saved");
+
+    // A rate of more Coins than points is refused, even split across two saves.
+    http:Response tooRich = check send("PUT", "/po/settings",
+            {changes: [{key: "coin.block_coins", value: 200, version: 1}]}, token);
+    test:assertEquals(tooRich.statusCode, 422, "100 points can't become 200 Coins");
+    test:assertEquals(check codeIn(tooRich), "INVALID_SETTING");
+
+    // A stale version is a 409.
+    setSaveConflicts(true);
+    http:Response stale = check send("PUT", "/po/settings",
+            {changes: [{key: "coin.block_points", value: 50, version: 1}]}, token);
+    setSaveConflicts(false);
+    test:assertEquals(stale.statusCode, 409);
+    test:assertEquals(check codeIn(stale), "VERSION_CONFLICT");
+
+    // The happy path: the new block size is what employees see on `/me/points`.
+    http:Response saved = check send("PUT", "/po/settings",
+            {changes: [{key: "coin.block_points", value: 50, version: 1}]}, token);
+    test:assertEquals(saved.statusCode, 200);
+    http:Response mine = check send("GET", "/me/points", (), check employee("rate-reader"));
+    test:assertEquals(check (check (check mine.getJsonPayload()).coins).blockPoints, 50);
+    resetSync();
+    forgetSettings();
+}
+
 // ---- Announcements -----------------------------------------------------------------------------------
 
 @test:Config {groups: ["writes"]}

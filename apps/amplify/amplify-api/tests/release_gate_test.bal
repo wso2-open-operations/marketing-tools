@@ -17,9 +17,17 @@
 import ballerina/http;
 import ballerina/test;
 
-// A copy of the gate with the switch on, in front of a catch-all, shows that an enabled deployment passes the
-// phase 2-4 routes through.
+// The test service runs with the switch on (tests/Config.toml), so the phase 2-4 endpoints can be tested. Copies of
+// the gate in front of a catch-all show both states: off answers 404 before authentication, on passes through.
 listener http:Listener gateOnListener = new (19597);
+
+service http:InterceptableService /gateoff on gateOnListener {
+    public function createInterceptors() returns Phase3RouteGate => new (false);
+
+    resource function 'default [string... path]() returns string => "passed";
+}
+
+final http:Client gateOffClient = check new ("http://localhost:19597/gateoff");
 
 service http:InterceptableService /gateon on gateOnListener {
     public function createInterceptors() returns Phase3RouteGate => new (true);
@@ -51,7 +59,7 @@ final readonly & [string, string][] PHASE3_SAMPLES = [
 function testPhase3RoutesAreNotFoundWhileTheSwitchIsOff() returns error? {
     foreach [string, string] [method, path] in PHASE3_SAMPLES {
         // No token: the gate answers before authentication, so the route looks absent rather than protected.
-        http:Response res = check testClient->execute(method, path, method == "GET" || method == "DELETE" ? () : {});
+        http:Response res = check gateOffClient->execute(method, path, method == "GET" || method == "DELETE" ? () : {});
         test:assertEquals(res.statusCode, 404, string `${method} ${path}`);
         test:assertEquals(check codeIn(res), "NOT_FOUND", string `${method} ${path}`);
     }
@@ -80,12 +88,11 @@ function testPhase3RoutesPassWhenTheSwitchIsOn() returns error? {
 }
 
 @test:Config
-function testPhase3SettingsAreRefusedWhileTheSwitchIsOff() returns error? {
-    string admin = check mint({groups: [ADMIN_GROUP]});
+function testPhase3SettingsAreRefusedWhileTheSwitchIsOff() {
     foreach string key in ["coin.wallets_enabled", "engagement.sync_enabled", "reach.enabled",
             "sharing.native_repost_default", "sharing.max_posts_per_hour", "external_share.daily_limit"] {
-        http:Response res = check send("PUT", "/admin/settings", {changes: [{key, value: true, version: 1}]}, admin);
-        test:assertEquals(check codeIn(res), "UNKNOWN_SETTING", key);
+        test:assertTrue(isSwitchedOffSetting(key, false), key + " is refused while the switch is off");
+        test:assertFalse(isSwitchedOffSetting(key, true), key + " is not refused for the switch once it is on");
     }
 }
 

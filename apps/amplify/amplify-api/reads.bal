@@ -257,7 +257,9 @@ isolated function myPoints(auth:Principal p, string? correlationId, string perio
         Settings settings = check loadSettings();
         recognition:Standing? mine = check standingOf(p.employeeId, period);
         recognition:MonthPoints[] monthly = check monthlyPoints(p.employeeId);
-        return {period, standing: personal(p.employeeId, mine, settings.topN).toJson(), monthly: monthly.toJson()};
+        scoring:PointsSummary summary = check pointsSummary(p.employeeId);
+        return {period, standing: personal(p.employeeId, mine, settings.topN).toJson(), monthly: monthly.toJson(),
+            coins: coinsOf(settings, summary)};
     } on fail error e {
         return failure(e, correlationId, "My points");
     }
@@ -385,8 +387,23 @@ isolated function history(auth:Principal p, string? correlationId, string employ
         }
         scoring:LedgerPage result = check ledgerHistory(target, page, size);
         boolean adjuster = can(p, auth:CAN_ADJUST_POINTS);
-        return {employeeId: target, page, size, total: result.total,
-            items: from types:LedgerEntry e in result.items select adjuster ? ledgerDto(e).toJson() : ledgerDtoForTeammate(e)};
+        boolean own = target == p.employeeId;
+        // Totals, settlement and reversals are the owner's and the PO team's only: a teammate sees the rows and
+        // points, never a colleague's balance or which rows are under review (threat model 5.4). Their queries
+        // run only when the answer carries them.
+        boolean full = own || adjuster;
+        map<string> reversals = full
+            ? check reversalsAmong(from types:LedgerEntry e in result.items select e.reference) : {};
+        map<string> titles = check campaignTitles(campaignIdsOf(result.items));
+        json[] items = from types:LedgerEntry e in result.items
+            select historyItem(adjuster ? ledgerDto(e).toJson() : own ? ledgerDtoForSelf(e) : ledgerDtoForTeammate(e),
+                    e, reversals, titles, full);
+        if !full {
+            return {employeeId: target, page, size, total: result.total, items};
+        }
+        scoring:PointsSummary summary = check pointsSummary(target);
+        return {employeeId: target, page, size, total: result.total, totalPoints: summary.total,
+            heldPoints: heldOf(summary), items};
     } on fail error e {
         return failure(e, correlationId, "Points history");
     }
@@ -530,16 +547,17 @@ isolated function dashboardTx(postgresql:Client pg, string month, int slaHours, 
 
 // ---- S5 Admin ------------------------------------------------------------------------------------------
 
-isolated function settingsBody() returns json|error {
+isolated function settingsBody(readonly & string[]? only = ()) returns json|error {
     store:Setting[] rows = check settingRows();
     return {
         settings: from store:Setting s in rows
-            where isVisibleSetting(s.key)
+            where isVisibleSetting(s.key) && (only is () || only.indexOf(s.key) !is ())
             select {key: s.key, value: s.value, version: s.version, updatedBy: s.updatedBy, updatedAt: ts(s.updatedAt)}
     };
 }
 
-isolated function changeSettings(auth:Principal p, string? correlationId, SettingChangesBody body) returns json|ProblemResponse {
+isolated function changeSettings(auth:Principal p, string? correlationId, SettingChangesBody body,
+        readonly & string[]? allowedKeys = ()) returns json|ProblemResponse {
     do {
         if body.changes.length() == 0 || body.changes.length() > 20 {
             return badRequest("Send 1-20 changes", correlationId);
@@ -547,6 +565,11 @@ isolated function changeSettings(auth:Principal p, string? correlationId, Settin
         store:SettingChange[] changes = [];
         boolean topNChanged = false;
         foreach SettingChangeBody c in body.changes {
+            if allowedKeys is string[] && allowedKeys.indexOf(c.key) is () {
+                // The PO team's endpoint: switches, limits and schedules are changed by an admin. The key is not
+                // echoed back (it may not exist at all).
+                return forbidden(ROLE_NOT_PERMITTED, correlationId, "Not a PO-editable setting");
+            }
             [string, string]? problemOf = checkSettingChange(c.key, c.value);
             if problemOf is [string, string] {
                 return unprocessable(problemOf[0], problemOf[1], correlationId);
@@ -554,12 +577,17 @@ isolated function changeSettings(auth:Principal p, string? correlationId, Settin
             topNChanged = topNChanged || c.key == SETTING_TOP_N;
             changes.push({key: c.key, value: c.value, expectedVersion: c.version});
         }
+        store:SettingChange[]|string checked = withCoinRateChecked(changes, check settingRows());
+        if checked is string {
+            return unprocessable(INVALID_SETTING, checked, correlationId);
+        }
+        changes = checked;
         check saveSettings(actorOf(p, correlationId), changes);
         if topNChanged {
             // points_to_top_n is precomputed: a new top N needs a rebuild (leaderboards.md).
             _ = triggerJobs("/maintenance/rebuild-recognition", correlationId);
         }
-        json saved = check settingsBody();
+        json saved = check settingsBody(allowedKeys);
         if touchesSchedule(from store:SettingChange c in changes select c.key) {
             // After the commit: the database is the source of truth; a scheduler outage leaves PENDING (ADR-026).
             SchedulerSyncResult synced = syncScheduler((), correlationId);
@@ -615,7 +643,9 @@ isolated function reviewList(string? correlationId, string status, int page, int
             filter = s;
         }
         external_sharing:ExternalSharePage result = check claimsForReview(filter, page, size);
-        return {items: from var c in result.items select externalShareDto(c).toJson(), page, size, total: result.total};
+        map<identity:EmployeeMatch> people = check employeesIn(from var c in result.items select c.employeeId);
+        json[] items = from var c in result.items select withClaimant(externalShareDto(c).toJson(), people[c.employeeId]);
+        return {items, page, size, total: result.total};
     } on fail error e {
         return failure(e, correlationId, "Review list");
     }
@@ -640,5 +670,169 @@ isolated function peopleSearch(string? correlationId, string q, int 'limit) retu
         return {items: found.toJson()};
     } on fail error e {
         return failure(e, correlationId, "Search people");
+    }
+}
+
+# Distinct campaign ids of a page of ledger rows.
+#
+# + rows - Ledger rows
+# + return - Campaign ids, each once
+isolated function campaignIdsOf(types:LedgerEntry[] rows) returns string[] {
+    string[] ids = [];
+    foreach types:LedgerEntry e in rows {
+        string? id = e.campaignId;
+        if id is string && ids.indexOf(id) is () {
+            ids.push(id);
+        }
+    }
+    return ids;
+}
+
+# A history row with what the screens show next to it: the post's title, whether a later row reversed it, and
+# where it stands for Coins (`HELD` counts toward the next conversion, `PAID` became Coins, `ACTION_REQUIRED`
+# waits for the PO team).
+#
+# + base - The row as the caller may see it
+# + e - Ledger row
+# + reversals - Reversed reference -> reversal reference
+# + titles - Campaign id -> title
+# + full - Whether the caller is the owner or the PO team (settlement and reversals are theirs only)
+# + return - The row
+isolated function historyItem(json base, types:LedgerEntry e, map<string> reversals, map<string> titles,
+        boolean full = true) returns json {
+    map<json> row = <map<json>>base;
+    string? campaignId = e.campaignId;
+    row["campaignTitle"] = campaignId is string ? titles[campaignId] : ();
+    if full {
+        row["reversedBy"] = reversals[e.reference];
+        row["settlement"] = settlementOf(e.status);
+    }
+    return row;
+}
+
+# The Coins rate after these changes, checked as a pair against the stored rows (never a cached copy): a block
+# never becomes more Coins than it has points. A new rate applies at the next conversion to every held point
+# (only whole blocks convert), so a typo here would reach everyone. When only one of the two keys changes, the
+# other goes into the same save unchanged at the version just read, so `store:updateSettings` refuses the save
+# (409) if someone changed it meanwhile: two one-key edits can never combine into a pair nobody checked.
+#
+# + changes - The changes asked for
+# + rows - The stored settings, read just now
+# + return - The changes to save (with the other coin key pinned), or the problem
+isolated function withCoinRateChecked(store:SettingChange[] changes, store:Setting[] rows)
+        returns store:SettingChange[]|string {
+    final string[] pair = [SETTING_COIN_BLOCK_POINTS, SETTING_COIN_BLOCK_COINS];
+    string[] touched = from store:SettingChange c in changes where pair.indexOf(c.key) !is () select c.key;
+    if touched.length() == 0 {
+        return changes;
+    }
+    Settings defaults = {};
+    map<int> rate = {[SETTING_COIN_BLOCK_POINTS]: defaults.coinBlockPoints,
+        [SETTING_COIN_BLOCK_COINS]: defaults.coinBlockCoins};
+    store:SettingChange[] pins = [];
+    foreach store:Setting r in rows {
+        if pair.indexOf(r.key) is () {
+            continue;
+        }
+        json v = r.value;
+        if v is int {
+            rate[r.key] = v;
+        }
+        if touched.indexOf(r.key) is () {
+            pins.push({key: r.key, value: r.value, expectedVersion: r.version});
+        }
+    }
+    foreach store:SettingChange c in changes {
+        json v = c.value;
+        if pair.indexOf(c.key) !is () && v is int {
+            rate[c.key] = v;
+        }
+    }
+    int points = rate.get(SETTING_COIN_BLOCK_POINTS);
+    int coins = rate.get(SETTING_COIN_BLOCK_COINS);
+    if coins > points {
+        return string `A block of ${points} points can't become ${coins} Coins (at most 1 Coin per point)`;
+    }
+    return [...changes, ...pins];
+}
+
+# Where a row stands: `HELD` and `PAID` by name; no status (or any status added later) waits for the PO team,
+# so a new status never shows as "counts toward next Coins" by accident.
+#
+# + status - Ledger status
+# + return - `HELD`, `PAID` or `ACTION_REQUIRED`
+isolated function settlementOf(types:LedgerStatus? status) returns string {
+    if status == types:HELD {
+        return "HELD";
+    }
+    if status == types:PAID {
+        return "PAID";
+    }
+    return "ACTION_REQUIRED";
+}
+
+# Points not yet paid out, never below 0 (a reversal of already-paid points can take the raw sum negative; it
+# reduces the next conversion instead).
+#
+# + summary - Points summary
+# + return - Held points, at least 0
+isolated function heldOf(scoring:PointsSummary summary) returns int => summary.held < 0 ? 0 : summary.held;
+
+# A review item with who sent it (name and work email), when they are known.
+#
+# + base - The claim as JSON
+# + person - The claimant, `()` if not found
+# + return - The item
+isolated function withClaimant(json base, identity:EmployeeMatch? person) returns json {
+    map<json> row = <map<json>>base;
+    row["employeeName"] = person is () ? () : person.displayName;
+    row["employeeEmail"] = person is () ? () : person.email;
+    return row;
+}
+
+# The Coins block of `GET /me/points`: the rate, the schedule, whether wallets are on, and progress to the next
+# Coins. Only whole blocks of not-yet-paid points convert. Coins received come from the conversion records,
+# which the Coin conversion adds; until then they are 0.
+#
+# + settings - Settings
+# + summary - The caller's points summary
+# + return - The block
+isolated function coinsOf(Settings settings, scoring:PointsSummary summary) returns json {
+    int held = heldOf(summary);
+    return {
+        walletsEnabled: settings.coinWalletsEnabled,
+        blockPoints: settings.coinBlockPoints,
+        blockCoins: settings.coinBlockCoins,
+        schedule: settings.coinSchedule,
+        heldPoints: held,
+        pointsTowardNext: held % settings.coinBlockPoints,
+        coinsReceived: 0
+    };
+}
+
+# Current point values per action (`GET /point-values`, every employee): what each activity earns today.
+#
+# + correlationId - Correlation id
+# + return - `{values: {ACTION: points}}`, or problem details
+isolated function pointValues(string? correlationId) returns json|ProblemResponse {
+    do {
+        scoring:PointRule[] rules = check pointRulesNow();
+        time:Utc now = time:utcNow();
+        map<json> values = {};
+        foreach scoring:PointRule r in rules {
+            if values.hasKey(r.action) {
+                continue;
+            }
+            scoring:PointRule|types:DomainError current = scoring:ruleInForce(rules, r.action, now);
+            if current is scoring:PointRule {
+                values[r.action] = current.points;
+            } else {
+                // Only future versions, say: the screen shows no value, so leave a trace of why.
+                log:printWarn("No point rule in force", action = r.action, correlationId = correlationId);
+            }
+        }
+        return {values};
+    } on fail error e {
+        return failure(e, correlationId, "Point values");
     }
 }
