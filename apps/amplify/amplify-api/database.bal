@@ -211,6 +211,19 @@ isolated function externalShareRepository(store:Actor actor, int topN) returns e
 isolated function ledgerRepository(store:Actor actor, int topN) returns scoring:LedgerRepository|error =>
     new scoring:PgLedgerRepository(check db(), actor, topN);
 
+isolated function coinWalletRepository(store:Actor actor) returns scoring:CoinWalletRepository|error =>
+    new scoring:PgCoinWalletRepository(check db(), actor);
+
+# The caller's Coins: received, carry, captured wallet (a seam the tests replace).
+#
+# + employeeId - Employee
+# + return - The summary, or an error
+isolated function coinSummary(types:EmployeeId employeeId) returns scoring:CoinSummary|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check scoring:coinSummaryOf(check db(), employeeId);
+    }
+}
+
 isolated function pointRuleRepository(store:Actor actor) returns scoring:PointRuleRepository|error =>
     new scoring:PgPointRuleRepository(check db(), actor);
 
@@ -288,9 +301,15 @@ isolated function claimsForReview(external_sharing:ExternalShareStatus? status, 
     }
 }
 
-isolated function ledgerHistory(types:EmployeeId employeeId, int page, int size) returns scoring:LedgerPage|error {
+# One person's history: ledger rows and Coins conversions in one paged list (a seam the tests replace).
+#
+# + employeeId - Employee
+# + page - Zero-based page
+# + size - Page size
+# + return - The page, or an error
+isolated function ledgerTimeline(types:EmployeeId employeeId, int page, int size) returns scoring:TimelinePage|error {
     retry<resilience:TransientDbRetry> (dbReadRetries) {
-        return check scoring:historyOf(check db(), employeeId, page, size);
+        return check scoring:timelineOf(check db(), employeeId, page, size);
     }
 }
 
