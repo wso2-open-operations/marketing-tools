@@ -72,6 +72,7 @@ final Rule[] & readonly MATRIX_PART_1 = [
     {method: "POST", path: "/po/points/{reference}/reverse", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Reason required; not already reversed"},
     {method: "POST", path: "/po/points/{reference}/settlement", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "HELD clears an action-required row (PO_CLEARED, converts without another check); ACTION_REQUIRED holds one back; not own points; PAID is final"},
     {method: "GET", path: "/po/points/action-required", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Rows waiting for the PO team, oldest first, with why the pre-coin verification could not check them"},
+    {method: "POST", path: "/po/points/{reference}/remove", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Remove invalid activity: engagement award only, reason code (note for OTHER), not own, not already reversed; engagement flagged invalid"},
     {method: "GET", path: "/point-values", requires: EMPLOYEE, capability: "point_values.read", useCase: "Current points per action (screens show what each activity earns)"},
     {method: "GET", path: "/po/people", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Find a person by name or email for Points & corrections; erased people left out"},
     // S4 Recognition

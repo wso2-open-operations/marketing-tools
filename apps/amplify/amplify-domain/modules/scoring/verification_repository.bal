@@ -127,7 +127,7 @@ public isolated class PgVerificationRepository {
                 SELECT reference, employee_id, campaign_id::text AS campaign_id, source_type, source_id::text AS source_id,
                        action, points, rule_id::text AS rule_id, reverses_reference, reason, actor_id, correlation_id,
                        created_at, status, status_changed_at, paid_at, coin_reference, verification, verified_at,
-                       verification_reason
+                       verification_reason, removal_reason
                 FROM scoring_points_ledger WHERE reference = ${reference} FOR UPDATE`);
             types:LedgerEntry? original = check toEntry(row);
             if original is types:LedgerEntry && original.status == types:HELD && original.coinReference is () {

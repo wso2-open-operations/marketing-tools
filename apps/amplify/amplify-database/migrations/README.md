@@ -1,6 +1,6 @@
 # Migrations
 
-Forward-only, versioned: `V001__schema_and_extensions.sql` … `V029__housekeeping.sql`. Lowercase snake_case
+Forward-only, versioned: `V001__schema_and_extensions.sql` … `V030__remove_invalid_activity.sql`. Lowercase snake_case
 after `__`. The runner is `../main.bal`; see `../README.md` for settings and how a run works. Never edit an applied script (the runner compares checksums and stops); add a new version. One exception, once: V001-V020 and S001-S010 were rewritten for ADR-043 on 2026-11-02 and the dev database reinstalled.
 
 ## Scripts
@@ -34,6 +34,7 @@ after `__`. The runner is `../main.bal`; see `../README.md` for settings and how
 | V026 | Automatic Coins conversion (ADR-048): drops V006's `points_ledger_no_paid_phase1_ck`, adds `points_ledger_paid_coin_ck` (a PAID row names its `coin_reference`) and makes a PAID row final in the V021 guard; `scoring_coin_wallet` (one captured wallet per employee), `scoring_coin_run` (one per period, unique), `scoring_coin_issue` (per employee per run: points and carry in, Coins, carry out, our `CNV-` reference, the service's transfer reference, `PENDING`/`SENT`/`FAILED`/`UNKNOWN`/`SKIPPED_NO_WALLET`; whole blocks enforced by a check). `identity_erase_employee` also deletes the captured wallet (`coinWallets`) |
 | V027 | Pre-coin verification (ADR-048 amendment): `scoring_points_ledger.verification` (`VERIFIED`, `REMOVED`, `UNVERIFIABLE`, `PO_CLEARED`), `verified_at`, `verification_reason` (UNVERIFIABLE only), with checks; `points_ledger_verify_idx` over the engagement rows the conversion could take; the V026 guard also lets the three columns change (a PAID row stays final); `sharing_api_usage.provider_api` also accepts `SHARE_ON_LINKEDIN` (member-token reads). `identity_erase_employee` unchanged |
 | V029 | Housekeeping of the phase 2-4 working tables (`SECURITY DEFINER`, `lock_timeout` 5 s, private): `sharing_prune_native_intent(days, limit)` (detected, or never found, older than `days`), `sharing_prune_api_usage(days, limit)` (UTC days older than `days`), `sharing_prune_sync_cursor(days, limit)` (post cursors not moved for `days`; the page's SHARE_NOTIFICATIONS cursor stays). Each deletes at most `limit` rows (`FOR UPDATE SKIP LOCKED`) and returns the count; amplify-jobs calls them from the daily maintenance pass. V028 is left for another open branch |
+| V030 | Remove invalid activity (ADR-010 amendment 2026-11-26): `scoring_points_ledger.removal_reason` (reversal rows only, `DUPLICATE`/`NOT_A_REAL_REPOST`/`SPAM`/`OTHER`; fixed on insert by the V021/V026 guard), `sharing_engagement.invalidated_at` + `invalid_reason` (both or neither); `sharing_engagement_v` recreated with status `INVALID` first, so dashboards (`ACTIVE`) leave a removed engagement out. Erasure unchanged |
 
 ## Rules
 
