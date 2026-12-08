@@ -444,7 +444,7 @@ function testCoinsVerifyJobRunsAnHourBeforeTheConversion() {
     test:assertEquals(off.uri, "http://amplify-jobs:9598/coins/verify");
     test:assertFalse(off.enabled, "off until an admin turns wallets on");
     test:assertEquals(off.schedule, "0 1 1 * *", "MONTHLY: the 1st at 01:00 UTC");
-    test:assertEquals(off.deadlineSeconds, 600, "outlives coinsVerifyMaxSeconds (540)");
+    test:assertEquals(off.deadlineSeconds, 1800, "covers two runs of coinsVerifyMaxSeconds (540) and the 600 s retry interval");
     test:assertEquals(desiredJobs({coinSchedule: "WEEKLY"})[4].schedule, "0 1 * * 1");
     test:assertEquals(desiredJobs({coinSchedule: "DAILY"})[4].schedule, "0 1 * * *");
     test:assertTrue(desiredJobs({coinWalletsEnabled: true})[4].enabled);

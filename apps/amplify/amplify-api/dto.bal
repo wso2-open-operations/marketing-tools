@@ -338,8 +338,11 @@ isolated function ledgerDtoForTeammate(types:LedgerEntry e) returns json {
     _ = row.remove("actorId");
     boolean byPo = e.sourceType == types:ADJUSTMENT || e.sourceType == types:REVERSAL;
     row["reason"] = byPo ? PO_ADJUSTMENT_LABEL : ();
-    // No status either: a missing one means "waiting for the PO team", which is the owner's and the PO's to see.
-    _ = row.remove("status");
+    // No status or verification either: a missing status means "waiting for the PO team", and an UNVERIFIABLE check
+    // (with its reason) says a colleague's points are under review. Both are the owner's and the PO's to see.
+    foreach string hidden in ["status", "verification", "verifiedAt", "verificationReason"] {
+        _ = row.removeIfHasKey(hidden);
+    }
     return row;
 }
 

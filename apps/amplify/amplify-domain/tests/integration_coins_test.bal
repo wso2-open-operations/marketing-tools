@@ -87,6 +87,10 @@ function testCoinRepositoryRoundTrip() returns error? {
     test:assertEquals(check ledgerStatus(db, a1.reference), ["HELD", ia.reference], "tagged, still HELD");
     test:assertEquals(check repo.committedCoins(run.id), 20);
     test:assertTrue(find(check repo.candidates(now), alice) is (), "tagged rows are no longer convertible");
+    error? heldDuringTransfer = ledger.updateSettlement(a1.reference, (), now);
+    test:assertTrue(heldDuringTransfer is types:DomainError && heldDuringTransfer.detail().code == types:ERR_ALREADY_PAID,
+            "a row a conversion has claimed can't be set action required mid-transfer");
+    test:assertEquals(check ledgerStatus(db, a1.reference), ["HELD", ia.reference], "unchanged");
     test:assertTrue(repo.begin(pa, run.id, now) is error, "an open issue is never overwritten");
     boolean openFound = false;
     foreach scoring:CoinIssue i in check repo.openIssues() {

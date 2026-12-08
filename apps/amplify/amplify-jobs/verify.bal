@@ -44,7 +44,7 @@ import ballerina/time;
 import ballerinax/postgresql;
 
 # Stop checking after this many seconds (`PARTIAL`); the next run carries on. Below the scheduler's
-# `coinsVerifyDeadlineSeconds` (amplify-api, 600).
+# `coinsVerifyDeadlineSeconds` (amplify-api, 1800 for both attempts and the retry interval).
 configurable decimal coinsVerifyMaxSeconds = 540;
 # Ledger rows read per batch.
 configurable int coinsVerifyBatchSize = 200;

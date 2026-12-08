@@ -22,7 +22,7 @@ The schedules come from `config_app_setting` (seeded by `amplify-database/seed/S
 | `amplify-maintenance-partitions` | Amplify partition maintenance | `0 2 * * *`, daily 02:00 UTC (`maintenance.schedule`) | `amplify-jobs POST /maintenance/partitions` | 2 retries, 60 s apart | 180 s (`maintenanceDeadlineSeconds`) |
 | `amplify-engagement-sync` | Amplify engagement sync | `0 */2 * * *` (`engagement.schedule`; fires only while `engagement.sync_enabled`) | `amplify-jobs POST /engagement/sync` | none | 240 s (`engagementDeadlineSeconds`) |
 | `amplify-coins-convert` | Amplify Coins conversion | `0 2 1 * *`, the 1st of the month 02:00 UTC (`coin.schedule`: `MONTHLY`; `WEEKLY` = `0 2 * * 1`, `DAILY` = `0 2 * * *`; fires only while `coin.wallets_enabled`) | `amplify-jobs POST /coins/convert` | 1 retry, 900 s apart | 600 s (`coinsDeadlineSeconds`) |
-| `amplify-coins-verify` | Amplify pre-coin verification | `0 1 1 * *`, an hour before the conversion (`WEEKLY` = `0 1 * * 1`, `DAILY` = `0 1 * * *`; fires only while `coin.wallets_enabled`) | `amplify-jobs POST /coins/verify` | 1 retry, 600 s apart | 600 s (`coinsVerifyDeadlineSeconds`) |
+| `amplify-coins-verify` | Amplify pre-coin verification | `0 1 1 * *`, an hour before the conversion (`WEEKLY` = `0 1 * * 1`, `DAILY` = `0 1 * * *`; fires only while `coin.wallets_enabled`) | `amplify-jobs POST /coins/verify` | 1 retry, 600 s apart | 1800 s for the attempt, the interval and the retry together (`coinsVerifyDeadlineSeconds`) |
 
 Every job sends the scheduler key in `X-Amplify-Internal-Key`. That key opens only these routes on amplify-jobs (ADR-039).
 

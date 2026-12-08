@@ -87,8 +87,9 @@ public isolated class PgCoinRepository {
 
     public isolated function candidates(time:Utc verifiedSince) returns CoinCandidate[]|error {
         // Oldest waiting first: the run cap, when it bites, serves the people who have waited longest. `isConvertible`
-        // per row, plus the pairs (V027): a reversed engagement row goes with its reversal, which nets it to zero, and a
-        // reversal waits while the row it reverses is action required.
+        // per row, plus the pairs (V027): a reversed engagement row goes only with its reversal (both HELD and unclaimed,
+        // so the pair nets to zero; a reversal set action required keeps the original out too), and a reversal waits
+        // while the row it reverses is action required.
         stream<record {|string employee_id; string reference; int points;|}, error?> rows = self.db->query(`
             SELECT l.employee_id, l.reference, l.points FROM scoring_points_ledger l
             WHERE l.status = 'HELD' AND l.coin_reference IS NULL
@@ -100,7 +101,9 @@ public isolated class PgCoinRepository {
                        AND (l.verification = 'PO_CLEARED'
                             OR (l.verification = 'VERIFIED'
                                 AND l.verified_at >= CAST(${store:ts(verifiedSince)} AS timestamptz))
-                            OR EXISTS (SELECT 1 FROM scoring_points_ledger r WHERE r.reverses_reference = l.reference))))
+                            OR EXISTS (SELECT 1 FROM scoring_points_ledger r
+                                       WHERE r.reverses_reference = l.reference
+                                         AND r.status = 'HELD' AND r.coin_reference IS NULL))))
             ORDER BY l.created_at, l.reference`);
         map<CoinCandidate> byEmployee = {};
         string[] arrival = [];

@@ -49,8 +49,10 @@ configurable int engagementDeadlineSeconds = 240;
 # Deadline for `POST /coins/convert`, seconds. Longer than amplify-jobs `coinsMaxSeconds` (540), so the scheduler never
 # cancels a healthy conversion.
 configurable int coinsDeadlineSeconds = 600;
-# Deadline for `POST /coins/verify`, seconds. Longer than amplify-jobs `coinsVerifyMaxSeconds` (540).
-configurable int coinsVerifyDeadlineSeconds = 600;
+# Deadline for `POST /coins/verify`, seconds. The pinned scheduler applies it to the whole sequence (the attempt, the
+# retry interval and the retry), so it covers two runs of amplify-jobs `coinsVerifyMaxSeconds` (540) plus the 600 s
+# interval, with room to spare, and still ends before the conversion an hour later.
+configurable int coinsVerifyDeadlineSeconds = 1800;
 # Shortest `@every` interval an admin may set for `run.schedule`, seconds.
 configurable int minRunIntervalSeconds = 60;
 # Startup reconcile attempts (the scheduler or the database may start after amplify-api).

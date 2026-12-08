@@ -97,6 +97,17 @@ function testVerificationOutcomesAndTheConversionRule() returns error? {
     test:assertEquals([cleared.status, cleared.verification], [types:HELD, types:PO_CLEARED]);
     scoring:CoinCandidate c3 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
     test:assertEquals(c3.rows.length(), 4);
+
+    // A reversal set action required keeps its removed original out too: never the +points without the -points.
+    scoring:PgLedgerRepository po2 = new (db, poActor(po));
+    check po2.updateSettlement(reversal.reference, (), now);
+    scoring:CoinCandidate c4 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
+    string[] takenNow = from scoring:ConvertibleRow r in c4.rows select r.reference;
+    test:assertTrue(takenNow.indexOf(refs[2]) is (), "the removed original waits with its reversal");
+    test:assertTrue(takenNow.indexOf(reversal.reference) is ());
+    check po2.updateSettlement(reversal.reference, types:HELD, now);
+    scoring:CoinCandidate c5 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
+    test:assertEquals(c5.rows.length(), 4, "cleared again: the pair converts together");
     check db.close();
 }
 

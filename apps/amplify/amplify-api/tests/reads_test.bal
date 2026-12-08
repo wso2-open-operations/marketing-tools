@@ -592,6 +592,17 @@ function testHistoryHidesPoReasonAndIdFromTeammates() returns error? {
     award.actorId = types:SYSTEM_ACTOR;
     test:assertEquals((<map<json>>ledgerDtoForTeammate(award))["reason"], ());
 
+    // A colleague's verification state stays with the owner and the PO team: UNVERIFIABLE says "under review".
+    types:LedgerEntry checking = award.clone();
+    checking.verification = types:UNVERIFIABLE;
+    checking.verifiedAt = [1760000100, 0];
+    checking.verificationReason = "NO_TOKEN";
+    map<json> forMate = <map<json>>ledgerDtoForTeammate(checking);
+    foreach string hidden in ["status", "verification", "verifiedAt", "verificationReason"] {
+        test:assertFalse(forMate.hasKey(hidden), hidden + " is the owner's and the PO's only");
+    }
+    test:assertEquals((<map<json>>ledgerDtoForSelf(checking))["verificationReason"], "NO_TOKEN", "the owner sees it");
+
     // A PO still sees everything.
     map<json> forPo = <map<json>>ledgerDto(adjustment).toJson();
     test:assertEquals(forPo["actorId"], "po-0001");
