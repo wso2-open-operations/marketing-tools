@@ -93,6 +93,8 @@ const string METHOD_NOT_ALLOWED = "METHOD_NOT_ALLOWED";
 const string TEAM_SCOPE = "TEAM_SCOPE";
 # The admin who connected the company page is not an approved administrator of it on LinkedIn.
 const string NOT_PAGE_ADMIN = "NOT_PAGE_ADMIN";
+# The Reach grant came back without `r_member_postAnalytics` (the token is revoked).
+const string REACH_SCOPE_MISSING = "REACH_SCOPE_MISSING";
 # Setting key not editable.
 const string UNKNOWN_SETTING = "UNKNOWN_SETTING";
 # Setting value out of range.
@@ -125,6 +127,10 @@ const string SETTING_COIN_WALLETS_ENABLED = "coin.wallets_enabled";
 # Safety caps of the automatic conversion (S014, ADR-048): Coins one person gets in one run, Coins one period's run sends
 const string SETTING_COIN_MAX_PER_PERSON = "coin.max_coins_per_person";
 const string SETTING_COIN_MAX_PER_RUN = "coin.max_coins_per_run";
+# Pre-coin verification (V027, S015): an engagement row converts only when verified this many hours before, and the
+# member-token reads the verification may make per UTC day
+const string SETTING_COIN_VERIFY_MAX_AGE = "coin.verify_max_age_hours";
+const string SETTING_COIN_VERIFY_MEMBER_BUDGET = "coin.verify_member_daily_call_budget";
 # The WSO2 Coins service lists no wallet for the caller (`POST /me/coins/wallet`, 404).
 const string NO_WALLET = "NO_WALLET";
 # The WSO2 Coins service is not configured or did not answer (503).
@@ -140,9 +146,37 @@ const string JOB_RUN = "amplify-run";
 const string JOB_MAINTENANCE = "amplify-maintenance-partitions";
 const string JOB_ENGAGEMENT_SYNC = "amplify-engagement-sync";
 const string JOB_COINS_CONVERT = "amplify-coins-convert";
+const string JOB_COINS_VERIFY = "amplify-coins-verify";
+const string JOB_REACH_REFRESH = "amplify-reach-refresh";
 // ---- Community Management engagement sync (V025, S013) ---------------------------------------------
 const string SETTING_ENGAGEMENT_SYNC_ENABLED = "engagement.sync_enabled";
 const string SETTING_ENGAGEMENT_SCHEDULE = "engagement.schedule";
 const string SETTING_ENGAGEMENT_DAILY_BUDGET = "engagement.daily_call_budget";
+# Days a detected (or never-found) native repost intent is kept (V029, amplify-jobs housekeeping).
+const string SETTING_HOUSEKEEPING_NATIVE_INTENT_DAYS = "housekeeping.native_intent_days";
+# Days of Community Management call counters kept (V029).
+const string SETTING_HOUSEKEEPING_API_USAGE_DAYS = "housekeeping.api_usage_days";
+# Days a post's sync cursor may stand still before it is pruned (V029).
+const string SETTING_HOUSEKEEPING_SYNC_CURSOR_DAYS = "housekeeping.sync_cursor_days";
+# Most rows one housekeeping delete removes (V029).
+const string SETTING_HOUSEKEEPING_BATCH_ROWS = "housekeeping.batch_rows";
+
+// ---- Phase 4 sharing settings (S019): the native repost default and the posting limits amplify-jobs reads each run --
+# Whether the share dialog starts on "Repost on LinkedIn" (native) instead of the in-app repost (`GET /me` config)
+const string SETTING_NATIVE_REPOST_DEFAULT = "sharing.native_repost_default";
+# LinkedIn posts per UTC day across runs; amplify-jobs' `linkedinMaxPostsPerDay` stays the hard ceiling
+const string SETTING_MAX_POSTS_PER_DAY = "sharing.max_posts_per_day";
+# LinkedIn posts in any rolling hour (0 = off); `linkedinMaxPostsPerHour` stays the hard ceiling when set
+const string SETTING_MAX_POSTS_PER_HOUR = "sharing.max_posts_per_hour";
+# Window after a campaign opens that its shares are spread over, minutes (0 = off)
+const string SETTING_SPREAD_MINUTES = "sharing.spread_minutes";
+# Least time between two posts of the same employee, minutes (0 = off)
+const string SETTING_PUBLISH_GAP_MINUTES = "sharing.publish_gap_minutes";
+
+// ---- Post reach and the reports (V028, S016) -------------------------------------------------------
+const string SETTING_REACH_ENABLED = "reach.enabled";
+const string SETTING_REACH_SCHEDULE = "reach.schedule";
+const string SETTING_REACH_WINDOW_DAYS = "reach.window_days";
+const string SETTING_MIN_GROUP_SIZE = "dashboards.min_group_size";
 # Scheduler unreachable on an explicit sync.
 const string SCHEDULER_UNAVAILABLE = "SCHEDULER_UNAVAILABLE";

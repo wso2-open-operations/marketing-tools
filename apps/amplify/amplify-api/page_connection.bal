@@ -15,8 +15,8 @@
 // under the License.
 
 // The company page connection (Amplify Admin, `CAN_ADMIN`) and the native repost intent (employees). The page flow
-// reuses the member flow's OAuth state table: a state issued here carries `COMMUNITY_MANAGEMENT` and the member
-// flow refuses it (and the other way round). Tokens are sealed as ORG and never logged or audited.
+// reuses the member flow's OAuth state table: a state issued here carries `COMMUNITY_MANAGEMENT` and purpose PAGE; the
+// member and Reach flows refuse it (and the other way round). Tokens are sealed as ORG and never logged or audited.
 
 import amplify_api.auth;
 import amplify_common.linkedin;
@@ -77,7 +77,7 @@ isolated function completePageConnect(auth:Principal p, string? correlationId, C
         }
         time:Utc now = time:utcNow();
         connection:OAuthState? state = check (check oauthStateRepository()).consume(body.state, p.employeeId, now);
-        if state is () || state.providerApi != types:COMMUNITY_MANAGEMENT {
+        if state is () || state.providerApi != types:COMMUNITY_MANAGEMENT || state.purpose != connection:PAGE {
             return conflicted(OAUTH_STATE_INVALID, "This sign-in link expired or was already used; start again",
                     correlationId);
         }
@@ -95,6 +95,13 @@ isolated function completePageConnect(auth:Principal p, string? correlationId, C
             if revoked is linkedin:ProviderError {
                 log:printWarn("Could not revoke a non-admin page token", errorCode = revoked.detail().code,
                         correlationId = correlationId);
+            }
+            // Log-and-continue like the revoke: the caller always gets the 403, even when the audit can't be written.
+            connection:OrgConnectionRepository|error repo = orgConnectionRepository(actorOf(p, correlationId));
+            error? audited = repo is error ? repo
+                : repo.recordAttempt(wso2OrganizationUrn, connection:ORG_CONNECTION_DENIED, NOT_PAGE_ADMIN);
+            if audited is error {
+                log:printError("Could not audit the refused page connect", audited, correlationId = correlationId);
             }
             return forbidden(NOT_PAGE_ADMIN, correlationId,
                     "Your LinkedIn account isn't an administrator of the company page");
@@ -168,7 +175,8 @@ isolated function disconnectPage(auth:Principal p, string? correlationId) return
 # `GET /admin/linkedin-page`.
 #
 # + correlationId - Correlation id
-# + return - `{connected, connectedByName, connectedAt, accessExpiresAt, callsToday, dailyBudget}`, or problem details
+# + return - `{connected, connectedByName, connectedAt, accessExpiresAt, callsToday, dailyBudget, lastSyncAt}`, or
+# problem details
 isolated function pageStatus(string? correlationId) returns json|ProblemResponse {
     do {
         connection:OrgConnection? c = check (check orgConnectionRepository({actorId: "system", roles: []}))
@@ -182,9 +190,11 @@ isolated function pageStatus(string? correlationId) returns json|ProblemResponse
 isolated function pageStatusBody(connection:OrgConnection? c, time:Utc now) returns json|error {
     Settings settings = check loadSettings();
     int calls = check apiCallsToday();
+    time:Utc? lastSync = check engagementLastSyncAt();
+    string? lastSyncAt = lastSync is () ? () : ts(lastSync);
     if c is () {
         return {connected: false, connectedByName: (), connectedAt: (), accessExpiresAt: (), callsToday: calls,
-            dailyBudget: settings.engagementDailyBudget};
+            dailyBudget: settings.engagementDailyBudget, lastSyncAt};
     }
     map<identity:EmployeeMatch> people = check employeesIn([c.connectedBy]);
     identity:EmployeeMatch? who = people[c.connectedBy];
@@ -195,7 +205,8 @@ isolated function pageStatusBody(connection:OrgConnection? c, time:Utc now) retu
         connectedAt: connected ? ts(c.connectedAt) : (),
         accessExpiresAt: connected ? ts(c.accessExpiresAt) : (),
         callsToday: calls,
-        dailyBudget: settings.engagementDailyBudget
+        dailyBudget: settings.engagementDailyBudget,
+        lastSyncAt
     };
 }
 
@@ -216,7 +227,8 @@ isolated function recordNativeIntent(auth:Principal p, string? correlationId, st
             return notFound("Campaign not found", correlationId);
         }
         sharing:NativeIntent intent = check (check nativeIntentRepository()).open(p.employeeId, campaignId, now);
-        return <http:Ok>{body: nativeIntentDto(intent, now)};
+        map<int> points = intent.detectedAt is () ? {} : check resharePoints(p.employeeId, [campaignId]);
+        return <http:Ok>{body: nativeIntentDto(intent, now, points)};
     } on fail error e {
         return failure(e, correlationId, "Record native repost intent");
     }
@@ -231,18 +243,28 @@ isolated function nativeIntentsOf(auth:Principal p, string? correlationId) retur
     do {
         time:Utc now = time:utcNow();
         sharing:NativeIntent[] intents = check (check nativeIntentRepository()).ofEmployee(p.employeeId);
-        return {items: from sharing:NativeIntent i in intents select nativeIntentDto(i, now)};
+        string[] detected = from sharing:NativeIntent i in intents where i.detectedAt !is () select i.campaignId;
+        map<int> points = check resharePoints(p.employeeId, detected);
+        return {items: from sharing:NativeIntent i in intents select nativeIntentDto(i, now, points)};
     } on fail error e {
         return failure(e, correlationId, "My native repost intents");
     }
 }
 
-isolated function nativeIntentDto(sharing:NativeIntent i, time:Utc now) returns json {
+# A native repost intent with the points its reshare earned: set once the sync found the reshare and it was scored
+# (net of a reversal or removal), else null.
+#
+# + i - Intent
+# + now - Current time
+# + points - Campaign id -> net reshare points (`resharePoints`)
+# + return - The intent as JSON
+isolated function nativeIntentDto(sharing:NativeIntent i, time:Utc now, map<int> points) returns json {
     time:Utc? detected = i.detectedAt;
     return {
         campaignId: i.campaignId,
         openedAt: ts(i.openedAt),
         detectedAt: detected is () ? () : ts(detected),
-        nativeStatus: sharing:nativeStatus(i, now)
+        nativeStatus: sharing:nativeStatus(i, now),
+        points: detected is () ? () : points[i.campaignId]
     };
 }

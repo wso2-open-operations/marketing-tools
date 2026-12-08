@@ -35,8 +35,9 @@ public type Rule record {|
     boolean built = true;
 |};
 
-# The matrix. First match wins; a route that isn't here is denied (default deny).
-public final Rule[] & readonly ACTIVITY_MATRIX = [
+// The matrix is three literals joined: one literal of every row trips a Ballerina 2201.13 code-generation bug
+// (java.lang.VerifyError in the split module initialiser) once it passes about 65 rows.
+final Rule[] & readonly MATRIX_PART_1 = [
     // Identity
     {method: "GET", path: "/me", requires: EMPLOYEE, capability: "me.read", useCase: "Own row only; upserts identity_employee"},
     // S1 Campaign
@@ -69,10 +70,16 @@ public final Rule[] & readonly ACTIVITY_MATRIX = [
     {method: "POST", path: "/po/point-rules", requires: CAN_POINT_RULES, capability: "point_rules.manage", useCase: "New version; past awards keep their value"},
     {method: "POST", path: "/po/points/adjustments", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Reason required; recognition in the same transaction (B12)"},
     {method: "POST", path: "/po/points/{reference}/reverse", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Reason required; not already reversed"},
+    {method: "POST", path: "/po/points/{reference}/settlement", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "HELD clears an action-required row (PO_CLEARED, converts without another check); ACTION_REQUIRED holds one back; not own points; PAID is final"},
+    {method: "GET", path: "/po/points/action-required", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Rows waiting for the PO team, oldest first, with why the pre-coin verification could not check them"},
+    {method: "POST", path: "/po/points/{reference}/remove", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Remove invalid activity: engagement award only, reason code (note for OTHER), not own, not already reversed; engagement flagged invalid"},
     {method: "GET", path: "/point-values", requires: EMPLOYEE, capability: "point_values.read", useCase: "Current points per action (screens show what each activity earns)"},
     {method: "GET", path: "/po/people", requires: CAN_ADJUST_POINTS, capability: "points.adjust", useCase: "Find a person by name or email for Points & corrections; erased people left out"},
     // S4 Recognition
-    {method: "GET", path: "/leaderboard", requires: EMPLOYEE, capability: "leaderboard.read", useCase: "Top N, personal, My Team (ADR-014)"},
+    {method: "GET", path: "/leaderboard", requires: EMPLOYEE, capability: "leaderboard.read", useCase: "Top N, personal, My Team (ADR-014)"}
+];
+
+final Rule[] & readonly MATRIX_PART_2 = [
     {method: "GET", path: "/leaderboard/top", requires: EMPLOYEE, capability: "leaderboard.top.read", useCase: "Celebrate top three and My position, this month by default, company wide, monthly totals cached 2 hours (ADR-037)"},
     {method: "GET", path: "/leaderboard/people", requires: EMPLOYEE, capability: "leaderboard.people.read", useCase: "Company, BU or team board; open to every employee (ADR-035)"},
     {method: "GET", path: "/leaderboard/groups", requires: EMPLOYEE, capability: "leaderboard.groups.read", useCase: "Teams or BUs ranked; open to every employee (ADR-035)"},
@@ -106,6 +113,17 @@ public final Rule[] & readonly ACTIVITY_MATRIX = [
     {method: "POST", path: "/admin/scheduler/sync", requires: CAN_ADMIN, capability: "admin.settings", useCase: "Pushes the schedule settings to the scheduler (ADR-026)"},
     {method: "GET", path: "/admin/leaderboard/months/{month}", requires: CAN_ADMIN, capability: "admin.leaderboard.history", useCase: "A closed month's final company leaderboard (YYYY-MM, from leaderboardHistoryFrom); audited"}
 ];
+
+// Reach connection (post analytics, #1781)
+final Rule[] & readonly MATRIX_REACH = [
+    {method: "GET", path: "/me/connections/reach", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; Reach connection status"},
+    {method: "POST", path: "/me/connections/reach/start", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; issues a REACH state (reach- prefix); r_member_postAnalytics only"},
+    {method: "POST", path: "/me/connections/reach/complete", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; state is the caller's REACH state; tokens sealed as MEMBER_ANALYTICS; audited"},
+    {method: "DELETE", path: "/me/connections/reach", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; revokes at LinkedIn, deletes the row and its tokens; audited"}
+];
+
+# The matrix. First match wins; a route that isn't here is denied (default deny).
+public final Rule[] & readonly ACTIVITY_MATRIX = [...MATRIX_PART_1, ...MATRIX_PART_2, ...MATRIX_REACH];
 
 # Capabilities checked inside a use case rather than per route. Reported by `GET /me` so the UI can
 # show the right controls.

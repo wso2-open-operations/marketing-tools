@@ -245,3 +245,83 @@ isolated function coinsDb() returns postgresql:Client|error {
         return created;
     }
 }
+
+isolated postgresql:Client? coinsVerifyClientDb = ();
+
+# Dedicated single-connection client for the pre-coin verification (V027). Its own session, so the Coins lock it takes
+# (`COINS_LOCK_KEY`, shared with the conversion) excludes a conversion running at the same time: a session advisory
+# lock is re-entrant within one session.
+#
+# + return - The client, or an error when not configured
+isolated function coinsVerifyDb() returns postgresql:Client|error {
+    lock {
+        postgresql:Client? existing = coinsVerifyClientDb;
+        if existing is postgresql:Client {
+            return existing;
+        }
+        if dbHost == "" {
+            return error("Database is not configured");
+        }
+        postgresql:Client created = check store:newClient(dbConfig(maxOpenConnections = 1, maxConnectionLifeTime = 0));
+        coinsVerifyClientDb = created;
+        return created;
+    }
+}
+
+# Writes a run-level audit row (an engagement sync, a Coins conversion) in its own transaction. A failed write is
+# logged, not returned: the run already happened.
+#
+# + dbc - The run's client
+# + entry - Audit row, `()` when the run changed nothing worth a row
+isolated function recordRunAudit(postgresql:Client dbc, store:AuditEntry? entry) {
+    if entry is () {
+        return;
+    }
+    error? written = store:recordAudit(dbc, entry);
+    if written is error {
+        log:printError("Run audit not written", resilience:loggable(written), action = entry.action,
+                correlationId = entry.correlationId);
+    }
+}
+
+# The run-level audit row of a run that ended in an error: no counts (the run returned none), `FAILED` outcome.
+#
+# + action - Audit action of the run (`EngagementSyncRun`, `CoinRunCompleted`)
+# + entityType - Entity type
+# + entityId - Entity id
+# + correlationId - Correlation id
+# + return - The entry
+isolated function failedRunAudit(string action, string entityType, string entityId, string? correlationId)
+        returns store:AuditEntry {
+    store:AuditEntry entry = store:auditOf(systemActor(correlationId), action, entityType, entityId, {status: "FAILED"});
+    entry.outcome = "FAILED";
+    return entry;
+}
+
+# The jobs' system actor with a run's correlation id.
+#
+# + correlationId - Correlation id
+# + return - The actor
+isolated function systemActor(string? correlationId) returns store:Actor =>
+    {actorId: store:SYSTEM.actorId, roles: store:SYSTEM.roles, correlationId};
+
+isolated postgresql:Client? reachClientDb = ();
+
+# Dedicated single-connection client for the reach refresh: its session lock and its work on one connection, never
+# retired, apart from the run's pool.
+#
+# + return - The client, or an error when not configured
+isolated function reachDb() returns postgresql:Client|error {
+    lock {
+        postgresql:Client? existing = reachClientDb;
+        if existing is postgresql:Client {
+            return existing;
+        }
+        if dbHost == "" {
+            return error("Database is not configured");
+        }
+        postgresql:Client created = check store:newClient(dbConfig(maxOpenConnections = 1, maxConnectionLifeTime = 0));
+        reachClientDb = created;
+        return created;
+    }
+}

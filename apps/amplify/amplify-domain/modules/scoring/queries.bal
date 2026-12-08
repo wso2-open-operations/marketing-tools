@@ -66,7 +66,8 @@ public isolated function historyOf(postgresql:Client db, types:EmployeeId employ
     stream<PagedLedgerRow, error?> rows = db->query(`
         SELECT reference, employee_id, campaign_id::text AS campaign_id, source_type, source_id::text AS source_id,
                action, points, rule_id::text AS rule_id, reverses_reference, reason, actor_id, correlation_id,
-               created_at, status, status_changed_at, paid_at, coin_reference, (count(*) OVER ())::int AS total
+               created_at, status, status_changed_at, paid_at, coin_reference, verification, verified_at,
+                   verification_reason, removal_reason, (count(*) OVER ())::int AS total
         FROM scoring_points_ledger WHERE employee_id = ${employeeId}
         ORDER BY created_at DESC, reference LIMIT ${'limit} OFFSET ${offset}`);
     int total = 0;
@@ -79,7 +80,9 @@ public isolated function historyOf(postgresql:Client db, types:EmployeeId employ
                 source_type: r.source_type, source_id: r.source_id, action: r.action, points: r.points,
                 rule_id: r.rule_id, reverses_reference: r.reverses_reference, reason: r.reason, actor_id: r.actor_id,
                 correlation_id: r.correlation_id, created_at: r.created_at, status: r.status,
-                status_changed_at: r.status_changed_at, paid_at: r.paid_at, coin_reference: r.coin_reference
+                status_changed_at: r.status_changed_at, paid_at: r.paid_at, coin_reference: r.coin_reference,
+                verification: r.verification, verified_at: r.verified_at, verification_reason: r.verification_reason,
+                removal_reason: r.removal_reason
             });
             if entry is types:LedgerEntry {
                 items.push(entry);
@@ -88,6 +91,46 @@ public isolated function historyOf(postgresql:Client db, types:EmployeeId employ
     if items.length() == 0 && offset > 0 {
         // Past the last page the window count is gone with the rows; the total still holds.
         total = check db->queryRow(`SELECT count(*)::int FROM scoring_points_ledger WHERE employee_id = ${employeeId}`);
+    }
+    return {items, total};
+}
+
+# Ledger rows waiting for the PO team (`status IS NULL`: flagged by a PO, or not checkable before Coins, V027), oldest
+# first, for Points & corrections.
+#
+# + db - Client
+# + page - Zero-based page
+# + size - Page size
+# + return - The page, or an error
+public isolated function actionRequiredOf(postgresql:Client db, int page, int size) returns LedgerPage|error {
+    [int, int] ['limit, offset] = store:pageWindow(page, size);
+    stream<PagedLedgerRow, error?> rows = db->query(`
+        SELECT reference, employee_id, campaign_id::text AS campaign_id, source_type, source_id::text AS source_id,
+               action, points, rule_id::text AS rule_id, reverses_reference, reason, actor_id, correlation_id,
+               created_at, status, status_changed_at, paid_at, coin_reference, verification, verified_at,
+               verification_reason, removal_reason, (count(*) OVER ())::int AS total
+        FROM scoring_points_ledger WHERE status IS NULL
+        ORDER BY created_at, reference LIMIT ${'limit} OFFSET ${offset}`);
+    int total = 0;
+    types:LedgerEntry[] items = [];
+    check from PagedLedgerRow r in rows
+        do {
+            total = r.total;
+            types:LedgerEntry? entry = check toEntry({
+                reference: r.reference, employee_id: r.employee_id, campaign_id: r.campaign_id,
+                source_type: r.source_type, source_id: r.source_id, action: r.action, points: r.points,
+                rule_id: r.rule_id, reverses_reference: r.reverses_reference, reason: r.reason, actor_id: r.actor_id,
+                correlation_id: r.correlation_id, created_at: r.created_at, status: r.status,
+                status_changed_at: r.status_changed_at, paid_at: r.paid_at, coin_reference: r.coin_reference,
+                verification: r.verification, verified_at: r.verified_at, verification_reason: r.verification_reason,
+                removal_reason: r.removal_reason
+            });
+            if entry is types:LedgerEntry {
+                items.push(entry);
+            }
+        };
+    if items.length() == 0 && offset > 0 {
+        total = check actionRequiredCount(db);
     }
     return {items, total};
 }
@@ -136,7 +179,8 @@ public isolated function recentCorrections(postgresql:Client db, int 'limit = 10
     stream<LedgerRow, error?> rows = db->query(`
         SELECT reference, employee_id, campaign_id::text AS campaign_id, source_type, source_id::text AS source_id,
                action, points, rule_id::text AS rule_id, reverses_reference, reason, actor_id, correlation_id,
-               created_at, status, status_changed_at, paid_at, coin_reference
+               created_at, status, status_changed_at, paid_at, coin_reference, verification, verified_at,
+                   verification_reason, removal_reason
         FROM scoring_points_ledger WHERE source_type IN ('ADJUSTMENT', 'REVERSAL')
         ORDER BY created_at DESC, reference LIMIT ${'limit}`);
     types:LedgerEntry[] entries = [];
@@ -310,7 +354,8 @@ public isolated function timelineOf(postgresql:Client db, types:EmployeeId emplo
         stream<LedgerRow, error?> rows = db->query(sql:queryConcat(`
             SELECT reference, employee_id, campaign_id::text AS campaign_id, source_type, source_id::text AS source_id,
                    action, points, rule_id::text AS rule_id, reverses_reference, reason, actor_id, correlation_id,
-                   created_at, status, status_changed_at, paid_at, coin_reference
+                   created_at, status, status_changed_at, paid_at, coin_reference, verification, verified_at,
+                   verification_reason, removal_reason
             FROM scoring_points_ledger WHERE reference IN (`, sql:arrayFlattenQuery(ledgerRefs), `)`));
         check from LedgerRow r in rows
             do {
@@ -339,4 +384,33 @@ public isolated function timelineOf(postgresql:Client db, types:EmployeeId emplo
         }
     }
     return {items, total};
+}
+
+# Net reshare points an employee holds per campaign: the engagement awards for a repost or share of the post, less
+# their reversals and removals. A native repost the sync detected is scored like an in-app one (and an in-app one
+# covers the native, ADR-034), so this is what the native repost earned. A campaign with no such row is left out.
+#
+# + db - Client
+# + employeeId - Employee
+# + campaignIds - Campaigns to look at
+# + return - Campaign id -> net points, or an error
+public isolated function resharePointsByCampaign(postgresql:Client db, types:EmployeeId employeeId,
+        string[] campaignIds) returns map<int>|error {
+    map<int> found = {};
+    if campaignIds.length() == 0 {
+        return found;
+    }
+    string ids = store:arrayLiteral(campaignIds);
+    stream<record {|string campaign_id; int points;|}, error?> rows = db->query(`
+        SELECT campaign_id::text AS campaign_id, sum(points)::int AS points
+        FROM scoring_points_ledger
+        WHERE employee_id = ${employeeId} AND campaign_id::text = ANY(CAST(${ids} AS text[]))
+          AND source_type IN ('ENGAGEMENT', 'REVERSAL')
+          AND action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')
+        GROUP BY campaign_id`);
+    check from var r in rows
+        do {
+            found[r.campaign_id] = r.points;
+        };
+    return found;
 }

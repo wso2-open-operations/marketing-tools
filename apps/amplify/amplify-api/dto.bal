@@ -109,12 +109,26 @@ type PointRuleBody record {|
     string? effectiveFrom = ();
 |};
 
+# `POST /po/points/{reference}/settlement` body: `HELD` clears an action-required row (it converts without another
+# LinkedIn check), `ACTION_REQUIRED` holds a row back from the Coins conversion.
+type SettlementBody record {|
+    string status;
+|};
+
 # `POST /po/points/adjustments` body.
 type AdjustmentBody record {|
     string employeeId;
     int points;
     string reason;
     string? campaignId = ();
+|};
+
+# `POST /po/points/{reference}/remove` body.
+type RemoveActivityBody record {|
+    # `DUPLICATE`, `NOT_A_REAL_REPOST`, `SPAM` or `OTHER`
+    string reasonCode;
+    # Required for `OTHER`, up to 1000 characters
+    string? note = ();
 |};
 
 # `PUT /admin/settings` change.
@@ -202,6 +216,15 @@ type LedgerEntryDto record {|
     string? paidAt;
     # The `CNV-` reference of the conversion that took (or paid) the row
     string? coinReference;
+    # Pre-coin verification (V027): `VERIFIED`, `REMOVED`, `UNVERIFIABLE`, `PO_CLEARED`, or `()` = never checked
+    string? verification;
+    # When `verification` was last set
+    string? verifiedAt;
+    # Why it could not be checked (`UNVERIFIABLE`): `NO_TOKEN`, `TOKEN_EXPIRED`, `NOT_PERMITTED`, `NO_ACTIVITY`,
+    # `SOURCE_NOT_FOUND`, `MEMBER_ERASED`
+    string? verificationReason;
+    # Why a PO removed the activity (removal rows only; the PO team's view, `()` for everyone else)
+    string? removalReason;
 |};
 
 type PointRuleDto record {|
@@ -306,11 +329,19 @@ isolated function ledgerDto(types:LedgerEntry e) returns LedgerEntryDto => {
     createdAt: ts(e.createdAt),
     status: e.status,
     paidAt: tsOpt(e.paidAt),
-    coinReference: e.coinReference
+    coinReference: e.coinReference,
+    verification: e.verification,
+    verifiedAt: tsOpt(e.verifiedAt),
+    verificationReason: e.verificationReason,
+    removalReason: e.removalReason
 };
 
 # Label shown in place of a PO's free-text reason on adjustment and reversal rows.
 const string PO_ADJUSTMENT_LABEL = "Adjusted by the PO team";
+
+# Label shown in place of the reason code and note on a removed activity, to the employee and their team: neutral, so
+# it never says "spam" or "not a real repost" about a person.
+const string REMOVED_ACTIVITY_LABEL = "Removed after review by the PO team";
 
 # A ledger row for someone who is not a PO. The PO's free-text reason and employee id stay internal (threat model
 # 5.4): adjustment and reversal rows carry a fixed label and no `actorId`.
@@ -321,20 +352,30 @@ isolated function ledgerDtoForTeammate(types:LedgerEntry e) returns json {
     map<json> row = <map<json>>ledgerDto(e).toJson();
     _ = row.remove("actorId");
     boolean byPo = e.sourceType == types:ADJUSTMENT || e.sourceType == types:REVERSAL;
-    row["reason"] = byPo ? PO_ADJUSTMENT_LABEL : ();
-    // No status either: a missing one means "waiting for the PO team", which is the owner's and the PO's to see.
-    _ = row.remove("status");
+    row["reason"] = e.removalReason !is () ? REMOVED_ACTIVITY_LABEL : byPo ? PO_ADJUSTMENT_LABEL : ();
+    row["removalReason"] = ();
+    // No status or verification either: a missing status means "waiting for the PO team", and an UNVERIFIABLE check
+    // (with its reason) says a colleague's points are under review. Both are the owner's and the PO's to see.
+    foreach string hidden in ["status", "verification", "verifiedAt", "verificationReason"] {
+        _ = row.removeIfHasKey(hidden);
+    }
     return row;
 }
 
 # A ledger row for the person it belongs to: the PO's id stays internal, but the reason a PO gave is theirs to
-# read ("When points are removed, the reason is shown on the row", screens 4 and 6).
+# read ("When points are removed, the reason is shown on the row", screens 4 and 6). A removed invalid activity is the
+# exception: it reads as a neutral label.
 #
 # + e - Ledger row
 # + return - The row as JSON without `actorId`
 isolated function ledgerDtoForSelf(types:LedgerEntry e) returns json {
     map<json> row = <map<json>>ledgerDto(e).toJson();
     _ = row.remove("actorId");
+    if e.removalReason !is () {
+        // A removed activity: the reason code and the PO's note stay with the PO team; the person sees a neutral label.
+        row["reason"] = REMOVED_ACTIVITY_LABEL;
+        row["removalReason"] = ();
+    }
     return row;
 }
 

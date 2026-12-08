@@ -16,6 +16,7 @@ File: `modules/sharing/service.bal`.
 
 - Pure rules: `shareStatus`, `newShareRequest` (campaign open, connection usable), `retryShare` (only a `FAILED` request, same row, bumps `attempts` and `version`), `ensurePublishable` (guard before calling LinkedIn: a rerun after a failed record write does not post again; a lost LinkedIn answer is retried by the outbox and can post twice, see the amplify-jobs README), `markPublished` (clears commentary, builds the engagement fact), `asDuplicatePublish`, `markFailed`, `failForLostConnection` (reaction to `ConnectionRevoked` / `ConnectionRemoved`).
 - Use case: `requestShare`.
+- Invalid activity (`invalid_activity.bal`, ADR-010 amendment 2026-11-26): `InvalidActivityRepository` port and `PgInvalidActivityRepository` (`markInvalid`: sets `sharing_engagement.invalidated_at` and `invalid_reason` once, audits `EngagementInvalidated`, `NOT_FOUND` for an unknown engagement) and `markEngagementInvalid` (from an `ActivityRemoved` event; amplify-api right after the removal, amplify-jobs as the backstop). `engagement_v` then reads `INVALID`.
 
 ## Engagement sync (Community Management, phase 4)
 
@@ -23,7 +24,13 @@ File: `modules/sharing/engagement_sync.bal`. Ports: `EngagementSource` (reaction
 
 File: `modules/sharing/sync_repository.bal`. `PgEngagementSyncRepository`: `cursor`, `saveCursor`, `takeCall` (one statement against `sharing_api_usage`), `recordSynced` (engagement, `EngagementRecorded` and audit in one transaction, `ON CONFLICT DO NOTHING`; a reshare is skipped when the employee already has a share of the post, and marks the native intent detected). `apiCallsOn(db, day)`.
 
+File: `modules/sharing/verification.bal` (pre-coin verification, V027). `verifyTarget(engagement)`: which LinkedIn read can still see it (`MEMBER_POST` for in-app shares and native reshares, `REACTION`, `COMMENT`), or why none can (`NO_ACTIVITY`, `MEMBER_ERASED`). `PgEngagementVerificationRepository`: `find(id)`, `recordCheck` (a `sharing_engagement_verification` row, then `last_verified_at` or `deleted_at`, and an audit row, in one transaction), `takeCall(providerApi, ...)` (`sharing_api_usage` now also counts `SHARE_ON_LINKEDIN` member-token reads).
+
 File: `modules/sharing/native_intent.bal`. `NativeIntent`, `NativeStatus` (`LOOKING` under 24 h, `DETECTED`, `NOT_FOUND`), `nativeStatus`, `NativeIntentRepository` and `PgNativeIntentRepository` (`open`, `ofEmployee`).
+
+## Post reach (#1781)
+
+File: `modules/sharing/reach.bal`. Ports: `ReachReader` (reads a post's impressions and members reached with the employee's Reach token; amplify-jobs adapts `linkedin:MemberAnalyticsPort`) and `ReachStore` (targets, the shared call budget, the readings). Use case `refreshReach`: in-app shares of the last `windowDays` by consenting employees without today's reading, two calls each counted first; a token problem skips the employee, a refused post skips the post, a rate limit or outage stops the run (`ReachReport`). `PgReachRepository`: `sharesToMeasure` (share actions, `IN_APP`, not deleted) and `saveReading` (upsert per engagement per UTC day into `sharing_engagement_metric`).
 
 ## Events
 

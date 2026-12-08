@@ -67,12 +67,34 @@ type Settings record {|
     int coinMaxPerPerson = 500;
     # `coin.max_coins_per_run`: Coins one period's conversion sends in all
     int coinMaxPerRun = 50000;
+    # `coin.verify_max_age_hours`: an engagement row converts only when its LinkedIn activity was seen this recently
+    int coinVerifyMaxAgeHours = 48;
+    # `coin.verify_member_daily_call_budget`: reads with employees' own tokens the verification may make per UTC day
+    int coinVerifyMemberBudget = 1000;
     # `engagement.sync_enabled`: the scheduler's engagement sync job fires (and amplify-jobs syncs) only when true
     boolean engagementSyncEnabled = false;
     # `engagement.schedule`: when the scheduler calls amplify-jobs `POST /engagement/sync`
     string engagementSchedule = "0 */2 * * *";
     # `engagement.daily_call_budget`: Community Management calls per UTC day
     int engagementDailyBudget = 450;
+    # `sharing.native_repost_default`: the share dialog starts on the native LinkedIn repost (`GET /me` config)
+    boolean nativeRepostDefault = false;
+    # `sharing.max_posts_per_day`: LinkedIn posts per UTC day (amplify-jobs; its configurable is the hard ceiling)
+    int maxPostsPerDay = 450;
+    # `sharing.max_posts_per_hour`: LinkedIn posts in any rolling hour, 0 = off (amplify-jobs)
+    int maxPostsPerHour = 60;
+    # `sharing.spread_minutes`: window after a campaign opens that its shares are spread over, 0 = off (amplify-jobs)
+    int spreadMinutes = 120;
+    # `sharing.publish_gap_minutes`: least time between two posts of one employee, 0 = off (amplify-jobs)
+    int publishGapMinutes = 10;
+    # `reach.enabled`: the scheduler's reach refresh job fires (and amplify-jobs reads post analytics) only when true
+    boolean reachEnabled = false;
+    # `reach.schedule`: when the scheduler calls amplify-jobs `POST /reach/refresh`
+    string reachSchedule = "30 3 * * *";
+    # `reach.window_days`: in-app shares of the last N days are measured
+    int reachWindowDays = 30;
+    # `dashboards.min_group_size`: a report group (location) with fewer people is merged into "Other"
+    int minGroupSize = 5;
 |};
 
 # One editable key: its kind and allowed range.
@@ -112,9 +134,26 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_COIN_WALLETS_ENABLED]: {kind: "boolean"},
     [SETTING_COIN_MAX_PER_PERSON]: {kind: "int", min: 1, max: 1000000},
     [SETTING_COIN_MAX_PER_RUN]: {kind: "int", min: 1, max: 100000000},
+    [SETTING_COIN_VERIFY_MAX_AGE]: {kind: "int", min: 2, max: 720},
+    [SETTING_COIN_VERIFY_MEMBER_BUDGET]: {kind: "int", min: 0, max: 100000},
     [SETTING_ENGAGEMENT_SYNC_ENABLED]: {kind: "boolean"},
     [SETTING_ENGAGEMENT_SCHEDULE]: {kind: "schedule", min: 900},
-    [SETTING_ENGAGEMENT_DAILY_BUDGET]: {kind: "int", min: 0, max: 100000}
+    [SETTING_ENGAGEMENT_DAILY_BUDGET]: {kind: "int", min: 0, max: 100000},
+    // Housekeeping (V029, read by amplify-jobs): the same ranges the SQL functions accept.
+    [SETTING_HOUSEKEEPING_NATIVE_INTENT_DAYS]: {kind: "int", min: 2, max: 365},
+    [SETTING_HOUSEKEEPING_API_USAGE_DAYS]: {kind: "int", min: 30, max: 730},
+    [SETTING_HOUSEKEEPING_SYNC_CURSOR_DAYS]: {kind: "int", min: 30, max: 730},
+    [SETTING_HOUSEKEEPING_BATCH_ROWS]: {kind: "int", min: 100, max: 50000},
+    [SETTING_NATIVE_REPOST_DEFAULT]: {kind: "boolean"},
+    // LinkedIn's development tier allows 500 app posts a day; amplify-jobs' configurables cap these again.
+    [SETTING_MAX_POSTS_PER_DAY]: {kind: "int", min: 0, max: 10000},
+    [SETTING_MAX_POSTS_PER_HOUR]: {kind: "int", min: 0, max: 10000},
+    [SETTING_SPREAD_MINUTES]: {kind: "int", min: 0, max: 1440},
+    [SETTING_PUBLISH_GAP_MINUTES]: {kind: "int", min: 0, max: 1440},
+    [SETTING_REACH_ENABLED]: {kind: "boolean"},
+    [SETTING_REACH_SCHEDULE]: {kind: "schedule", min: 3600},
+    [SETTING_REACH_WINDOW_DAYS]: {kind: "int", min: 1, max: 90},
+    [SETTING_MIN_GROUP_SIZE]: {kind: "int", min: 1, max: 100}
 };
 
 # The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`). Switches and schedules stay
@@ -124,7 +163,8 @@ final readonly & string[] PO_SETTINGS = [SETTING_COIN_BLOCK_POINTS, SETTING_COIN
 
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,
-    SETTING_ENGAGEMENT_SYNC_ENABLED, SETTING_ENGAGEMENT_SCHEDULE, SETTING_COIN_SCHEDULE, SETTING_COIN_WALLETS_ENABLED];
+    SETTING_ENGAGEMENT_SYNC_ENABLED, SETTING_ENGAGEMENT_SCHEDULE, SETTING_COIN_SCHEDULE, SETTING_COIN_WALLETS_ENABLED,
+    SETTING_REACH_ENABLED, SETTING_REACH_SCHEDULE];
 
 # Whether a key is listed: every editable key, plus the read-only ones the admin screen shows. Seeded keys nobody
 # reads yet (an old `coin.*` placeholder, for example) stay out.
@@ -254,6 +294,12 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
             SETTING_COIN_MAX_PER_RUN => {
                 s.coinMaxPerRun = v is int && v > 0 ? v : s.coinMaxPerRun;
             }
+            SETTING_COIN_VERIFY_MAX_AGE => {
+                s.coinVerifyMaxAgeHours = v is int && v > 0 ? v : s.coinVerifyMaxAgeHours;
+            }
+            SETTING_COIN_VERIFY_MEMBER_BUDGET => {
+                s.coinVerifyMemberBudget = v is int && v >= 0 ? v : s.coinVerifyMemberBudget;
+            }
             SETTING_RUN_SCHEDULE => {
                 s.runSchedule = v is string && scheduler:checkSchedule(v) is () ? v : s.runSchedule;
             }
@@ -271,6 +317,33 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
             }
             SETTING_ENGAGEMENT_DAILY_BUDGET => {
                 s.engagementDailyBudget = v is int && v >= 0 ? v : s.engagementDailyBudget;
+            }
+            SETTING_NATIVE_REPOST_DEFAULT => {
+                s.nativeRepostDefault = v == true;
+            }
+            SETTING_MAX_POSTS_PER_DAY => {
+                s.maxPostsPerDay = v is int && v >= 0 ? v : s.maxPostsPerDay;
+            }
+            SETTING_MAX_POSTS_PER_HOUR => {
+                s.maxPostsPerHour = v is int && v >= 0 ? v : s.maxPostsPerHour;
+            }
+            SETTING_SPREAD_MINUTES => {
+                s.spreadMinutes = v is int && v >= 0 ? v : s.spreadMinutes;
+            }
+            SETTING_PUBLISH_GAP_MINUTES => {
+                s.publishGapMinutes = v is int && v >= 0 ? v : s.publishGapMinutes;
+            }
+            SETTING_REACH_ENABLED => {
+                s.reachEnabled = v == true;
+            }
+            SETTING_REACH_SCHEDULE => {
+                s.reachSchedule = v is string && scheduler:checkSchedule(v) is () ? v : s.reachSchedule;
+            }
+            SETTING_REACH_WINDOW_DAYS => {
+                s.reachWindowDays = v is int && v > 0 && v <= 90 ? v : s.reachWindowDays;
+            }
+            SETTING_MIN_GROUP_SIZE => {
+                s.minGroupSize = v is int && v > 0 ? v : s.minGroupSize;
             }
         }
     }

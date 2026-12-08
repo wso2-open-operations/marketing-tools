@@ -592,10 +592,47 @@ function testHistoryHidesPoReasonAndIdFromTeammates() returns error? {
     award.actorId = types:SYSTEM_ACTOR;
     test:assertEquals((<map<json>>ledgerDtoForTeammate(award))["reason"], ());
 
+    // A colleague's verification state stays with the owner and the PO team: UNVERIFIABLE says "under review".
+    types:LedgerEntry checking = award.clone();
+    checking.verification = types:UNVERIFIABLE;
+    checking.verifiedAt = [1760000100, 0];
+    checking.verificationReason = "NO_TOKEN";
+    map<json> forMate = <map<json>>ledgerDtoForTeammate(checking);
+    foreach string hidden in ["status", "verification", "verifiedAt", "verificationReason"] {
+        test:assertFalse(forMate.hasKey(hidden), hidden + " is the owner's and the PO's only");
+    }
+    test:assertEquals((<map<json>>ledgerDtoForSelf(checking))["verificationReason"], "NO_TOKEN", "the owner sees it");
+
     // A PO still sees everything.
     map<json> forPo = <map<json>>ledgerDto(adjustment).toJson();
     test:assertEquals(forPo["actorId"], "po-0001");
     test:assertEquals(forPo["reason"], "Duplicate claim, HR looking at conduct");
+}
+
+@test:Config {groups: ["reads"]}
+function testARemovedActivityReadsNeutrallyToEveryoneButThePo() {
+    types:LedgerEntry removal = {
+        reference: "REV-1", employeeId: "rv-c", campaignId: (), sourceType: types:REVERSAL, sourceId: (),
+        action: types:REPOST, points: -10, ruleId: (), reversesReference: "AMP-1", reason: "Spam or abuse: bot ring",
+        actorId: "po-0001", correlationId: (), createdAt: [1760000000, 0], status: types:HELD, statusChangedAt: (),
+        paidAt: (), coinReference: (), removalReason: types:REMOVAL_SPAM
+    };
+    map<json> forPo = <map<json>>ledgerDto(removal).toJson();
+    test:assertEquals(forPo["removalReason"], "SPAM", "the PO team sees the reason code");
+    test:assertEquals(forPo["reason"], "Spam or abuse: bot ring");
+    map<json> forSelf = <map<json>>ledgerDtoForSelf(removal);
+    test:assertEquals(forSelf["reason"], REMOVED_ACTIVITY_LABEL, "the person sees a neutral label");
+    test:assertEquals(forSelf["removalReason"], ());
+    test:assertFalse(forSelf.hasKey("actorId"));
+    test:assertEquals(forSelf["points"], -10);
+    map<json> forTeammate = <map<json>>ledgerDtoForTeammate(removal);
+    test:assertEquals(forTeammate["reason"], REMOVED_ACTIVITY_LABEL);
+    test:assertEquals(forTeammate["removalReason"], ());
+
+    types:LedgerEntry plain = removal.clone();
+    plain.removalReason = ();
+    plain.reason = "Wrong campaign";
+    test:assertEquals((<map<json>>ledgerDtoForSelf(plain))["reason"], "Wrong campaign", "a plain reversal is unchanged");
 }
 
 @test:Config {groups: ["reads"]}

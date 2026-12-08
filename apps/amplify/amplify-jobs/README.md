@@ -6,7 +6,7 @@ The Amplify worker (Ballerina). It does the background work: announcements, Link
 
 amplify-jobs has no timer of its own (ADR-003). Two callers start its work:
 
-- The scheduler (the pinned `akorn/scheduler` image, ADR-026) calls `POST /runs`, `POST /maintenance/partitions`, `POST /engagement/sync` and `POST /coins/convert` on the schedules in `config_app_setting`. amplify-api registers those jobs (`amplify-api/scheduler_sync.bal`).
+- The scheduler (the pinned `akorn/scheduler` image, ADR-026) calls `POST /runs`, `POST /maintenance/partitions`, `POST /engagement/sync`, `POST /coins/verify`, `POST /coins/convert` and `POST /reach/refresh` on the schedules in `config_app_setting`. amplify-api registers those jobs (`amplify-api/scheduler_sync.bal`).
 - amplify-api calls it right away for "Save & Share Now".
 
 It is reachable inside the Amplify project only and is never published (`workload.yaml`: `visibility: project`, port 9091).
@@ -16,7 +16,7 @@ Every route except `GET /health` and `GET /ready` needs the header `X-Amplify-In
 | Key | Setting | What it opens |
 | --- | --- | --- |
 | Internal key | `internalApiKey` | Every route. Used by amplify-api |
-| Scheduler key | `schedulerApiKey` | Only `POST /runs`, `POST /maintenance/partitions`, `POST /engagement/sync` and `POST /coins/convert`. Any other route answers 403 |
+| Scheduler key | `schedulerApiKey` | Only `POST /runs`, `POST /maintenance/partitions`, `POST /engagement/sync`, `POST /coins/verify`, `POST /coins/convert` and `POST /reach/refresh`. Any other route answers 403 |
 
 A missing or wrong key answers 401. The worker refuses to start without both keys, or when they are equal (`checkKeys` in `auth.bal`). Keys are compared in constant time.
 
@@ -30,8 +30,9 @@ Defined in `service.bal`; the contract is `openapi.yaml`.
 | `GET /ready` | Readiness. Reports the database, each breaker, the outbox backlog and the token partition runway. Answers 200 unless the database is not configured (`dbHost` empty), because Choreo stops routing on any non-2xx |
 | `POST /runs` | The Run. Synchronous. Returns the run log. `202 SKIPPED` while another run holds the lock, `503` when the database is not reachable. Optional `X-Correlation-ID` header |
 | `POST /maintenance/partitions` | Daily upkeep (see Maintenance). `202 SKIPPED` when another pass is running |
-| `POST /engagement/sync` | Community Management engagement sync (`engagement.bal`): off unless `engagement.sync_enabled`; reactions, comments and native reshares on the page's open posts become engagements with `EngagementRecorded`, within `engagement.daily_call_budget`. `202 SKIPPED` when another sync is running. Refreshing the page token needs `linkedinPageClientSecret` |
-| `POST /coins/convert` | Automatic Coins conversion (`coins.bal`, rules in `amplify_domain.scoring`, ADR-048): off unless `coin.wallets_enabled` (`202 SKIPPED WALLETS_OFF`). Reconciles open issues of earlier runs first, plans whole blocks within `coin.max_coins_per_person` / `coin.max_coins_per_run`, stops before sending anything when the master wallet can't cover the run, then per employee: issue PENDING + rows tagged (one transaction), transfer, rows PAID + issue SENT (one transaction). A refusal is FAILED (rows back to HELD), no clear answer is UNKNOWN (the run stops; the next run reconciles). Employees without a captured wallet are `SKIPPED_NO_WALLET`. Re-running a period sends nothing for its SENT issues. `202 SKIPPED` when another conversion is running |
+| `POST /engagement/sync` | Community Management engagement sync (`engagement.bal`): off unless `engagement.sync_enabled`; reactions, comments and native reshares on the page's open posts become engagements with `EngagementRecorded`, within `engagement.daily_call_budget`. One `EngagementSyncRun` audit row with the counts per sync that read LinkedIn. `202 SKIPPED` when another sync is running. Refreshing the page token needs `linkedinPageClientSecret` |
+| `POST /reach/refresh` | Post reach refresh (`reach.bal`, rules in `amplify_domain.sharing.refreshReach`, #1781): off unless `reach.enabled`. For each in-app share of the last `reach.window_days` days by an employee with a Reach connection, reads the post's impressions and members reached (`GET /rest/memberCreatorPostAnalytics`, `TOTAL`) with that employee's own token, refreshed near expiry, and keeps the latest value per post per UTC day in `sharing_engagement_metric`. Two calls per post against `engagement.daily_call_budget`, shared with the engagement sync; at most `reachMaxPostsPerRun` (500) posts. A refused token skips the employee, a refused post skips the post, a rate limit or outage stops the run. `202 SKIPPED` when another refresh is running |
+| `POST /coins/convert` | Automatic Coins conversion (`coins.bal`, rules in `amplify_domain.scoring`, ADR-048): off unless `coin.wallets_enabled` (`202 SKIPPED WALLETS_OFF`). Reconciles open issues of earlier runs first, plans whole blocks within `coin.max_coins_per_person` / `coin.max_coins_per_run`, stops before sending anything when the master wallet can't cover the run, then per employee: issue PENDING + rows tagged (one transaction), transfer, rows PAID + issue SENT (one transaction). A refusal is FAILED (rows back to HELD), no clear answer is UNKNOWN (the run stops; the next run reconciles). Employees without a captured wallet are `SKIPPED_NO_WALLET`. Re-running a period sends nothing for its SENT issues. One `CoinRunCompleted` audit row per run (status, period, counts). `202 SKIPPED` when another conversion is running |
 | `POST /maintenance/leavers` | Runs only the leaver sweep (the daily upkeep includes it) |
 | `POST /maintenance/rebuild-recognition` | Rebuilds every leaderboard and standing table from the ledger and returns the new standing version. The ledger is the source of truth, so this is always safe |
 
@@ -40,7 +41,7 @@ Defined in `service.bal`; the contract is `openapi.yaml`.
 `run.bal` does one pass of the outbox:
 
 1. Takes a lock (an in-process flag plus a session advisory lock, so one run at a time across replicas).
-2. Releases rows left locked by a dead run, reads the settings, and counts connections that are expiring or need a reconnect.
+2. Releases rows left locked by a dead run, reads the settings (the kill switches, and the admin's posting limits `sharing.max_posts_per_day` / `max_posts_per_hour` / `spread_minutes` / `publish_gap_minutes`, S019, folded into the run config by `postingConfig` inside the configurables' ceilings), and counts connections that are expiring or need a reconnect.
 3. Claims rows in batches with `FOR UPDATE SKIP LOCKED`, hands each to the handler for its event, and settles it.
 4. Returns the run log (`RunReport` in `run.bal`).
 
@@ -51,6 +52,7 @@ Handlers live in `handlers.bal`, one per event:
 | `CampaignRegistered` | Announces the campaign once through Novera (`POST /internal/notifications`, `novera.bal`), the only announce channel (ADR-047). The card is a post summary with an Amplify button that opens the One WSO2 Celebrate page at that post's share dialog. The button URL is `noveraButtonUrl` with `{campaignId}` filled in. Waits if the post is not open yet, skips closed or archived ones, defers if `announcements.enabled` is off, Novera is not configured, or `noveraButtonUrl` is empty. Saves `attempted_at` before the call, so a card is never sent twice automatically (table below) |
 | `RepostRequested` | Opens the employee's encrypted token in memory and calls `POST /rest/posts` as the employee, then records the published share and its engagement in one transaction. Clears the commentary once published. The `PUBLISH_IN_FLIGHT` marker (`constants.bal`) stops a rerun from posting again when LinkedIn answered but the record write failed. A lost answer (timeout, dropped connection, 502, 504) is retried by the outbox (ADR-025): if LinkedIn had taken the post, the retry posts a second time. A 401 revokes the connection (`NEEDS_RECONNECT`). A 429, 5xx or timeout retries. A 403 or other 4xx fails the share. A token on an old key is re-sealed on use, best effort |
 | `EngagementRecorded` | Looks up the point rule in force, appends one row to the points ledger (once per action per post per person) and updates the recognition tables in the same transaction |
+| `ActivityRemoved` | A PO removed an engagement as invalid activity (ADR-010 amendment 2026-11-26): flags the engagement invalid in C1 (`invalidated_at`, `invalid_reason`). amplify-api usually did it already, so the row is a no-op; an unknown engagement fails the row |
 | `ExternalShareApproved`, `ExternalShareAmplified` | Nothing to do. amplify-api wrote the award when the PO decided (ADR-024). The row is marked done |
 | Every other event | No phase 1 subscriber. The row is marked done |
 
@@ -92,6 +94,7 @@ Files: `run.bal`, `handlers.bal`, `outcome.bal`, `ports.bal`, `novera.bal`, `out
 - Purges expired `Idempotency-Key` records.
 - Re-seals token rows written under an older key with the active one (`token_rotation` in the report, never fatal).
 - Runs the leaver sweep (`leaver_sweep` in the report).
+- Housekeeping (`housekeeping.bal`, V029, never fatal): prunes `sharing_native_intent`, `sharing_api_usage` and the post rows of `sharing_sync_cursor` past their `housekeeping.*` ages (S017), at most `housekeeping.batch_rows` rows per statement and 20 statements per table (`PARTIAL` when rows are left), and writes one `HousekeepingRun` audit row with the counts (`housekeeping` in the report). Retention per table: `architecture/solution/Phase 1/phase1-data-model.md`, "Growth, retention and housekeeping".
 
 One pass at a time across replicas. At start-up the worker also creates the next 14 days of token partitions in the background (`partitions.bal`).
 
@@ -118,13 +121,15 @@ All are `configurable`. In Choreo they arrive as `BAL_CONFIG_VAR_*` (see `worklo
 | Keys | `internalApiKey` (secret), `schedulerApiKey` (secret), both required | `auth.bal` |
 | Database | `dbHost` (empty gives 503), `dbPort`, `dbName`, `dbUser`, `dbPassword` (secret), `dbSchema` (default the user name), `dbSslMode` (default `VERIFY_FULL`), `dbSslRootCert`, `dbConnectTimeoutSeconds`, `dbPoolAcquireTimeoutSeconds`, `dbBreakerFailureThreshold`, `dbBreakerWindowSeconds`, `dbBreakerResetSeconds`, `dbMaintenanceSocketTimeoutSeconds`, `leaderboardTopN` | `database.bal` |
 | Run tuning | `runBatchSize` (25), `runMaxRows` (200), `runMaxSeconds` (240), `runLockLeaseSeconds` (300), `maxAttempts` (8), `backoffBaseSeconds` (30), `backoffMaxSeconds` (3600), `deferSeconds` (900) | `config.bal` |
-| LinkedIn | `linkedinApiBaseUrl`, `linkedinAuthBaseUrl`, `linkedinClientId` (empty defers sharing), `linkedinApiVersion`, `linkedinTimeoutSeconds`, `linkedinApiResilience`, `linkedinMaxPostsPerRun` (50), `linkedinMaxPostsPerDay` (1000) | `config.bal` |
+| LinkedIn | `linkedinApiBaseUrl`, `linkedinAuthBaseUrl`, `linkedinClientId` (empty defers sharing), `linkedinApiVersion`, `linkedinTimeoutSeconds`, `linkedinApiResilience`, `linkedinMaxPostsPerRun` (50), `linkedinMaxPostsPerDay` (450), `linkedinMaxPostsPerHour` (60), `sharePublishGapMinutes` (10), `shareSpreadMinutes` (120); the `sharing.*` admin settings tighten the caps and set the gap and spread per run | `config.bal` |
 | Card | `noveraButtonUrl` (env `NOVERABUTTONURL`): URL template for the card button, must contain `{campaignId}`, https only (http only with `noveraAllowInsecureHttp` on the local stack), no default; empty defers announcements. Plus the card icon and default image URLs (names in `config.bal`) | `config.bal` |
 | Novera | `amplifyOnNovera`, `noveraNotifyUrl`, `noveraTokenUrl`, `noveraClientId`, `noveraClientSecret` (secret), `noveraScopes`, `noveraTimeoutSeconds`, `noveraAllowInsecureHttp` | `config.bal` |
 | WSO2 Coins | `coinsBaseUrl` (empty = not configured), `coinsTokenUrl`, `coinsClientId`, `coinsClientSecret` (secret), `coinsScopes`, `coinsTimeoutSeconds`, `coinsResilience`, `coinsMaxSeconds` (540; below the scheduler's 600 s deadline), `coinsReconcileAfterSeconds` (600) | `coins.bal` |
 | Token keys | `tokenKeys` (secret), `tokenCurrentKeyId` | `config.bal` |
 | Alerts | `outboxAlertSeconds`, `outboxBacklogCacheSeconds`, `outboxAlertLogIntervalSeconds`, `tokenPartitionAlertDays` | `backlog.bal`, `partitions.bal` |
 | Leaver sweep | `leaverSweepMode`, `leaverGraceDays`, `leaverMinDirectorySize`, `leaverMaxPerRun`, `leaverMaxPercent`, `linkedinClientSecret` (secret; lets the sweep revoke tokens, `config.bal`) | `leavers.bal` |
+| Alerts | `outboxAlertSeconds`, `outboxBacklogCacheSeconds`, `outboxAlertLogIntervalSeconds`, `tokenPartitionAlertDays`, `linkedinPostsAlertPerHour` (150; 0 = off) | `backlog.bal`, `partitions.bal`, `run.bal` |
+| Leaver sweep | `leaverSweepMode`, `leaverGraceDays`, `leaverMinDirectorySize`, `leaverMaxPerRun`, `leaverMaxPercent` | `leavers.bal` |
 | HR Entity directory | `hrEntityBaseUrl`, `hrEntityTimeoutSeconds`, `hrEntityTokenUrl`, `hrEntityClientId`, `hrEntityClientSecret` (secret), `hrEntityPageSize` (1000), `hrEntityRetryCount` / `hrEntityRetryInterval` / `hrEntityRetryBackOffFactor` / `hrEntityRetryMaxWaitInterval` (3 / 3.0 / 2.0 / 20.0), `hrEntityStatuses` (`Active`, `Marked leaver`) | `leavers.bal` |
 
 Start-up checks: `noveraButtonUrl`, when set, must be a valid https URL that contains `{campaignId}` (http only with `noveraAllowInsecureHttp`). `validateRunConfig` in `ready.bal`: `runLockLeaseSeconds` must exceed `runMaxSeconds` plus the longest external call. Otherwise the next run could release a row that is still being handled, and a LinkedIn post could go out twice.
@@ -151,7 +156,10 @@ The HR Entity client has a timeout and an optional OAuth2 client-credentials tok
 | `outcome.bal` | The four outcomes and the backoff |
 | `ports.bal` | Ports (`RunStore`, `Store`, `RunLock`) and their Postgres implementations |
 | `novera.bal` | `NoveraPort` and the client for Novera's notifications endpoint |
+| `housekeeping.bal` | The maintenance pass's housekeeping step: `housekeeping.*` settings, batched prunes through `amplify_domain.sharing` (V029), the `HousekeepingRun` audit row |
+| `reach.bal` | `POST /reach/refresh` wiring: the `reach.*` settings, `ReachTokenReader` (each employee's Reach token, opened once per run, refreshed and re-sealed near expiry), `PgReachJobStore` over its own single-connection client (`reachDb`) and lock (`REACH_LOCK_KEY` in `ports.bal`) |
 | `coins.bal` | `POST /coins/convert` wiring: the Coins client (`amplify_common.coins`), the `coin.*` settings, `PgCoinConversionStore` over its own single-connection client (`coinsDb`) and lock (`COINS_LOCK_KEY` in `ports.bal`) |
+| `verify.bal` | `POST /coins/verify` wiring (V027, ADR-048 amendment): `LinkedInChecker` (the `scoring:EngagementChecker`: which token and which LinkedIn read per engagement, the page-token fallback, budgets, what a failure means), `PgVerifyStore` composed from sharing, connection and scoring over its own single-connection client (`coinsVerifyDb`), under the Coins lock (`COINS_LOCK_KEY`) so it never runs beside a conversion |
 | `outbound.bal`, `config.bal` | LinkedIn adapter, Novera client set-up, token cipher, run tuning |
 | `leavers.bal` | The leaver sweep and its HR Entity reader |
 | `partitions.bal` | Start-up partitions and the token partition runway |

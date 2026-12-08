@@ -116,7 +116,8 @@ isolated function runCoinConversion(CoinConversionStore st, coins:CoinsPort? por
             {maxSeconds: coinsMaxSeconds, reconcileAfterSeconds: coinsReconcileAfterSeconds, correlationId}, now);
 }
 
-# The conversion settings from rows; missing or malformed values keep the defaults (off, 100 = 10, caps 500 / 50000).
+# The conversion settings from rows; missing or malformed values keep the defaults (off, 100 = 10, caps 500 / 50000,
+# verified within 48 hours).
 #
 # + rows - Setting rows
 # + return - Settings
@@ -142,6 +143,9 @@ isolated function toCoinSettings(store:Setting[] rows) returns scoring:CoinSetti
             }
             "coin.schedule" => {
                 s.schedule = v == "WEEKLY" ? "WEEKLY" : v == "DAILY" ? "DAILY" : "MONTHLY";
+            }
+            "coin.verify_max_age_hours" => {
+                s.verifyMaxAgeHours = v is int && v > 0 ? v : s.verifyMaxAgeHours;
             }
         }
     }
@@ -187,4 +191,19 @@ isolated class PgCoinConversionStore {
     isolated function settings() returns scoring:CoinSettings|error => toCoinSettings(check store:readSettings(self.db));
 
     isolated function repository() returns scoring:CoinRepository => new scoring:PgCoinRepository(self.db);
+}
+
+# The audit row of a conversion run (`CoinRunCompleted`): status, period and counts, no wallet addresses. Each issue
+# has its own `CoinsIssued` / `CoinIssueFailed` / `CoinIssueUnknown` row as well. A skip changes nothing: no row.
+#
+# + result - The result
+# + correlationId - Trigger correlation id
+# + return - The entry, or `()` for a skip
+isolated function coinRunAudit(scoring:CoinRunReport|CoinsSkipped result, string? correlationId)
+        returns store:AuditEntry? {
+    if result is CoinsSkipped {
+        return ();
+    }
+    return store:auditOf(systemActor(correlationId), "CoinRunCompleted", "scoring_coin_run",
+            result.period ?: result.status, result.toJson());
 }

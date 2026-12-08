@@ -44,6 +44,10 @@ Enforced twice: API proxy scopes per resource, then the Ballerina request interc
 | S2 | `POST /connections/linkedin/complete` | `EMPLOYEE` | U own | U own | U own | U own | U own | `state` must match, be unused and unexpired; same employee who started |
 | S2 | `POST /connections/linkedin/decline` | `EMPLOYEE` | U own | U own | U own | U own | U own | Records "I don't consent" with an optional LinkedIn profile URL; no token |
 | S2 | `DELETE /connections/linkedin` | `EMPLOYEE` | D own | D own | D own | D own | D own | Revokes the token at LinkedIn first (kept and 503 if LinkedIn is down), then deletes the token row; points kept or reversed per plan D6 (open) |
+| S2 | `GET /me/connections/reach` | `EMPLOYEE` | R own | R own | R own | R own | R own | Reach connection status (post analytics, #1781) |
+| S2 | `POST /me/connections/reach/start` | `EMPLOYEE` | C own | C own | C own | C own | C own | Community Management app, `r_member_postAnalytics` only; state starts `reach-` and comes back to `/amplify/connect/callback` |
+| S2 | `POST /me/connections/reach/complete` | `EMPLOYEE` | U own | U own | U own | U own | U own | The caller's REACH state only; tokens sealed as MEMBER_ANALYTICS; audited |
+| S2 | `DELETE /me/connections/reach` | `EMPLOYEE` | D own | D own | D own | D own | D own | Revokes at LinkedIn (kept and 503 if LinkedIn is down), deletes the row and its tokens; audited |
 | C1 Sharing | `POST /campaigns/{id}/shares` | `EMPLOYEE` | C own | C own | C own | C own | C own | Campaign `open`; connection active (not `NEEDS_RECONNECT`); one per campaign per employee. After `FAILED` the same row is retried (ADR-015). `sharing.enabled` kill switch |
 | C1 | `GET /me/shares` | `EMPLOYEE` | R own | R own | R own | R own | R own | |
 | C1 | `POST /campaigns/{id}/native-intent` | `EMPLOYEE` | X own | X own | X own | X own | X own | Campaign OPEN, else 404; a later click restarts the 24 h look unless detected |
@@ -58,6 +62,9 @@ Enforced twice: API proxy scopes per resource, then the Ballerina request interc
 | C2 | `POST /po/point-rules` | `CAN_POINT_RULES` | — | C/U | — | — | — | ADR-011. Recommended: new version of a rule, past awards keep their value |
 | C2 | `POST /po/points/adjustments` | `CAN_ADJUST_POINTS` | — | C | — | — | — | Reason required; actor recorded; `recognition` updated in the same transaction (B12). ADR-010 |
 | C2 | `POST /po/points/{reference}/reverse` | `CAN_ADJUST_POINTS` | — | C (reversal row) | — | — | — | Reason required; only on an entry not already reversed; append-only ledger. ADR-010 |
+| C2 | `POST /po/points/{reference}/settlement` | `CAN_ADJUST_POINTS` | — | U (settlement) | — | — | — | `HELD` clears an action-required row for the Coins conversion (`PO_CLEARED`, no further LinkedIn check, V027); `ACTION_REQUIRED` holds a row back; not own points; PAID is final. Audited. ADR-048 amendment |
+| C2 | `GET /po/points/action-required` | `CAN_ADJUST_POINTS` | — | R | — | — | — | Rows waiting for the PO team, oldest first, with the pre-coin verification's reason (V027) |
+| C2 | `POST /po/points/{reference}/remove` | `CAN_ADJUST_POINTS` | — | C (removal row) | — | — | — | Remove invalid activity: engagement award only (else 409 `NOT_REMOVABLE`), reason code `DUPLICATE`/`NOT_A_REAL_REPOST`/`SPAM`/`OTHER` (note for `OTHER`), not own (403 `SELF_REVIEW`), not already reversed; engagement flagged invalid (C1, from `ActivityRemoved`). ADR-010 amendment 2026-11-26 |
 | S4 Recognition | `GET /leaderboard` | `EMPLOYEE` | R | R | R | R | R | Three views: company top N (`leaderboard.top_n` = 3), personal, My Team (ADR-014). The full company list is `/leaderboard/people` (ADR-035) |
 | S4 | `GET /leaderboard/people?scope=&bu=&team=` | `EMPLOYEE` | R | R | R | R | R | People ranked in the company, a BU or a team. Open to every employee ([ADR-035](../../decisions/ADR-035-open-leaderboards-and-employee-count.md)); `BU`/`TEAM` default to the caller's own. Needs the people directory (503 otherwise) |
 | S4 | `GET /leaderboard/groups?by=TEAM\| `EMPLOYEE` |BU&bu=` | R | R | R | R | R | Teams or BUs ranked by points, with participants and headcount. Open to every employee (ADR-035) |

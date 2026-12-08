@@ -77,6 +77,7 @@ type EngagementStore isolated object {
     isolated function orgConnection() returns connection:OrgConnection|error?;
     isolated function token(connection:TokenRef ref) returns connection:StoredToken|error?;
     isolated function saveOrg(connection:OrgConnectionChange change, int expectedVersion) returns error?;
+    isolated function recordRefreshFailure(string orgUrn, string errorCode) returns error?;
     isolated function syncStore(string orgUrn) returns sharing:SyncStore;
 };
 
@@ -156,11 +157,16 @@ isolated function refreshPageToken(EngagementStore st, linkedin:CommunityPort co
     linkedin:TokenGrant|linkedin:ProviderError grant = community.refresh(refreshToken);
     if grant is linkedin:ProviderError {
         log:printWarn("Page token refresh failed", errorCode = grant.detail().code);
+        if isRefusal(grant) {
+            error? audited = st.recordRefreshFailure(org.orgUrn, grant.detail().code);
+            if audited is error {
+                log:printError("Could not audit the refused page token refresh", audited);
+            }
+        }
         if accessValid {
             return [org, false];
         }
-        return grant.detail().code == linkedin:UNAVAILABLE || grant.detail().code == linkedin:RATE_LIMITED
-            ? "UNAVAILABLE" : "NEEDS_RECONNECT";
+        return isRefusal(grant) ? "NEEDS_RECONNECT" : "UNAVAILABLE";
     }
     connection:StoredToken access = check connection:sealOrgToken(cipher, grant.accessToken, org.orgUrn, "ACCESS",
             time:utcAddSeconds(now, <decimal>grant.expiresInSeconds), now);
@@ -272,6 +278,17 @@ isolated function toEngagementSettings(store:Setting[] rows) returns EngagementS
     return s;
 }
 
+# Whether LinkedIn refused a token refresh (worth an audit row), as opposed to an outage, a rate limit or an outcome
+# we can't know (a timeout: the refresh may have worked), which a later run retries. The page sync and the reach
+# refresh both classify with this.
+#
+# + err - The provider error
+# + return - True for a refusal
+isolated function isRefusal(linkedin:ProviderError err) returns boolean {
+    linkedin:ProviderErrorCode code = err.detail().code;
+    return code != linkedin:UNAVAILABLE && code != linkedin:RATE_LIMITED && code != linkedin:OUTCOME_UNKNOWN;
+}
+
 // ---- PostgreSQL -----------------------------------------------------------------------------------
 
 # `EngagementStore` over the sync's own single-connection client.
@@ -294,6 +311,10 @@ isolated class PgEngagementStore {
 
     isolated function saveOrg(connection:OrgConnectionChange change, int expectedVersion) returns error? =>
         (new connection:PgOrgConnectionRepository(self.db)).save(change, expectedVersion);
+
+    isolated function recordRefreshFailure(string orgUrn, string errorCode) returns error? =>
+        (new connection:PgOrgConnectionRepository(self.db)).recordAttempt(orgUrn, connection:ORG_TOKEN_REFRESH_FAILED,
+                errorCode);
 
     isolated function syncStore(string orgUrn) returns sharing:SyncStore => new PgSyncStore(self.db, orgUrn);
 }
@@ -355,4 +376,22 @@ isolated function logEngagementSync(EngagementSyncResult result, string? correla
 isolated function communityBreaker() returns string {
     linkedin:CommunityAdapter? c = communityAdapter;
     return c is () ? "NOT_CONFIGURED" : c.breakers()["api"] ?: "CLOSED";
+}
+
+# The audit row of a sync run (`EngagementSyncRun`): the status and counts. Only a run that read LinkedIn writes one
+# (`OFF`, `NOT_CONFIGURED`, `NOT_CONNECTED` and `NEEDS_RECONNECT` change nothing; a token refresh audits itself).
+# Each recorded engagement has its own `EngagementSynced` row as well.
+#
+# + result - The result
+# + correlationId - Trigger correlation id
+# + return - The entry, or `()` when the sync didn't run
+isolated function engagementSyncAudit(EngagementSyncResult result, string? correlationId) returns store:AuditEntry? {
+    sharing:SyncReport? r = result.sync;
+    if r is () {
+        return ();
+    }
+    return store:auditOf(systemActor(correlationId), "EngagementSyncRun", "sharing_engagement",
+            types:COMMUNITY_MANAGEMENT, {status: result.status, tokenRefreshed: result.tokenRefreshed, campaigns: r.campaigns,
+                calls: r.calls, reactions: r.reactions, comments: r.comments, reposts: r.reposts,
+                alreadyRecorded: r.alreadyRecorded, dropped: r.dropped});
 }

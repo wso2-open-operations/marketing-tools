@@ -191,8 +191,24 @@ isolated function oauthStateRepository() returns connection:OAuthStateRepository
 isolated function orgConnectionRepository(store:Actor actor) returns connection:OrgConnectionRepository|error =>
     new connection:PgOrgConnectionRepository(check db(), actor);
 
+isolated function reachConnectionRepository(store:Actor actor) returns connection:ReachConnectionRepository|error =>
+    new connection:PgReachConnectionRepository(check db(), actor);
+
 isolated function nativeIntentRepository() returns sharing:NativeIntentRepository|error =>
     new sharing:PgNativeIntentRepository(check db());
+
+# Net points the employee's reshare of each campaign earned (a seam the tests replace).
+#
+# + employeeId - Employee
+# + campaignIds - Campaigns
+# + return - Campaign id -> points, or an error
+isolated function resharePoints(types:EmployeeId employeeId, string[] campaignIds) returns map<int>|error =>
+    scoring:resharePointsByCampaign(check db(), employeeId, campaignIds);
+
+# When the engagement sync last read LinkedIn (a seam the tests replace).
+#
+# + return - The time, `()` if never, or an error
+isolated function engagementLastSyncAt() returns time:Utc|error? => sharing:lastSyncAt(check db());
 
 # Community Management calls made today, UTC (a seam the tests replace).
 #
@@ -210,6 +226,9 @@ isolated function externalShareRepository(store:Actor actor, int topN) returns e
 
 isolated function ledgerRepository(store:Actor actor, int topN) returns scoring:LedgerRepository|error =>
     new scoring:PgLedgerRepository(check db(), actor, topN);
+
+isolated function invalidActivityRepository(store:Actor actor) returns sharing:InvalidActivityRepository|error =>
+    new sharing:PgInvalidActivityRepository(check db(), actor);
 
 isolated function coinWalletRepository(store:Actor actor) returns scoring:CoinWalletRepository|error =>
     new scoring:PgCoinWalletRepository(check db(), actor);
@@ -427,6 +446,17 @@ isolated function reversalsAmong(types:LedgerReference[] references) returns map
 isolated function campaignTitles(string[] ids) returns map<string>|error {
     retry<resilience:TransientDbRetry> (dbReadRetries) {
         return check campaign:titlesOf(check db(), ids);
+    }
+}
+
+# Ledger rows waiting for the PO team, oldest first (a seam the tests replace).
+#
+# + page - Zero-based page
+# + size - Page size
+# + return - The page, or an error
+isolated function actionRequiredRows(int page, int size) returns scoring:LedgerPage|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check scoring:actionRequiredOf(check db(), page, size);
     }
 }
 

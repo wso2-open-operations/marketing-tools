@@ -38,8 +38,12 @@ const int RUN_LOCK_KEY = 1634561132;
 # Advisory lock key for "one partition maintenance pass at a time" across replicas ("main").
 const int MAINTENANCE_LOCK_KEY = 1835755886;
 
-# Advisory lock key for "one Coins conversion at a time" across replicas ("coin", ADR-048).
+# Advisory lock key for "one Coins job at a time" across replicas ("coin", ADR-048): the conversion and the pre-coin
+# verification (V027) both take it, so a row is never reversed under a conversion that already planned it.
 const int COINS_LOCK_KEY = 1668247918;
+
+# Advisory lock key for "one reach refresh at a time" across replicas ("rech").
+const int REACH_LOCK_KEY = 1919247208;
 
 # Run settings from config.
 type RunConfig record {|
@@ -59,6 +63,8 @@ type RunConfig record {|
     int publishGapSeconds = 0;
     # Most extra seconds added to a paced post
     int publishJitterSeconds = 0;
+    # Posts in the past hour above which a run warns (`linkedinRateAlert`); 0 = off
+    int linkedinPostsAlertPerHour = 0;
     # Window after a campaign opens that its shares are spread over (pacing.bal); 0 = no spread
     int spreadSeconds = 0;
     # Novera card button URL template (`noveraButtonUrl`); empty = not configured
@@ -82,6 +88,16 @@ type RunSettings record {|
     boolean announcementsEnabled = true;
     int topN = 3;
     int reminderDays = connection:DEFAULT_REMINDER_DAYS;
+    # Posting limits an admin set (S019, `()` = not set: the configurable applies). `postingConfig` folds them into the
+    # run config; the configurables stay the hard ceilings for the two caps.
+    # `sharing.max_posts_per_day`
+    int? maxPostsPerDay = ();
+    # `sharing.max_posts_per_hour`, 0 = off
+    int? maxPostsPerHour = ();
+    # `sharing.spread_minutes`, 0 = off
+    int? spreadMinutes = ();
+    # `sharing.publish_gap_minutes`, 0 = off
+    int? publishGapMinutes = ();
 |};
 
 # Connection sweep counts (derived status, `member_connection_v`).
@@ -103,7 +119,7 @@ type RunStore isolated object {
     isolated function settings() returns RunSettings|error;
     isolated function connectionSweep() returns ConnectionSweep|error;
     isolated function publishedToday(time:Utc now) returns int|error;
-    # LinkedIn posts published at or after `since` (the hourly cap counts the last hour)
+    # LinkedIn posts published at or after `since` (the hourly cap and the posting-rate alert read the last hour)
     isolated function publishedSince(time:Utc since) returns int|error;
     # Store for one outbox row's writes, carrying its correlation id (audit and outbox rows).
     isolated function forRow(string correlationId, int topN) returns Store;
@@ -132,6 +148,8 @@ type Store isolated object {
     isolated function saveConnection(connection:ConnectionChange change, int expectedVersion) returns error?;
     isolated function pointRules() returns scoring:PointRule[]|error;
     isolated function appendLedger(scoring:LedgerAppend append) returns boolean|error;
+    # Flags a removed engagement invalid (C1, `ActivityRemoved`): true when flagged now, false when it already was.
+    isolated function markEngagementInvalid(events:ActivityRemoved event) returns boolean|error;
 };
 
 # Announcements' Novera seen counts: which are due, and saving one.
@@ -272,6 +290,9 @@ isolated class PgStore {
 
     isolated function appendLedger(scoring:LedgerAppend append) returns boolean|error =>
         (new scoring:PgLedgerRepository(self.db, self.actor, self.topN)).append(append);
+
+    isolated function markEngagementInvalid(events:ActivityRemoved event) returns boolean|error =>
+        sharing:markEngagementInvalid(new sharing:PgInvalidActivityRepository(self.db, self.actor), event);
 }
 
 # Session advisory lock on a dedicated single-connection client: lock and unlock run on the same
@@ -320,6 +341,18 @@ isolated function toRunSettings(store:Setting[] rows) returns RunSettings {
             }
             "connection.reminder_days" => {
                 s.reminderDays = v is int && v >= 0 ? v : s.reminderDays;
+            }
+            "sharing.max_posts_per_day" => {
+                s.maxPostsPerDay = v is int && v >= 0 ? v : ();
+            }
+            "sharing.max_posts_per_hour" => {
+                s.maxPostsPerHour = v is int && v >= 0 ? v : ();
+            }
+            "sharing.spread_minutes" => {
+                s.spreadMinutes = v is int && v >= 0 ? v : ();
+            }
+            "sharing.publish_gap_minutes" => {
+                s.publishGapMinutes = v is int && v >= 0 ? v : ();
             }
         }
     }

@@ -118,8 +118,9 @@ service http:InterceptableService / on jobsListener {
     # Daily upkeep (B10): token and audit partitions ahead, expired token days and audit months past
     # retention dropped (each audited), DONE outbox rows purged, expired OAuth states swept.
     #
-    # Also purges expired `Idempotency-Key` records (ADR-024 item 3) and re-seals token rows written under
-    # an older key with the active one (key rotation; the result is in `token_rotation`, never fatal).
+    # Also purges expired `Idempotency-Key` records (ADR-024 item 3), re-seals token rows written under
+    # an older key with the active one (key rotation; the result is in `token_rotation`, never fatal), and
+    # prunes the phase 2-4 working tables in batches (`housekeeping`, V029, never fatal, one audit row).
     #
     # One pass at a time across replicas: a pass that outlives the scheduler's deadline is not started again
     # by its retry (a second 10k-row reseal sweep, a second partition drop); the retry gets 202 `SKIPPED`.
@@ -193,9 +194,12 @@ service http:InterceptableService / on jobsListener {
         if result is error {
             recordDbFailure(result);
             log:printError("Engagement sync failed", resilience:loggable(result), correlationId = correlationId);
+            // Engagements committed before the failure keep their own rows; this marks the run itself.
+            recordRunAudit(dbc, failedRunAudit("EngagementSyncRun", "sharing_engagement", types:COMMUNITY_MANAGEMENT, correlationId));
             return <http:InternalServerError>{body: {message: "Engagement sync failed"}};
         }
         logEngagementSync(result, correlationId);
+        recordRunAudit(dbc, engagementSyncAudit(result, correlationId));
         return result;
     }
 
@@ -235,12 +239,111 @@ service http:InterceptableService / on jobsListener {
         if result is error {
             recordDbFailure(result);
             log:printError("Coins conversion failed", resilience:loggable(result), correlationId = correlationId);
+            // Issues sent before the failure keep their own rows (and reconcile on the next run); this marks the run.
+            recordRunAudit(dbc, failedRunAudit("CoinRunCompleted", "scoring_coin_run", "FAILED", correlationId));
             return <http:InternalServerError>{body: {message: "Coins conversion failed"}};
         }
         logCoinConversion(result, correlationId);
+        recordRunAudit(dbc, coinRunAudit(result, correlationId));
         if result is CoinsSkipped {
             return <http:Accepted>{body: result};
         }
+        return result;
+    }
+
+    # Pre-coin verification (V027, ADR-048 amendment): every HELD engagement row the conversion could take is checked on
+    # LinkedIn again. Still there -> verified (the conversion takes a row only while `coin.verify_max_age_hours` allows);
+    # gone -> reversed "No longer on LinkedIn"; can't be checked -> action required for the PO team. Off unless
+    # `coin.wallets_enabled` is true (202 `SKIPPED` `WALLETS_OFF`). Takes the Coins lock on its own connection, so it
+    # never runs beside a conversion (202 `SKIPPED` `COINS_IN_PROGRESS`). The scheduler calls it an hour before the
+    # conversion.
+    #
+    # + correlationId - Trigger correlation id (`X-Correlation-ID`), logged and written on the reversals
+    # + return - What was done, 202 when skipped, 503 when the database isn't reachable, or 500
+    resource function post coins/verify(@http:Header {name: "X-Correlation-ID"} string? correlationId)
+            returns scoring:VerifyReport|http:Accepted|http:ServiceUnavailable|http:InternalServerError {
+        postgresql:Client|error dbc = coinsVerifyDb();
+        if dbc is error {
+            log:printError("Pre-coin verification: database unavailable", resilience:loggable(dbc));
+            return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
+        }
+        PgRunLock guard = new (dbc, COINS_LOCK_KEY);
+        boolean|error acquired = guard.tryAcquire();
+        if acquired is error {
+            recordDbFailure(acquired);
+            log:printError("Pre-coin verification: could not take the lock", resilience:loggable(acquired));
+            return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
+        }
+        if !acquired {
+            log:printInfo("Pre-coin verification skipped: a Coins job is in progress", correlationId = correlationId);
+            return <http:Accepted>{body: <VerifySkipped>{reason: "COINS_IN_PROGRESS"}};
+        }
+        // `trap`: however the verification ends (error or panic), the session lock is released below.
+        scoring:VerifyReport|VerifySkipped|error result = trap runCoinVerification(new PgVerifyStore(dbc),
+                linkedInAdapter, communityAdapter, tokenCipher, correlationId, time:utcNow());
+        error? released = guard.release();
+        if released is error {
+            log:printError("Pre-coin verification lock release failed (the session drop releases it)", released);
+        }
+        if result is error {
+            recordDbFailure(result);
+            log:printError("Pre-coin verification failed", resilience:loggable(result), correlationId = correlationId);
+            return <http:InternalServerError>{body: {message: "Pre-coin verification failed"}};
+        }
+        logCoinVerification(result, correlationId);
+        if result is VerifySkipped {
+            return <http:Accepted>{body: result};
+        }
+        return result;
+    }
+
+    # Post reach refresh (#1781): impressions and members reached of the in-app shares of employees who connected
+    # Reach, read with each employee's own token, the latest value per post per UTC day. Within the daily Community
+    # Management budget it shares with the engagement sync. Off unless `reach.enabled` is true (answers `OFF`). One
+    # refresh at a time across replicas, on its own connection and lock. The scheduler calls it (`reach.schedule`).
+    #
+    # + correlationId - Trigger correlation id (`X-Correlation-ID`), logged with the refresh
+    # + return - What was done, 202 when another refresh is in progress, 503 when the database isn't reachable, or 500
+    resource function post reach/refresh(@http:Header {name: "X-Correlation-ID"} string? correlationId)
+            returns ReachRefreshResult|http:Accepted|http:ServiceUnavailable|http:InternalServerError {
+        postgresql:Client|error dbc = reachDb();
+        if dbc is error {
+            log:printError("Reach refresh: database unavailable", resilience:loggable(dbc));
+            return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
+        }
+        // In-process first: every request shares the one cached session, and a session advisory lock is re-entrant
+        // within it, so the lock alone would let a second request here run beside the first.
+        if !claimReachRefresh() {
+            log:printInfo("Reach refresh skipped: another refresh is in progress", correlationId = correlationId);
+            return <http:Accepted>{body: <ReachSkipped>{}};
+        }
+        PgRunLock guard = new (dbc, REACH_LOCK_KEY);
+        boolean|error acquired = trap guard.tryAcquire();
+        if acquired is error {
+            releaseReachRefresh();
+            recordDbFailure(acquired);
+            log:printError("Reach refresh: could not take the lock", resilience:loggable(acquired));
+            return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
+        }
+        if !acquired {
+            releaseReachRefresh();
+            log:printInfo("Reach refresh skipped: another refresh is in progress", correlationId = correlationId);
+            return <http:Accepted>{body: <ReachSkipped>{}};
+        }
+        // `trap`: however the refresh ends (error or panic), the session lock and the flag are released below.
+        ReachRefreshResult|error result = trap runReachRefresh(new PgReachJobStore(dbc), communityAdapter, tokenCipher,
+                reachMaxPostsPerRun, time:utcNow());
+        error? released = guard.release();
+        releaseReachRefresh();
+        if released is error {
+            log:printError("Reach refresh lock release failed (the session drop releases it)", released);
+        }
+        if result is error {
+            recordDbFailure(result);
+            log:printError("Reach refresh failed", resilience:loggable(result), correlationId = correlationId);
+            return <http:InternalServerError>{body: {message: "Reach refresh failed"}};
+        }
+        logReachRefresh(result, correlationId);
         return result;
     }
 
@@ -294,5 +397,8 @@ isolated function runMaintenance(postgresql:Client dbc) returns MaintenanceRepor
     TokenRotation rotation = rotateTokenKeys(tokenCipher, new connection:PgTokenRepository(dbc));
     // Never fatal and off by default: the sweep reports what it did (or why it did nothing).
     LeaverSweepReport leavers = runConfiguredSweep(dbc);
-    return {...result, idempotency_keys_purged: purged, token_rotation: rotation, leaver_sweep: leavers};
+    // Never fatal: prunes the phase 2-4 working tables in batches and audits the counts (V029).
+    HousekeepingReport housekeeping = runHousekeeping(new PgHousekeepingStore(dbc));
+    return {...result, idempotency_keys_purged: purged, token_rotation: rotation, leaver_sweep: leavers,
+        housekeeping};
 }

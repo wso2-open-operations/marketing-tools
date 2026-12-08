@@ -602,6 +602,64 @@ isolated function reverseEntry(auth:Principal p, string? correlationId, string r
     }
 }
 
+# Settlement a PO sets to hold a ledger row back from the Coins conversion (`status` NULL in the ledger). Not a problem
+# code, so not in constants.bal.
+const string SETTLEMENT_ACTION_REQUIRED = "ACTION_REQUIRED";
+
+# A PO settles a ledger row (`POST /po/points/{reference}/settlement`): `HELD` clears an action-required row for the
+# Coins conversion (V027 `PO_CLEARED`), `ACTION_REQUIRED` holds a row back. Audited in the repository.
+#
+# + p - The PO
+# + correlationId - Correlation id
+# + reference - Ledger reference
+# + status - `HELD` or `ACTION_REQUIRED`
+# + return - 200 with the row, or problem details
+isolated function settleLedgerEntry(auth:Principal p, string? correlationId, string reference, string status)
+        returns http:StatusCodeResponse {
+    do {
+        if status != types:HELD && status != SETTLEMENT_ACTION_REQUIRED {
+            return unprocessable(VALIDATION_FAILED, "status must be HELD or ACTION_REQUIRED", correlationId);
+        }
+        Settings settings = check loadSettings();
+        types:LedgerEntry entry = check scoring:settleEntry(check ledgerRepository(actorOf(p, correlationId),
+                settings.topN), reference, status == types:HELD ? types:HELD : (), p.employeeId, time:utcNow());
+        return <http:Ok>{body: ledgerDto(entry)};
+    } on fail error e {
+        return failure(e, correlationId, "Settle ledger entry");
+    }
+}
+
+# "Remove invalid activity" (ADR-010 amendment 2026-11-26). Step 1, C2: the removal row and `ActivityRemoved` in one
+# gated transaction. Step 2, C1: the engagement flagged invalid right away. Step 2 is idempotent and the outbox row
+# repeats it in amplify-jobs, so a failure here only delays the flag (the run is triggered) and never undoes step 1.
+isolated function removeActivity(auth:Principal p, string? correlationId, string reference, RemoveActivityBody body)
+        returns http:StatusCodeResponse {
+    do {
+        types:RemovalReason|error reason = body.reasonCode.ensureType();
+        if reason is error {
+            return badRequest("reasonCode must be DUPLICATE, NOT_A_REAL_REPOST, SPAM or OTHER", correlationId);
+        }
+        string? note = body.note;
+        if note is string {
+            check maxLen(note, 1000, "note");
+        }
+        Settings settings = check loadSettings();
+        store:Actor actor = actorOf(p, correlationId);
+        scoring:Removal removal = check scoring:removeInvalidActivity(check ledgerRepository(actor, settings.topN),
+                reference, reason, note, p.employeeId, correlationId, time:utcNow());
+        boolean|error flagged = sharing:markEngagementInvalid(check invalidActivityRepository(actor), removal.removed);
+        if flagged is error {
+            log:printWarn("Remove invalid activity: engagement flag deferred to amplify-jobs",
+                    errorKind = errorKind(flagged), correlationId = correlationId);
+            _ = triggerJobs("/runs", correlationId);
+        }
+        dropSnapshot();
+        return <http:Created>{body: ledgerDto(removal.entry)};
+    } on fail error e {
+        return failure(e, correlationId, "Remove invalid activity");
+    }
+}
+
 // ---- S5 Admin ---------------------------------------------------------------------------------------
 
 # Admin send: queues the Novera announcement of an open post that has none yet (`Not announced`).

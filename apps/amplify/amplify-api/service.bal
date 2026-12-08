@@ -88,6 +88,8 @@ type MeAppConfig record {|
     string privacyNoticeUrl;
     # Origins a post link may use (`scheme://host[:port]`, lowercase)
     string[] campaignLinkOrigins;
+    # `sharing.native_repost_default`: the share dialog starts on the native LinkedIn repost
+    boolean nativeRepostDefault;
 |};
 
 # `GET /me` response.
@@ -209,6 +211,12 @@ service http:InterceptableService / on apiListener {
                     sqlState = sqlStateOf(linked), correlationId = correlationId);
             return unavailable(DEPENDENCY_UNAVAILABLE, correlationId);
         }
+        // A settings read failure must not take `GET /me` down: the default (in-app repost) is safe.
+        Settings|error settings = loadSettings();
+        if settings is error {
+            log:printWarn("Settings unavailable for GET /me; using the defaults", errorKind = errorKind(settings),
+                    correlationId = correlationId);
+        }
         MeResponse me = {
             employee: {
                 employeeId: employee.employeeId,
@@ -222,7 +230,8 @@ service http:InterceptableService / on apiListener {
             config: {
                 linkedinOrgUrn: wso2OrganizationUrn,
                 privacyNoticeUrl: privacyNoticeUrl.trim(),
-                campaignLinkOrigins: postLinkOrigins
+                campaignLinkOrigins: postLinkOrigins,
+                nativeRepostDefault: settings is Settings ? settings.nativeRepostDefault : false
             }
         };
         // An admin's capability list alone runs past 512 chars (M11b).
@@ -565,6 +574,51 @@ service http:InterceptableService / on apiListener {
                 isolated function() returns http:StatusCodeResponse => reverseEntry(p, c, referenceFinal, b.reason));
     }
 
+    # Settles a ledger row: `HELD` clears an action-required row (it converts to Coins without another LinkedIn
+    # check), `ACTION_REQUIRED` holds a row back from the conversion.
+    #
+    # + ctx - Request context
+    # + req - Request
+    # + reference - Ledger reference
+    # + body - `{status}`
+    # + return - 200 with the row, or problem details
+    resource function post po/points/[string reference]/settlement(http:RequestContext ctx, http:Request req,
+            @http:Payload SettlementBody body) returns http:Response|error {
+        final auth:Principal & readonly p = (check principalOf(ctx)).cloneReadOnly();
+        final string? c = cid(ctx);
+        final readonly & SettlementBody b = body.cloneReadOnly();
+        final string referenceFinal = reference;
+        return idempotent(ctx, req, p, "/po/points/" + reference + "/settlement", b.toJson(),
+                isolated function() returns http:StatusCodeResponse => settleLedgerEntry(p, c, referenceFinal, b.status));
+    }
+
+    # Ledger rows waiting for the PO team, oldest first: held back by a PO, or not checkable on LinkedIn before Coins.
+    #
+    # + ctx - Request context
+    # + page - Zero-based page
+    # + size - Page size
+    # + return - The page, or problem details
+    resource function get po/points/action\-required(http:RequestContext ctx, int page = 0, int size = 25)
+            returns http:Response|ProblemResponse|error =>
+        okJson(actionRequiredList(cid(ctx), page, size));
+
+    # Removes an invalid activity: reverses an engagement award with a reason code and flags the engagement invalid.
+    #
+    # + ctx - Request context
+    # + req - Request
+    # + reference - Ledger reference of the award (`AMP-`)
+    # + body - Reason code and note
+    # + return - 201 with the removal row, or problem details
+    resource function post po/points/[string reference]/remove(http:RequestContext ctx, http:Request req,
+            @http:Payload RemoveActivityBody body) returns http:Response|error {
+        final auth:Principal & readonly p = (check principalOf(ctx)).cloneReadOnly();
+        final string? c = cid(ctx);
+        final readonly & RemoveActivityBody b = body.cloneReadOnly();
+        final string referenceFinal = reference;
+        return idempotent(ctx, req, p, "/po/points/" + reference + "/remove", b.toJson(),
+                isolated function() returns http:StatusCodeResponse => removeActivity(p, c, referenceFinal, b));
+    }
+
     # What each activity earns today (current point values), for every employee.
     #
     # + ctx - Request context
@@ -875,6 +929,49 @@ service http:InterceptableService / on apiListener {
     # + return - 204, or problem details
     resource function delete admin/linkedin\-page(http:RequestContext ctx) returns http:NoContent|ProblemResponse|error =>
         disconnectPage(check principalOf(ctx), cid(ctx));
+
+    # The caller's Reach connection (post analytics through the Community Management app).
+    #
+    # + ctx - Request context
+    # + return - The status, or problem details
+    resource function get me/connections/reach(http:RequestContext ctx) returns http:Response|ProblemResponse|error =>
+        okJson(reachStatusOf(check principalOf(ctx), cid(ctx)));
+
+    # Starts the caller's Reach OAuth flow (scope `r_member_postAnalytics` only).
+    #
+    # + ctx - Request context
+    # + req - Request
+    # + return - Authorization URL and state, or problem details
+    resource function post me/connections/reach/'start(http:RequestContext ctx, http:Request req)
+            returns http:Response|error {
+        final auth:Principal & readonly p = (check principalOf(ctx)).cloneReadOnly();
+        final string? c = cid(ctx);
+        return idempotent(ctx, req, p, "/me/connections/reach/start", (),
+                isolated function() returns http:StatusCodeResponse => startReachConnect(p, c));
+    }
+
+    # Completes the caller's Reach OAuth flow.
+    #
+    # + ctx - Request context
+    # + req - Request
+    # + body - Code, state and the callback page
+    # + return - The Reach status, or problem details
+    resource function post me/connections/reach/complete(http:RequestContext ctx, http:Request req,
+            @http:Payload ConnectCompleteBody body) returns http:Response|error {
+        final auth:Principal & readonly p = (check principalOf(ctx)).cloneReadOnly();
+        final string? c = cid(ctx);
+        final readonly & ConnectCompleteBody b = body.cloneReadOnly();
+        // The code is a one-time secret: fingerprint the state only.
+        return idempotent(ctx, req, p, "/me/connections/reach/complete", {state: b.state},
+                isolated function() returns http:StatusCodeResponse => completeReachConnect(p, c, b));
+    }
+
+    # Disconnects the caller's Reach connection: revokes the token at LinkedIn and deletes it.
+    #
+    # + ctx - Request context
+    # + return - 204, or problem details
+    resource function delete me/connections/reach(http:RequestContext ctx) returns http:NoContent|ProblemResponse|error =>
+        disconnectReach(check principalOf(ctx), cid(ctx));
 
     # A closed month's final company leaderboard, for admins (screenshots, records). Ranked like the Celebrate
     # board in month scope; every read is audited.

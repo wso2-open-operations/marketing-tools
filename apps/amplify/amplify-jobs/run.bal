@@ -49,6 +49,10 @@ type RunReport record {|
     int staleReleased;
     # LinkedIn posts made
     int linkedinPosts;
+    # LinkedIn posts published in the past hour, all runs together; -1 when it couldn't be read
+    int linkedinPostsLastHour = -1;
+    # True when `linkedinPostsLastHour` is over `linkedinPostsAlertPerHour`
+    boolean linkedinRateAlert = false;
     # Announcements whose Novera seen count was refreshed
     int noveraStats = 0;
     # Connection sweep (derived status)
@@ -131,11 +135,13 @@ isolated function execute(Deps deps, string? correlationId) returns RunReport|er
 
     report.staleReleased = check deps.runStore.releaseStale();
     RunSettings settings = check deps.runStore.settings();
+    // The admin's posting limits (S019), read once per run, inside the configurables' ceilings.
+    RunConfig posting = postingConfig(cfg, settings);
     report.connections = check deps.runStore.connectionSweep();
     int publishedToday = check deps.runStore.publishedToday(startedAt);
-    int publishedLastHour = cfg.linkedinMaxPostsPerHour > 0
+    int publishedLastHour = posting.linkedinMaxPostsPerHour > 0
         ? check deps.runStore.publishedSince(time:utcAddSeconds(startedAt, -3600)) : 0;
-    LinkedInBudget budget = new (postBudget(cfg, publishedToday, publishedLastHour));
+    LinkedInBudget budget = new (postBudget(posting, publishedToday, publishedLastHour));
 
     while report.claimed < cfg.maxRows && time:monotonicNow() - started < <decimal>cfg.maxSeconds {
         int room = cfg.maxRows - report.claimed;
@@ -152,12 +158,13 @@ isolated function execute(Deps deps, string? correlationId) returns RunReport|er
                 report.deferred += 1;
                 continue;
             }
-            check settle(deps, runId, row, processRow(deps, row, settings, budget, runId), report);
+            check settle(deps, runId, row, processRow(deps, row, settings, posting, budget, runId), report);
         }
     }
 
     report.noveraStats = refreshNoveraStats(deps, correlationId ?: runId, started);
     report.linkedinPosts = budget.used();
+    checkPostingRate(deps, report);
     isolated function () returns map<string> breakers = deps.breakers;
     report.breakers = breakers();
     resilience:exportBreakerStates(COMPONENT, report.breakers);
@@ -165,7 +172,8 @@ isolated function execute(Deps deps, string? correlationId) returns RunReport|er
     log:printInfo("Run finished", runId = report.runId, correlationId = report.correlationId,
             claimed = report.claimed, succeeded = report.succeeded, retried = report.retried,
             deferred = report.deferred, failed = report.failed, staleReleased = report.staleReleased,
-            linkedinPosts = report.linkedinPosts, noveraStats = report.noveraStats,
+            linkedinPosts = report.linkedinPosts, linkedinPostsLastHour = report.linkedinPostsLastHour,
+            linkedinRateAlert = report.linkedinRateAlert, noveraStats = report.noveraStats,
             expiringConnections = report.connections.expiring,
             needsReconnect = report.connections.needsReconnect, breakers = report.breakers.toString(),
             durationMs = report.durationMs);
@@ -238,8 +246,8 @@ isolated function refreshNoveraStats(Deps deps, string correlationId, decimal st
     return saved;
 }
 
-isolated function processRow(Deps deps, store:OutboxRow row, RunSettings settings, LinkedInBudget budget,
-        string runId) returns Outcome {
+isolated function processRow(Deps deps, store:OutboxRow row, RunSettings settings, RunConfig config,
+        LinkedInBudget budget, string runId) returns Outcome {
     // Correlation id travels outbox row → handler → audit/outbox writes → external calls (M9).
     string correlationId = row.correlationId ?: runId;
     return dispatch({
@@ -247,7 +255,7 @@ isolated function processRow(Deps deps, store:OutboxRow row, RunSettings setting
         row,
         correlationId,
         settings,
-        config: deps.config,
+        config,
         novera: deps.novera,
         linkedIn: deps.linkedIn,
         cipher: deps.cipher,
@@ -286,4 +294,51 @@ isolated function settle(Deps deps, string runId, store:OutboxRow row, Outcome o
     }
     log:printDebug("Outbox row settled", outboxId = row.id, eventType = row.eventType, outcome = outcome.kind,
             attempts = row.attempts, note = note, correlationId = row.correlationId ?: runId);
+}
+
+// ---- Posting-rate alert (security review) -----------------------------------------------------------------
+
+# Least seconds between two posting-rate warnings, so a run every few minutes doesn't repeat the same one.
+const decimal POSTING_ALERT_LOG_INTERVAL_SECONDS = 900;
+
+isolated decimal postingAlertLoggedAt = -1000;
+
+# Whether the past hour's posts need someone's attention.
+#
+# + postsLastHour - Shares published in the past hour
+# + threshold - `linkedinPostsAlertPerHour`; 0 or less = off
+# + return - True when the threshold is on and exceeded
+isolated function isPostingAlerting(int postsLastHour, int threshold) returns boolean =>
+    threshold > 0 && postsLastHour > threshold;
+
+# Reads the past hour's posts, exports the gauge, and warns (throttled) when the rate is over the threshold. Never
+# fails the run: an unreadable count is logged and reported as -1.
+#
+# + deps - Run dependencies
+# + report - The run report to fill in
+isolated function checkPostingRate(Deps deps, RunReport report) {
+    int|error posts = deps.runStore.publishedSince(time:utcAddSeconds(time:utcNow(), -3600));
+    if posts is error {
+        log:printWarn("LinkedIn posting rate unreadable", resilience:loggable(posts));
+        return;
+    }
+    report.linkedinPostsLastHour = posts;
+    resilience:exportLinkedInPostsLastHour(COMPONENT, posts);
+    int threshold = deps.config.linkedinPostsAlertPerHour;
+    report.linkedinRateAlert = isPostingAlerting(posts, threshold);
+    if !report.linkedinRateAlert {
+        return;
+    }
+    decimal now = time:monotonicNow();
+    boolean warn = false;
+    lock {
+        if now - postingAlertLoggedAt >= POSTING_ALERT_LOG_INTERVAL_SECONDS {
+            postingAlertLoggedAt = now;
+            warn = true;
+        }
+    }
+    if warn {
+        log:printWarn("LinkedIn posting rate is over the alert threshold; check for misuse", postsLastHour = posts,
+                threshold = threshold, runId = report.runId);
+    }
 }

@@ -194,6 +194,7 @@ public type CommunityPort isolated object {
 # breaker, separate from the Share on LinkedIn adapter's.
 public isolated class CommunityAdapter {
     *CommunityPort;
+    *CommunityPresencePort;
 
     private final http:Client api;
     private final http:Client auth;
@@ -286,6 +287,77 @@ public isolated class CommunityAdapter {
         json body = check self.getJson(accessToken, string `/rest/organizationalEntityNotifications?q=criteria&actions=List(SHARE,SHARE_MENTION)&organizationalEntity=${org}&timeRange=(start:${startMs},end:${endMs})&start=${'start}&count=${pageSize(count)}`,
                 "share notifications");
         return parseShareNotifications(body);
+    }
+
+    public isolated function postPresence(string accessToken, string postUrn) returns Presence|ProviderError =>
+        postPresenceOf(self.api, self.apiVersion, accessToken, postUrn);
+
+    public isolated function reactionPresence(string accessToken, string actorUrn, string entityUrn)
+            returns Presence|ProviderError {
+        string actor = check encodeUrn(actorUrn);
+        string entity = check encodeUrn(entityUrn);
+        return presenceOf(self.api, self.apiVersion, accessToken, string `/rest/reactions/(actor:${actor},entity:${entity})`,
+                "read reaction");
+    }
+
+    public isolated function commentPresence(string accessToken, string commentUrn) returns Presence|ProviderError {
+        [string, string]? parts = commentParts(commentUrn);
+        if parts is () {
+            return providerError(BAD_RESPONSE, "Not a comment URN", (), (), false);
+        }
+        string objectUrn = check encodeUrn(parts[0]);
+        string id = check encodeUrn(parts[1]);
+        return presenceOf(self.api, self.apiVersion, accessToken, string `/rest/socialActions/${objectUrn}/comments/${id}`,
+                "read comment");
+    }
+
+    # Authorization URL for an employee's Reach connection (scope `REACH_SCOPES` only), on the given redirect URI.
+    #
+    # + state - Single-use `oauth_state.state` (purpose REACH)
+    # + redirectUri - Redirect URI registered on this app (the member callback page)
+    # + return - The URL
+    public isolated function memberAuthorizationUrl(string state, string redirectUri) returns string|ProviderError {
+        string|url:Error query = buildQuery({
+            "response_type": "code",
+            "client_id": self.clientId,
+            "redirect_uri": redirectUri,
+            "state": state,
+            "scope": string:'join(" ", ...REACH_SCOPES)
+        });
+        if query is url:Error {
+            return providerError(BAD_RESPONSE, "Could not encode the authorization URL", (), (), false);
+        }
+        return string `${self.authorizeBaseUrl}/oauth/v2/authorization?${query}`;
+    }
+
+    # Exchanges an employee's Reach authorization code, with the redirect URI the authorize request carried.
+    #
+    # + code - Code from the redirect
+    # + redirectUri - Same redirect URI as on the authorization URL
+    # + return - The grant, or a provider error
+    public isolated function exchangeMemberCode(string code, string redirectUri) returns TokenGrant|ProviderError =>
+        self.tokenCall({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirectUri,
+            "client_id": self.clientId,
+            "client_secret": self.clientSecret
+        }, "reach token exchange");
+
+    # One lifetime metric of a post the token's member authored (`GET /rest/memberCreatorPostAnalytics`,
+    # `aggregation=TOTAL`).
+    #
+    # + accessToken - The member's Reach token
+    # + postUrn - `urn:li:share:{id}` or `urn:li:ugcPost:{id}`
+    # + metric - `IMPRESSION` or `MEMBERS_REACHED`
+    # + return - The count, or a provider error (`REJECTED` for a URN of another kind)
+    public isolated function memberPostMetric(string accessToken, string postUrn, AnalyticsMetric metric)
+            returns int|ProviderError {
+        string entity = check analyticsEntity(postUrn);
+        json body = check self.getJson(accessToken,
+                string `/rest/memberCreatorPostAnalytics?q=entity&entity=${entity}&queryType=${metric}&aggregation=TOTAL`,
+                "member post analytics");
+        return parseMetricTotal(body);
     }
 
     # Breaker states of the REST API and OAuth clients.
@@ -525,3 +597,24 @@ isolated function encodeUrn(string urn) returns string|ProviderError {
 }
 
 isolated function pageSize(int count) returns int => count < 1 ? 1 : count > MAX_PAGE_SIZE ? MAX_PAGE_SIZE : count;
+
+# The post and the id of a comment URN, `urn:li:comment:({object},{id})`.
+#
+# + commentUrn - Comment URN
+# + return - `[object, id]`, or `()` when malformed
+public isolated function commentParts(string commentUrn) returns [string, string]? {
+    string prefix = "urn:li:comment:(";
+    if !commentUrn.startsWith(prefix) || !commentUrn.endsWith(")") {
+        return ();
+    }
+    string inner = commentUrn.substring(prefix.length(), commentUrn.length() - 1);
+    int? comma = inner.lastIndexOf(",");
+    if comma is () || comma == 0 || comma == inner.length() - 1 {
+        return ();
+    }
+    string objectUrn = inner.substring(0, comma);
+    if !objectUrn.startsWith("urn:li:") {
+        return ();
+    }
+    return [objectUrn, inner.substring(comma + 1)];
+}

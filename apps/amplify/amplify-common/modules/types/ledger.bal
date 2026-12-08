@@ -47,6 +47,18 @@ public const REVERSAL = "REVERSAL";
 # What produced a ledger row (`source_type`).
 public type LedgerSourceType ENGAGEMENT|EXTERNAL_SHARE|ADJUSTMENT|REVERSAL;
 
+# Removal reason: the activity was already counted (a second record of the same repost).
+public const REMOVAL_DUPLICATE = "DUPLICATE";
+# Removal reason: what was recorded is not a real repost of the post.
+public const REMOVAL_NOT_A_REAL_REPOST = "NOT_A_REAL_REPOST";
+# Removal reason: spam or abuse.
+public const REMOVAL_SPAM = "SPAM";
+# Removal reason: anything else; the PO's note says what.
+public const REMOVAL_OTHER = "OTHER";
+
+# Why a PO removed an activity as invalid (`points_ledger.removal_reason`, `engagement.invalid_reason`).
+public type RemovalReason REMOVAL_DUPLICATE|REMOVAL_NOT_A_REAL_REPOST|REMOVAL_SPAM|REMOVAL_OTHER;
+
 # Valid points waiting for Coin issue. Phase 1 default for awards.
 public const HELD = "HELD";
 # Converted to Coins by the automatic conversion (phase 2, ADR-048); final once set.
@@ -55,11 +67,24 @@ public const PAID = "PAID";
 # Settlement status. `()` means action required.
 public type LedgerStatus HELD|PAID;
 
+# Pre-coin verification (V027): the LinkedIn activity behind the row was still there at `verifiedAt`.
+public const VERIFIED = "VERIFIED";
+# The activity was gone; the row was reversed ("No longer on LinkedIn").
+public const REMOVED = "REMOVED";
+# The activity could not be checked (no usable token, no URN to read); the row waits for the PO team.
+public const UNVERIFIABLE = "UNVERIFIABLE";
+# A PO cleared the row by hand; it converts without another check.
+public const PO_CLEARED = "PO_CLEARED";
+
+# Pre-coin verification state of a ledger row (`verification`); `()` = never checked.
+public type LedgerVerification VERIFIED|REMOVED|UNVERIFIABLE|PO_CLEARED;
+
 # Actor id written on rows the system produces.
 public const string SYSTEM_ACTOR = "system";
 
 # One append-only ledger row. Only the settlement fields (`status`, `statusChangedAt`, `paidAt`,
-# `coinReference`) may change after insert.
+# `coinReference`) and the pre-coin verification fields (`verification`, `verifiedAt`, `verificationReason`, V027) may
+# change after insert.
 public type LedgerEntry record {|
     # Primary key
     LedgerReference reference;
@@ -95,6 +120,14 @@ public type LedgerEntry record {|
     time:Utc? paidAt;
     # Coin transaction reference (phase 2)
     string? coinReference;
+    # Pre-coin verification, `()` = never checked (V027)
+    LedgerVerification? verification = ();
+    # When `verification` was last set
+    time:Utc? verifiedAt = ();
+    # Why the row could not be checked (`UNVERIFIABLE` only): `NO_TOKEN`, `TOKEN_EXPIRED`, `NOT_PERMITTED`, ...
+    string? verificationReason = ();
+    # Set on the reversal that removed an invalid activity (`POST /po/points/{reference}/remove`), else `()`
+    RemovalReason? removalReason = ();
 |};
 
 # Deterministic award reference (C1): `AMP-` + unpadded base64url of
