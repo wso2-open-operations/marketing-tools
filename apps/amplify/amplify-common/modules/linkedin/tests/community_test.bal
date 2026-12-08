@@ -154,9 +154,9 @@ function testShareNotificationsParse() returns error? {
     test:assertEquals(page.fetched, 3);
     test:assertEquals(page.items.length(), 2);
     test:assertEquals(page.items[0], {action: "SHARE", activityUrn: "urn:li:activity:900", actorUrn: "urn:li:person:abc",
-        hasCommentary: true, sourcePostUrn: "urn:li:share:1", occurredAtMs: 1593021467000});
+        hasCommentary: true, text: "My thoughts", sourcePostUrn: "urn:li:share:1", occurredAtMs: 1593021467000},
+        "the text is handed to the sync for the own-words check; the sync stores only the action it decides");
     test:assertFalse(page.items[1].hasCommentary, "blank text is no commentary");
-    test:assertFalse(page.items.toString().includes("My thoughts"), "the text is reduced to a flag");
 }
 
 @test:Config {}

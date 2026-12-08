@@ -215,6 +215,12 @@ public isolated function requestShare(ShareRepository repo, CampaignSnapshot cam
         ShareCommand command, time:Utc now, int minOwnWords = COMMENTARY_MIN_OWN_WORDS_OFF)
         returns ShareRequest|error {
     ShareRequest? existing = check repo.findByCampaignAndEmployee(campaign.id, command.employeeId);
+    // One share award per post: a native reshare the engagement sync already recorded covers it, so the in-app share
+    // would only post a second copy on LinkedIn for no points.
+    if (existing is () || existing.publishedAt is ())
+            && check repo.hasShareOf(command.employeeId, campaign.provider, campaign.resourceUrn) {
+        return types:domainError(types:ERR_SHARE_ALREADY_PUBLISHED, "You already shared this post on LinkedIn");
+    }
     if existing is ShareRequest {
         ShareRequest retried = check retryShare(existing, campaign, connection, command, minOwnWords);
         check repo.update(retried, existing.version, [repostRequestedEvent(retried)]);
@@ -269,9 +275,18 @@ isolated function validCommentary(types:ShareKind kind, string? raw, CampaignSna
 # + thoughts - The employee's words
 # + campaign - Campaign snapshot (title and summary)
 # + return - How many distinct words of their own the thoughts have
-public isolated function ownWordCount(string thoughts, CampaignSnapshot campaign) returns int {
-    map<boolean> post = wordsOf(campaign.title);
-    foreach string word in wordsOf(campaign.summary).keys() {
+public isolated function ownWordCount(string thoughts, CampaignSnapshot campaign) returns int =>
+    ownWordCountOf(thoughts, campaign.title, campaign.summary);
+
+# `ownWordCount` from the post's title and summary alone (the engagement sync has no `CampaignSnapshot`).
+#
+# + thoughts - The employee's words
+# + title - The post's title
+# + summary - The post's summary
+# + return - How many distinct words of their own the thoughts have
+public isolated function ownWordCountOf(string thoughts, string title, string? summary) returns int {
+    map<boolean> post = wordsOf(title);
+    foreach string word in wordsOf(summary).keys() {
         post[word] = true;
     }
     int own = 0;

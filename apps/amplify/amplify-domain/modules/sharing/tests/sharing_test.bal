@@ -28,6 +28,24 @@ isolated class InMemoryShares {
     *ShareRepository;
     private map<ShareRequest> rows = {};
     private events:OutboxEvent[] outbox = [];
+    private map<boolean> shared = {};
+
+    # Test helper: the employee has a share of the post recorded (a native reshare synced first, for example).
+    #
+    # + employeeId - Employee
+    # + resourceUrn - Post
+    isolated function addShareOf(types:EmployeeId employeeId, string resourceUrn) {
+        lock {
+            self.shared[employeeId + "|" + resourceUrn] = true;
+        }
+    }
+
+    public isolated function hasShareOf(types:EmployeeId employeeId, string provider, string resourceUrn)
+            returns boolean|error {
+        lock {
+            return self.shared.hasKey(employeeId + "|" + resourceUrn);
+        }
+    }
 
     public isolated function findByCampaignAndEmployee(string campaignId, types:EmployeeId employeeId) returns ShareRequest|error? {
         lock {
@@ -259,6 +277,15 @@ function publishedShareCantBeRequestedAgain() returns error? {
     PublishResult published = check markPublished(first, "urn:li:share:7001", "urn:li:person:abc", "g1", T0);
     check repo.update(published.request, first.version, published.outbox);
     test:assertEquals(code(requestShare(repo, OPEN_CAMPAIGN, ACTIVE_CONNECTION, repost(), T0)), types:ERR_SHARE_ALREADY_PUBLISHED);
+}
+
+@test:Config
+function aNativeReshareAlreadySyncedCoversTheInAppShare() returns error? {
+    InMemoryShares repo = new;
+    repo.addShareOf("emp-1", OPEN_CAMPAIGN.resourceUrn);
+    test:assertEquals(code(requestShare(repo, OPEN_CAMPAIGN, ACTIVE_CONNECTION, repost(), T0)),
+            types:ERR_SHARE_ALREADY_PUBLISHED, "one share award per post: no second copy posted for no points");
+    test:assertEquals(check repo.findByCampaignAndEmployee(OPEN_CAMPAIGN.id, "emp-1"), (), "nothing queued");
 }
 
 @test:Config

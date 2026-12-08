@@ -219,6 +219,9 @@ isolated class FakeShares {
     *sharing:ShareRepository;
     private map<sharing:ShareRequest> rows = {};
 
+    public isolated function hasShareOf(types:EmployeeId employeeId, string provider, string resourceUrn)
+            returns boolean|error => false;
+
     public isolated function findByCampaignAndEmployee(string campaignId, types:EmployeeId employeeId)
             returns sharing:ShareRequest|error? {
         lock {

@@ -156,6 +156,16 @@ public type ShareRepository isolated object {
     # + return - The request, `()` if none, or an error
     public isolated function findByCampaignAndEmployee(string campaignId, types:EmployeeId employeeId) returns ShareRequest|error?;
 
+    # Whether the employee already has a share or repost of the post recorded, from any source (an in-app share or a
+    # native reshare found by the engagement sync).
+    #
+    # + employeeId - Employee
+    # + provider - Provider of the post
+    # + resourceUrn - The post
+    # + return - True when one is recorded, or an error
+    public isolated function hasShareOf(types:EmployeeId employeeId, string provider, string resourceUrn)
+        returns boolean|error;
+
     # Inserts a new request with its events.
     #
     # + request - New request
