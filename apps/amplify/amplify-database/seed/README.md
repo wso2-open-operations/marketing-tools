@@ -29,6 +29,8 @@ Every insert is `ON CONFLICT DO NOTHING`, so an admin's later change is never ov
 
 - `S015__coin_verify_settings.sql`: pre-coin verification (V027, ADR-048 amendment), `coin.verify_max_age_hours = 48` (an engagement row converts only when its LinkedIn activity was seen this recently) and `coin.verify_member_daily_call_budget = 1000` (reads with employees' own tokens per UTC day). Admins change them.
 
+- `S019__phase4_sharing_settings.sql`: phase 4 sharing settings, admin-editable: `sharing.native_repost_default = false` (in `GET /me` config), and the posting limits amplify-jobs reads each run, `sharing.max_posts_per_day = 450`, `sharing.max_posts_per_hour = 60`, `sharing.spread_minutes = 120`, `sharing.publish_gap_minutes = 10` (0 turns the last three off; the jobs configurables stay the hard ceilings). S015-S018 are left for other open branches.
+
 ## Rules
 
 - Never edit an applied seed: the runner compares checksums and stops. To change a seeded value, add a new seed (S011 and up) that sets it, and a migration when databases that already hold the old value need it too (S008 with V016 is the example).
