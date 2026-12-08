@@ -52,7 +52,7 @@ type RunReport record {|
     # LinkedIn posts published in the past hour, all runs together; -1 when it couldn't be read
     int linkedinPostsLastHour = -1;
     # True when `linkedinPostsLastHour` is over `linkedinPostsAlertPerHour`
-    boolean postingAlert = false;
+    boolean linkedinRateAlert = false;
     # Announcements whose Novera seen count was refreshed
     int noveraStats = 0;
     # Connection sweep (derived status)
@@ -173,7 +173,7 @@ isolated function execute(Deps deps, string? correlationId) returns RunReport|er
             claimed = report.claimed, succeeded = report.succeeded, retried = report.retried,
             deferred = report.deferred, failed = report.failed, staleReleased = report.staleReleased,
             linkedinPosts = report.linkedinPosts, linkedinPostsLastHour = report.linkedinPostsLastHour,
-            postingAlert = report.postingAlert, noveraStats = report.noveraStats,
+            linkedinRateAlert = report.linkedinRateAlert, noveraStats = report.noveraStats,
             expiringConnections = report.connections.expiring,
             needsReconnect = report.connections.needsReconnect, breakers = report.breakers.toString(),
             durationMs = report.durationMs);
@@ -325,8 +325,8 @@ isolated function checkPostingRate(Deps deps, RunReport report) {
     report.linkedinPostsLastHour = posts;
     resilience:exportLinkedInPostsLastHour(COMPONENT, posts);
     int threshold = deps.config.linkedinPostsAlertPerHour;
-    report.postingAlert = isPostingAlerting(posts, threshold);
-    if !report.postingAlert {
+    report.linkedinRateAlert = isPostingAlerting(posts, threshold);
+    if !report.linkedinRateAlert {
         return;
     }
     decimal now = time:monotonicNow();

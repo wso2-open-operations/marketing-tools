@@ -451,18 +451,18 @@ function aRunFlagsAPostingRateOverTheThreshold() returns error? {
     w.queue.setPostsLastHour(150);
     RunReport over = check run(w);
     test:assertEquals(over.linkedinPostsLastHour, 150);
-    test:assertTrue(over.postingAlert);
+    test:assertTrue(over.linkedinRateAlert);
 
     w.queue.setPostsLastHour(100);
     RunReport at = check run(w);
-    test:assertFalse(at.postingAlert, "at the threshold is not over it");
+    test:assertFalse(at.linkedinRateAlert, "at the threshold is not over it");
 
     cfg.linkedinPostsAlertPerHour = 0;
     w.deps.config = cfg;
     w.queue.setPostsLastHour(5000);
     RunReport off = check run(w);
     test:assertEquals(off.linkedinPostsLastHour, 5000, "the count is still read and exported when the alert is off");
-    test:assertFalse(off.postingAlert);
+    test:assertFalse(off.linkedinRateAlert);
 }
 
 @test:Config

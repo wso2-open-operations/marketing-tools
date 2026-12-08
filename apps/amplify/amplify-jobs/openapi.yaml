@@ -292,7 +292,7 @@ components:
         linkedinPostsLastHour:
           type: integer
           description: Shares published to LinkedIn in the past hour, all runs together; -1 when the count could not be read
-        postingAlert:
+        linkedinRateAlert:
           type: boolean
           description: True when linkedinPostsLastHour is over linkedinPostsAlertPerHour (0 turns the alert off)
         noveraStats: {type: integer, description: "Announcements whose Novera seen count was refreshed (V023)"}

@@ -63,7 +63,7 @@ type RunConfig record {|
     int publishGapSeconds = 0;
     # Most extra seconds added to a paced post
     int publishJitterSeconds = 0;
-    # Posts in the past hour above which a run warns (`postingAlert`); 0 = off
+    # Posts in the past hour above which a run warns (`linkedinRateAlert`); 0 = off
     int linkedinPostsAlertPerHour = 0;
     # Window after a campaign opens that its shares are spread over (pacing.bal); 0 = no spread
     int spreadSeconds = 0;
