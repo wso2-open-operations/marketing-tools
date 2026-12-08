@@ -22,6 +22,7 @@ import amplify_common.crypto;
 import amplify_common.events;
 import amplify_common.types;
 import amplify_domain.announcements;
+import amplify_domain.campaign;
 import amplify_domain.connection;
 import amplify_domain.sharing;
 import amplify_domain.store;
@@ -792,4 +793,158 @@ function theDailyCapSettingDefersSharesEachRun() returns error? {
     w.queue.makeAllDue();
     _ = check run(w);
     test:assertEquals(w.linkedIn.postCount(), 1, "raised: the next run posts");
+}
+
+// ---- the worker re-checks a share against its campaign (security review) -------------------------------
+
+@test:Config
+function aShareThatDoesNotMatchItsCampaignIsRefusedWithoutCallingLinkedIn() returns error? {
+    time:Utc now = time:utcNow();
+    // Each case changes one fact on an otherwise valid share and campaign.
+    [string, function (sharing:ShareRequest, campaign:Campaign) returns campaign:Campaign?][] cases = [
+        ["target is not the campaign's post", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? {
+            s.targetResourceUrn = "urn:li:share:9999999999999999999";
+            return c;
+        }],
+        ["campaign is not owned by the configured page", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? {
+            c.ownerUrn = "urn:li:organization:42";
+            return c;
+        }],
+        ["campaign archived", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? {
+            c.archivedAt = now;
+            return c;
+        }],
+        ["campaign not found", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? => ()],
+        ["requested outside the campaign window", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? {
+            s.requestedAt = time:utcAddSeconds(c.opensAt, -60);
+            return c;
+        }],
+        ["commentary too long", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? {
+            string long = "";
+            foreach int i in 0 ... sharing:COMMENTARY_MAX_LENGTH {
+                long += "x";
+            }
+            s.commentary = long;
+            return c;
+        }],
+        ["commentary on a plain repost", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? {
+            s.kind = types:REPOST;
+            return c;
+        }],
+        ["commentary missing", function(sharing:ShareRequest s, campaign:Campaign c) returns campaign:Campaign? {
+            s.commentary = "   ";
+            return c;
+        }]
+    ];
+    int n = 0;
+    foreach var [reason, change] in cases {
+        n += 1;
+        World w = harness();
+        string emp = string `emp-mismatch-${n}`;
+        string cid = types:newUuidV7();
+        sharing:ShareRequest share = queuedShare(cid, emp, now);
+        campaign:Campaign? c = change(share, openCampaign(cid, now));
+        if c is campaign:Campaign {
+            w.mem.putCampaign(c);
+        }
+        w.mem.putShare(share);
+        check connectedEmployee(w.mem, w.cipher, emp, now);
+        int id = w.queue.enqueue(events:REPOST_REQUESTED, repostRequested(share.id, cid, emp));
+        _ = check run(w);
+        test:assertEquals(w.linkedIn.postCount(), 0, reason + ": nothing is posted");
+        test:assertEquals(w.queue.statusOf(id)[0], "DONE", reason + ": the row is handled, not retried");
+        sharing:ShareRequest? failedShare = check w.mem.share(cid, emp);
+        test:assertTrue(failedShare !is () && failedShare.failureReason == types:PROVIDER_REJECTED
+                && failedShare.lastErrorCode == SHARE_CHECK_FAILED, reason + ": the share fails with SHARE_CHECK_FAILED");
+        test:assertEquals(shareMismatch(share, c, "urn:li:organization:1477"), reason);
+    }
+}
+
+@test:Config
+function aShareAskedForWhileOpenStillPostsAfterTheCampaignCloses() returns error? {
+    // Pacing and the ceilings can hold a share past the close: what counts is when the employee asked.
+    World w = harness();
+    time:Utc now = time:utcNow();
+    string cid = types:newUuidV7();
+    campaign:Campaign c = openCampaign(cid, now, -7200);
+    c.closesAt = time:utcAddSeconds(now, -60);
+    w.mem.putCampaign(c);
+    sharing:ShareRequest share = queuedShare(cid, "emp-late", time:utcAddSeconds(now, -3600));
+    w.mem.putShare(share);
+    check connectedEmployee(w.mem, w.cipher, "emp-late", now);
+    _ = w.queue.enqueue(events:REPOST_REQUESTED, repostRequested(share.id, cid, "emp-late"));
+    _ = check run(w);
+    test:assertEquals(w.linkedIn.postCount(), 1);
+    test:assertEquals(shareMismatch(share, c, "urn:li:organization:1477"), ());
+}
+
+@test:Config
+function shareCheckBoundaries() {
+    time:Utc now = time:utcNow();
+    string page = "urn:li:organization:1477";
+    campaign:Campaign c = openCampaign("c-1", now);
+    string max = "";
+    foreach int i in 0 ..< sharing:COMMENTARY_MAX_LENGTH {
+        max += "x";
+    }
+    sharing:ShareRequest exact = queuedShare("c-1", "emp-1", now);
+    exact.commentary = max;
+    test:assertEquals(shareMismatch(exact, c, page), (), "exactly the maximum is allowed");
+    sharing:ShareRequest padded = {...exact};
+    padded.commentary = "   " + max + "\n\n";
+    test:assertEquals(shareMismatch(padded, c, page), (), "padding is trimmed before the check, and the trimmed text is posted");
+    sharing:ShareRequest atOpen = queuedShare("c-1", "emp-1", now);
+    atOpen.requestedAt = c.opensAt;
+    test:assertEquals(shareMismatch(atOpen, c, page), (), "the opening instant is inside the window");
+    sharing:ShareRequest atClose = queuedShare("c-1", "emp-1", now);
+    atClose.requestedAt = c.closesAt;
+    test:assertEquals(shareMismatch(atClose, c, page), "requested outside the campaign window", "the close is outside");
+    sharing:ShareRequest blankRepost = queuedShare("c-1", "emp-1", now);
+    blankRepost.kind = types:REPOST;
+    blankRepost.commentary = "   ";
+    test:assertEquals(shareMismatch(blankRepost, c, page), (), "whitespace on a plain repost is no commentary");
+    test:assertTrue(isOrganizationUrn(page));
+    test:assertFalse(isOrganizationUrn(""));
+    test:assertFalse(isOrganizationUrn("urn:li:organization:"));
+    test:assertFalse(isOrganizationUrn("urn:li:person:abc"));
+}
+
+@test:Config
+function thePostedCommentaryIsTheCheckedOne() returns error? {
+    World w = harness();
+    time:Utc now = time:utcNow();
+    string cid = types:newUuidV7();
+    w.mem.putCampaign(openCampaign(cid, now));
+    sharing:ShareRequest share = queuedShare(cid, "emp-trim", now);
+    share.commentary = "  Proud of the team \n";
+    w.mem.putShare(share);
+    check connectedEmployee(w.mem, w.cipher, "emp-trim", now);
+    _ = w.queue.enqueue(events:REPOST_REQUESTED, repostRequested(share.id, cid, "emp-trim"));
+    _ = check run(w);
+    test:assertEquals(w.linkedIn.last()[1], "Proud of the team");
+
+    World r = harness();
+    string rid = types:newUuidV7();
+    r.mem.putCampaign(openCampaign(rid, now));
+    sharing:ShareRequest repost = queuedShare(rid, "emp-plain", now);
+    repost.kind = types:REPOST;
+    repost.commentary = "   ";
+    r.mem.putShare(repost);
+    check connectedEmployee(r.mem, r.cipher, "emp-plain", now);
+    _ = r.queue.enqueue(events:REPOST_REQUESTED, repostRequested(repost.id, rid, "emp-plain"));
+    _ = check run(r);
+    test:assertEquals(r.linkedIn.postCount(), 1);
+    test:assertEquals(r.linkedIn.last()[1], (), "a plain repost sends no commentary");
+}
+
+@test:Config
+function anUnsetCompanyPageDefersInsteadOfFailing() returns error? {
+    [World, string, int] [w, _, id] = check shareWorld("emp-no-page");
+    RunConfig cfg = {...TEST_CONFIG};
+    cfg.organizationUrn = "";
+    w.deps.config = cfg;
+    RunReport r = check run(w);
+    test:assertEquals(w.linkedIn.postCount(), 0);
+    test:assertEquals(r.deferred, 1);
+    test:assertEquals(w.queue.statusOf(id), ["PENDING", 0, "company page not configured (wso2OrganizationUrn)"]);
 }

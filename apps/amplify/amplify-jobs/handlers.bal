@@ -264,16 +264,29 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         // post. Posting again could duplicate it, so fail the row for an operator to reconcile by hand.
         return failed("a previous publish attempt may already have posted; manual review required");
     }
-    // Spread (pacing.bal): each share waits for its own point in the campaign's spread window, so a burst of shares
-    // right after an announcement reaches LinkedIn as a trickle. Waiting doesn't use up an attempt. The campaign is
-    // read here only when the spread is on; otherwise right before the post, so a deferred share never reads it.
-    campaign:Campaign? c = ();
-    boolean campaignRead = false;
-    if ctx.config.spreadSeconds > 0 {
-        c = check ctx.store.campaign(event.campaignId);
-        campaignRead = true;
+    // The row is all the worker gets, so it re-checks it against its campaign before anything else (security
+    // review: a database writer, or a compromised amplify-api, could otherwise queue a share of any post with any
+    // text under an employee's name). amplify-api checked the same when the employee asked.
+    if !isOrganizationUrn(ctx.config.organizationUrn) {
+        // A configuration gap, not the employee's fault: wait for it to be fixed, as an empty client id does.
+        log:printWarn("wso2OrganizationUrn is not set to a company page URN; shares wait",
+                correlationId = ctx.correlationId);
+        return deferFor(ctx.config.deferSeconds, "company page not configured (wso2OrganizationUrn)");
     }
-    decimal spreadDelay = spreadDelaySeconds(c is () ? () : c.opensAt, ctx.now, ctx.config.spreadSeconds, share.id);
+    campaign:Campaign? found = check ctx.store.campaign(event.campaignId);
+    string? mismatch = shareMismatch(share, found, ctx.config.organizationUrn);
+    if mismatch is string || found is () {
+        string reason = mismatch ?: "campaign not found";
+        log:printWarn("Share request does not match its campaign; not posting", reason = reason,
+                shareId = share.id, campaignId = event.campaignId, correlationId = ctx.correlationId);
+        return failShare(ctx, share, types:PROVIDER_REJECTED, SHARE_CHECK_FAILED, reason);
+    }
+    campaign:Campaign c = found;
+    // The same value the check passed: the posted text is the trimmed commentary (amplify-api stores it trimmed).
+    string? commentary = types:hasCommentary(share.kind) ? types:trimToNil(share.commentary) : ();
+    // Spread (pacing.bal): each share waits for its own point in the campaign's spread window, so a burst of shares
+    // right after an announcement reaches LinkedIn as a trickle. Waiting doesn't use up an attempt.
+    decimal spreadDelay = spreadDelaySeconds(c.opensAt, ctx.now, ctx.config.spreadSeconds, share.id);
     if spreadDelay > 0d {
         return deferFor(spreadDelay, store:PACED_NOTE_PREFIX + "waiting for this share's turn in the campaign's spread");
     }
@@ -303,9 +316,6 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
             : retryLater("token could not be decrypted");
     }
     resealOnUse(ctx, cipher, token);
-    if !campaignRead {
-        c = check ctx.store.campaign(event.campaignId);
-    }
     // Taken only right before the call, so a share that never reaches LinkedIn doesn't use up the ceiling.
     if !ctx.budget.take() {
         return deferFor(ctx.config.deferSeconds, "LinkedIn post ceiling reached");
@@ -318,11 +328,11 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         authorUrn: conn.memberUrn,
         kind: share.kind,
         targetUrn: share.targetResourceUrn,
-        targetUrl: c is () ? () : c.resourceUrl,
+        targetUrl: c.resourceUrl,
         // LinkedIn requires `content.article.title` on SHARE* posts (RC-03): the campaign's own title, not the
         // generic default.
-        targetTitle: c is () ? () : c.title,
-        commentary: share.commentary,
+        targetTitle: c.title,
+        commentary,
         correlationId: ctx.correlationId
     });
     if posted is linkedin:ProviderError {
@@ -434,6 +444,52 @@ isolated function withoutInFlight(sharing:ShareRequest share) returns sharing:Sh
     sharing:ShareRequest copy = {...share};
     copy.lastErrorCode = ();
     return copy;
+}
+
+# Whether a configured value is a LinkedIn company page URN.
+#
+# + urn - The value
+# + return - True for `urn:li:organization:<id>`
+isolated function isOrganizationUrn(string urn) returns boolean =>
+    urn.startsWith("urn:li:organization:") && urn.length() > "urn:li:organization:".length();
+
+# Why a queued share must not be posted, or `()` when it still matches its campaign: the campaign exists, belongs to
+# the configured company page and is not archived, the share targets the campaign's own post, it was requested inside
+# the campaign window (a share asked for while open may go out after the close, because of pacing and the ceilings),
+# and its commentary fits its kind. The reasons carry no personal data.
+#
+# + share - Queued share request
+# + c - Its campaign, `()` when the row is gone
+# + organizationUrn - The configured company page
+# + return - The reason, or `()`
+isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c, string organizationUrn) returns string? {
+    if c is () {
+        return "campaign not found";
+    }
+    if c.ownerUrn != organizationUrn {
+        return "campaign is not owned by the configured page";
+    }
+    if c.archivedAt !is () {
+        return "campaign archived";
+    }
+    if share.targetResourceUrn != c.resourceUrn {
+        return "target is not the campaign's post";
+    }
+    if types:isBefore(share.requestedAt, c.opensAt) || !types:isBefore(share.requestedAt, c.closesAt) {
+        return "requested outside the campaign window";
+    }
+    string? commentary = types:trimToNil(share.commentary);
+    if types:hasCommentary(share.kind) {
+        if commentary is () {
+            return "commentary missing";
+        }
+        if commentary.length() > sharing:COMMENTARY_MAX_LENGTH {
+            return "commentary too long";
+        }
+    } else if commentary !is () {
+        return "commentary on a plain repost";
+    }
+    return ();
 }
 
 isolated function failShare(HandlerContext ctx, sharing:ShareRequest share, types:FailureReason reason, string? code,
