@@ -131,3 +131,30 @@ function testSyncRepositoryRecordsOncePerPostAndDetectsIntent() returns error? {
     test:assertEquals(found.length(), 0, "no member connection for the made-up member");
     check db.close();
 }
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testOrgAttemptAuditRows() returns error? {
+    postgresql:Client db = check api();
+    string page = "urn:li:organization:8" + uniq().substring(0, 6);
+    connection:PgOrgConnectionRepository repo = new (db, {actorId: "emp-admin", correlationId: "corr-1"});
+    check repo.recordAttempt(page, connection:ORG_CONNECTION_DENIED, "NOT_PAGE_ADMIN");
+    record {|string action; string outcome; string entity_type; string? reason; string actor_id;|} denied =
+        check db->queryRow(`SELECT action, outcome, entity_type, reason, actor_id FROM audit_log
+                            WHERE entity_id = ${page} AND action = ${connection:ORG_CONNECTION_DENIED}`);
+    test:assertEquals(denied, {action: "OrgConnectionDenied", outcome: "DENIED", entity_type: "connection_org_connection",
+        reason: "NOT_PAGE_ADMIN", actor_id: "emp-admin"});
+
+    check repo.recordAttempt(page, connection:ORG_TOKEN_REFRESH_FAILED, "UNAUTHORIZED");
+    check repo.recordAttempt(page, connection:ORG_TOKEN_REFRESH_FAILED, "UNAUTHORIZED");
+    record {|string outcome; string? reason;|} failed = check db->queryRow(`SELECT outcome, reason FROM audit_log
+        WHERE entity_id = ${page} AND action = ${connection:ORG_TOKEN_REFRESH_FAILED}`);
+    test:assertEquals(failed, {outcome: "FAILED", reason: "UNAUTHORIZED"});
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM audit_log
+        WHERE entity_id = ${page} AND action = ${connection:ORG_TOKEN_REFRESH_FAILED}`), 1,
+        "a repeated refused refresh is audited once a day");
+    check repo.recordAttempt(page, connection:ORG_CONNECTION_DENIED, "NOT_PAGE_ADMIN");
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM audit_log
+        WHERE entity_id = ${page} AND action = ${connection:ORG_CONNECTION_DENIED}`), 2,
+        "every refused connect is a person's attempt: each one is kept");
+    check db.close();
+}

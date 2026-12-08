@@ -96,6 +96,13 @@ isolated function completePageConnect(auth:Principal p, string? correlationId, C
                 log:printWarn("Could not revoke a non-admin page token", errorCode = revoked.detail().code,
                         correlationId = correlationId);
             }
+            // Log-and-continue like the revoke: the caller always gets the 403, even when the audit can't be written.
+            connection:OrgConnectionRepository|error repo = orgConnectionRepository(actorOf(p, correlationId));
+            error? audited = repo is error ? repo
+                : repo.recordAttempt(wso2OrganizationUrn, connection:ORG_CONNECTION_DENIED, NOT_PAGE_ADMIN);
+            if audited is error {
+                log:printError("Could not audit the refused page connect", audited, correlationId = correlationId);
+            }
             return forbidden(NOT_PAGE_ADMIN, correlationId,
                     "Your LinkedIn account isn't an administrator of the company page");
         }

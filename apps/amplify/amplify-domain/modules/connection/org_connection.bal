@@ -34,6 +34,10 @@ public const string ORG_CONNECTED = "OrgConnectionConnected";
 public const string ORG_TOKEN_REFRESHED = "OrgTokenRefreshed";
 # Audit action for a page disconnect.
 public const string ORG_CONNECTION_REVOKED = "OrgConnectionRevoked";
+# Audit action: someone tried to connect the page without being one of its administrators (outcome DENIED).
+public const string ORG_CONNECTION_DENIED = "OrgConnectionDenied";
+# Audit action: LinkedIn refused to refresh the page token (outcome FAILED); the sync may need a reconnect.
+public const string ORG_TOKEN_REFRESH_FAILED = "OrgTokenRefreshFailed";
 
 # Refresh the access token when it expires within this many seconds (7 days): LinkedIn's programmatic refresh
 # works any time before the refresh token expires.
@@ -124,7 +128,19 @@ public type OrgConnectionRepository isolated object {
     # + expectedVersion - Version read before the change; `()` for an insert
     # + return - `VERSION_CONFLICT`, or another error
     public isolated function save(OrgConnectionChange change, int? expectedVersion) returns error?;
+
+    # Audits an attempt that changed nothing: a refused page connect (`ORG_CONNECTION_DENIED`, outcome DENIED) or a
+    # token refresh LinkedIn refused (`ORG_TOKEN_REFRESH_FAILED`, outcome FAILED). Never a token, only the code.
+    #
+    # + orgUrn - The page
+    # + action - `ORG_CONNECTION_DENIED` or `ORG_TOKEN_REFRESH_FAILED`
+    # + reason - Error code, for example `NOT_PAGE_ADMIN` or LinkedIn's provider code
+    # + return - An error on failure
+    public isolated function recordAttempt(string orgUrn, OrgAttemptAction action, string reason) returns error?;
 };
+
+# Audit actions for an attempt that changed nothing.
+public type OrgAttemptAction ORG_CONNECTION_DENIED|ORG_TOKEN_REFRESH_FAILED;
 
 // ---- Rules (pure) ---------------------------------------------------------------------------------
 
@@ -352,6 +368,24 @@ public isolated class PgOrgConnectionRepository {
         return result;
     }
 
+    public isolated function recordAttempt(string orgUrn, OrgAttemptAction action, string reason) returns error? {
+        store:AuditEntry entry = store:auditOf(self.actor, action, ORG_CONNECTION_TABLE, orgUrn, (), reason);
+        entry.outcome = action == ORG_CONNECTION_DENIED ? "DENIED" : "FAILED";
+        final readonly & store:AuditEntry row = entry.cloneReadOnly();
+        return store:inTransaction(isolated function () returns error? => self.attemptTx(row));
+    }
+
+    private isolated function attemptTx(store:AuditEntry entry) returns error? {
+        transaction {
+            // A refused refresh repeats every run until someone fixes it: one row a day keeps the trail readable.
+            boolean repeated = entry.action == ORG_TOKEN_REFRESH_FAILED && check auditedRecently(self.db, entry);
+            if !repeated {
+                check store:writeAudit(self.db, entry);
+            }
+            check commit;
+        }
+    }
+
     private isolated function saveTx(OrgConnectionChange change, int? expectedVersion) returns error? {
         OrgConnection c = change.connection;
         TokenRef? access = c.accessToken;
@@ -459,4 +493,17 @@ public isolated function employeesOfMembers(postgresql:Client db, string[] membe
             found[r.member_urn] = r.employee_id;
         };
     return found;
+}
+
+# Whether the same action was already audited for the same entity in the last 24 hours (a repeated failure).
+#
+# + db - Client, inside the caller's transaction
+# + entry - The row about to be written
+# + return - True when an equal row is younger than a day
+isolated function auditedRecently(postgresql:Client db, store:AuditEntry entry) returns boolean|error {
+    int recent = check db->queryRow(`
+        SELECT count(*)::int FROM audit_log
+        WHERE action = ${entry.action} AND entity_type = ${entry.entityType} AND entity_id = ${entry.entityId}
+          AND at > now() - interval '24 hours'`);
+    return recent > 0;
 }

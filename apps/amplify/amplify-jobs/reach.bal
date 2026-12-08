@@ -73,6 +73,7 @@ type ReachJobStore isolated object {
     isolated function connections() returns connection:ReachConnection[]|error;
     isolated function token(connection:TokenRef ref) returns connection:StoredToken|error?;
     isolated function saveReach(connection:ReachChange change, int expectedVersion) returns error?;
+    isolated function recordRefreshFailure(types:EmployeeId employeeId, string errorCode) returns error?;
     isolated function reachStore(types:EmployeeId[] employeeIds) returns sharing:ReachStore;
 };
 
@@ -249,8 +250,12 @@ isolated class ReachTokenReader {
         if grant is linkedin:ProviderError {
             linkedin:ProviderErrorCode code = grant.detail().code;
             log:printWarn("Reach token refresh failed", errorCode = code);
-            if code == linkedin:RATE_LIMITED || code == linkedin:UNAVAILABLE || code == linkedin:OUTCOME_UNKNOWN {
+            if !isRefusal(grant) {
                 return reachSourceError(grant);
+            }
+            error? audited = self.st.recordRefreshFailure(c.employeeId, code);
+            if audited is error {
+                log:printError("Could not audit the refused Reach token refresh", audited);
             }
             return "NO_TOKEN";
         }
@@ -332,6 +337,9 @@ isolated class PgReachJobStore {
 
     isolated function saveReach(connection:ReachChange change, int expectedVersion) returns error? =>
         (new connection:PgReachConnectionRepository(self.db)).save(change, expectedVersion);
+
+    isolated function recordRefreshFailure(types:EmployeeId employeeId, string errorCode) returns error? =>
+        (new connection:PgReachConnectionRepository(self.db)).recordRefreshFailure(employeeId, errorCode);
 
     isolated function reachStore(types:EmployeeId[] employeeIds) returns sharing:ReachStore =>
         new PgReachStore(self.db, employeeIds);
