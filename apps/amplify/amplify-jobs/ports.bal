@@ -133,6 +133,8 @@ type Store isolated object {
     isolated function saveConnection(connection:ConnectionChange change, int expectedVersion) returns error?;
     isolated function pointRules() returns scoring:PointRule[]|error;
     isolated function appendLedger(scoring:LedgerAppend append) returns boolean|error;
+    # Flags a removed engagement invalid (C1, `ActivityRemoved`): true when flagged now, false when it already was.
+    isolated function markEngagementInvalid(events:ActivityRemoved event) returns boolean|error;
 };
 
 # Announcements' Novera seen counts: which are due, and saving one.
@@ -273,6 +275,9 @@ isolated class PgStore {
 
     isolated function appendLedger(scoring:LedgerAppend append) returns boolean|error =>
         (new scoring:PgLedgerRepository(self.db, self.actor, self.topN)).append(append);
+
+    isolated function markEngagementInvalid(events:ActivityRemoved event) returns boolean|error =>
+        sharing:markEngagementInvalid(new sharing:PgInvalidActivityRepository(self.db, self.actor), event);
 }
 
 # Session advisory lock on a dedicated single-connection client: lock and unlock run on the same
