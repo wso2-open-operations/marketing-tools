@@ -42,6 +42,9 @@ const int MAINTENANCE_LOCK_KEY = 1835755886;
 # verification (V027) both take it, so a row is never reversed under a conversion that already planned it.
 const int COINS_LOCK_KEY = 1668247918;
 
+# Advisory lock key for "one reach refresh at a time" across replicas ("rech").
+const int REACH_LOCK_KEY = 1919247208;
+
 # Run settings from config.
 type RunConfig record {|
     int batchSize;

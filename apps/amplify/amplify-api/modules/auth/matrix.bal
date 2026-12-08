@@ -35,7 +35,7 @@ public type Rule record {|
     boolean built = true;
 |};
 
-// The matrix is two literals joined: one literal of every row trips a Ballerina 2201.13 code-generation bug
+// The matrix is three literals joined: one literal of every row trips a Ballerina 2201.13 code-generation bug
 // (java.lang.VerifyError in the split module initialiser) once it passes about 65 rows.
 final Rule[] & readonly MATRIX_PART_1 = [
     // Identity
@@ -114,8 +114,16 @@ final Rule[] & readonly MATRIX_PART_2 = [
     {method: "GET", path: "/admin/leaderboard/months/{month}", requires: CAN_ADMIN, capability: "admin.leaderboard.history", useCase: "A closed month's final company leaderboard (YYYY-MM, from leaderboardHistoryFrom); audited"}
 ];
 
+// Reach connection (post analytics, #1781)
+final Rule[] & readonly MATRIX_REACH = [
+    {method: "GET", path: "/me/connections/reach", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; Reach connection status"},
+    {method: "POST", path: "/me/connections/reach/start", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; issues a REACH state (reach- prefix); r_member_postAnalytics only"},
+    {method: "POST", path: "/me/connections/reach/complete", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; state is the caller's REACH state; tokens sealed as MEMBER_ANALYTICS; audited"},
+    {method: "DELETE", path: "/me/connections/reach", requires: EMPLOYEE, capability: "linkedin.reach", useCase: "Own; revokes at LinkedIn, deletes the row and its tokens; audited"}
+];
+
 # The matrix. First match wins; a route that isn't here is denied (default deny).
-public final Rule[] & readonly ACTIVITY_MATRIX = [...MATRIX_PART_1, ...MATRIX_PART_2];
+public final Rule[] & readonly ACTIVITY_MATRIX = [...MATRIX_PART_1, ...MATRIX_PART_2, ...MATRIX_REACH];
 
 # Capabilities checked inside a use case rather than per route. Reported by `GET /me` so the UI can
 # show the right controls.

@@ -31,6 +31,8 @@ Every insert is `ON CONFLICT DO NOTHING`, so an admin's later change is never ov
 
 - `S019__phase4_sharing_settings.sql`: phase 4 sharing settings, admin-editable: `sharing.native_repost_default = false` (in `GET /me` config), and the posting limits amplify-jobs reads each run, `sharing.max_posts_per_day = 450`, `sharing.max_posts_per_hour = 60`, `sharing.spread_minutes = 120`, `sharing.publish_gap_minutes = 10` (0 turns the last three off; the jobs configurables stay the hard ceilings). S015-S018 are left for other open branches.
 
+- `S016__reach_settings.sql`: post reach (V028) and the reports, `reach.enabled = false`, `reach.schedule = "30 3 * * *"`, `reach.window_days = 30` (in-app shares of the last N days are measured) and `dashboards.min_group_size = 5` (a location with fewer people is merged into "Other"). Admins change them.
+
 ## Rules
 
 - Never edit an applied seed: the runner compares checksums and stops. To change a seeded value, add a new seed (S011 and up) that sets it, and a migration when databases that already hold the old value need it too (S008 with V016 is the example).
