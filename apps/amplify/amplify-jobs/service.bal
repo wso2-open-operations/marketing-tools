@@ -464,6 +464,10 @@ isolated function runMaintenance(postgresql:Client dbc) returns MaintenanceRepor
     LeaverSweepReport leavers = runConfiguredSweep(dbc);
     // Never fatal: prunes the phase 2-4 working tables in batches and audits the counts (V029).
     HousekeepingReport housekeeping = runHousekeeping(new PgHousekeepingStore(dbc));
+    int|error masked = scoring:maskSettledIssueWallets(dbc, coinWalletRetentionDays);
+    if masked is error {
+        log:printError("Coin issue wallet masking failed", resilience:loggable(masked));
+    }
     return {...result, idempotency_keys_purged: purged, token_rotation: rotation, leaver_sweep: leavers,
-        housekeeping};
+        housekeeping, coin_wallets_masked: masked is int ? masked : -1};
 }

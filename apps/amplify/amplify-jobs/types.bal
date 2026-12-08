@@ -32,6 +32,9 @@ type MaintenanceReport record {|
     LeaverSweepReport leaver_sweep;
     # Housekeeping of the phase 2-4 working tables (V029)
     HousekeepingReport housekeeping;
+    # Settled coin issues whose wallet address was masked after `coinWalletRetentionDays`; -1 when the step failed
+    # (logged; never fatal)
+    int coin_wallets_masked = 0;
 |};
 
 # What the key-rotation step of `POST /maintenance/partitions` did.
