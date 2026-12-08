@@ -36,7 +36,26 @@ isolated class FakeSource {
     private Observed[] commentItems = [];
     private Observed[] reshareItems = [];
     private string? failWith = ();
+    private string[] unreadable = [];
     private string[] calls = [];
+
+    # The page token can't read this post's reactions or comments.
+    #
+    # + targetUrn - The post
+    isolated function cannotRead(string targetUrn) {
+        lock {
+            self.unreadable.push(targetUrn);
+        }
+    }
+
+    # Replaces the post's reactions (one deleted, one added, for example).
+    #
+    # + reactions - The reactions LinkedIn now lists, oldest first
+    isolated function setReactions(Observed[] reactions) {
+        lock {
+            self.reactionItems = reactions.clone();
+        }
+    }
 
     isolated function init(Observed[] reactions, Observed[] comments, Observed[] reshares) {
         self.reactionItems = reactions.clone();
@@ -59,6 +78,9 @@ isolated class FakeSource {
     public isolated function reactions(string targetUrn, int 'start, int count) returns ObservedPage|SourceError {
         lock {
             self.calls.push(string `reactions ${'start}`);
+            if self.unreadable.indexOf(targetUrn) !is () {
+                return error SourceError("unreadable", reason = "UNREADABLE");
+            }
             return self.page(self.reactionItems, 'start, count).clone();
         }
     }
@@ -66,6 +88,9 @@ isolated class FakeSource {
     public isolated function comments(string targetUrn, int 'start, int count) returns ObservedPage|SourceError {
         lock {
             self.calls.push(string `comments ${'start}`);
+            if self.unreadable.indexOf(targetUrn) !is () {
+                return error SourceError("unreadable", reason = "UNREADABLE");
+            }
             return self.page(self.commentItems, 'start, count).clone();
         }
     }
@@ -227,10 +252,12 @@ function testSyncRecordsReactionCommentAndRepost() returns error? {
     test:assertEquals(store.cursorOf(POST + "|COMMENTS"), "2");
     test:assertEquals(store.cursorOf(PAGE + "|SHARE_NOTIFICATIONS"), epochMillis(SYNC_NOW).toString());
 
-    // A rerun reads from the cursors, records nothing new, and reads notifications again with an hour's overlap.
+    // A rerun reads from a little behind the cursors (the overlap), records nothing new, and reads notifications again
+    // with an hour's overlap.
     SyncReport again = check syncEngagement(linkedIn, store, settings(), [1790103600, 0]);
     test:assertEquals([again.reactions, again.comments, again.reposts], [0, 0, 0]);
-    test:assertEquals(again.alreadyRecorded, 1, "the reshare seen again is already covered");
+    test:assertEquals(again.alreadyRecorded, 3, "the reaction, the comment and the reshare seen again are covered");
+    test:assertEquals(store.cursorOf(POST + "|REACTIONS"), "3", "the cursor ends where it was");
     string[] log = linkedIn.callLog();
     test:assertEquals(log[log.length() - 1],
             string `reshares ${epochMillis(SYNC_NOW) - 3600000}-${epochMillis([1790103600, 0])}`);
@@ -273,7 +300,54 @@ function testBudgetAndRateLimitStopKeepingCursors() returns error? {
     FakeSyncStore none = new ([]);
     SyncReport idle = check syncEngagement(linkedIn, none, settings(), SYNC_NOW);
     test:assertEquals(idle, {status: "DONE", campaigns: 0, calls: 0, reactions: 0, comments: 0, reposts: 0,
-        alreadyRecorded: 0, dropped: 0}, "no open campaign, no call");
+        alreadyRecorded: 0, dropped: 0, unreadableCampaigns: []}, "no open campaign, no call");
+}
+
+@test:Config {}
+function testADeletedEarlierReactionDoesNotHideTheNextOne() returns error? {
+    FakeSource linkedIn = new ([observed("REACTION", MEMBER_B, 1790050000), observed("REACTION", "urn:li:person:ccc",
+        1790050001)], [], []);
+    FakeSyncStore store = new ([CAMPAIGN]);
+    _ = check syncEngagement(linkedIn, store, settings(), SYNC_NOW);
+    test:assertEquals(store.cursorOf(POST + "|REACTIONS"), "2");
+    // The first reaction is deleted and a connected employee reacts: LinkedIn now lists two, so the new one sits at
+    // offset 1, behind the saved cursor of 2.
+    linkedIn.setReactions([observed("REACTION", "urn:li:person:ccc", 1790050001), observed("REACTION", MEMBER_A,
+        1790060000)]);
+    SyncReport again = check syncEngagement(linkedIn, store, settings(), [1790103600, 0]);
+    test:assertEquals(again.reactions, 1, "found through the overlap");
+    test:assertEquals(store.cursorOf(POST + "|REACTIONS"), "2");
+}
+
+@test:Config {}
+function testAnUnreadablePostSkipsOnlyItsCampaign() returns error? {
+    SyncCampaign other = {id: "0192f0e0-0000-7000-8000-00000000c002", resourceUrn: "urn:li:share:7002",
+        opensAt: CAMPAIGN.opensAt, closesAt: CAMPAIGN.closesAt};
+    FakeSource linkedIn = new ([observed("REACTION", MEMBER_A, 1790050000)], [], []);
+    linkedIn.cannotRead(POST);
+    FakeSyncStore store = new ([CAMPAIGN, other]);
+    SyncReport report = check syncEngagement(linkedIn, store, settings(), SYNC_NOW);
+    test:assertEquals(report.status, "DONE", "the run goes on");
+    test:assertEquals(report.unreadableCampaigns, [CAMPAIGN.id]);
+    test:assertEquals(report.reactions, 1, "the readable campaign was synced");
+    test:assertEquals(store.all()[0].campaignId, other.id);
+    test:assertEquals(store.cursorOf(POST + "|REACTIONS"), (), "the unreadable post's cursor stays");
+    test:assertTrue(store.cursorOf(PAGE + "|SHARE_NOTIFICATIONS") is string, "reshares were still read");
+}
+
+@test:Config {}
+function testANativeReshareNeedsWordsOfTheirOwnForCommentary() {
+    SyncCampaign launch = {id: CAMPAIGN.id, resourceUrn: POST, opensAt: CAMPAIGN.opensAt, closesAt: CAMPAIGN.closesAt,
+        title: "Choreo Labs launches its agent platform", summary: "Build and run AI agents on Choreo Labs"};
+    Observed copied = {kind: "RESHARE", actorUrn: MEMBER_A, targetUrn: POST, hasCommentary: true,
+        commentary: "Choreo Labs launches its agent platform! #AI", occurredAt: [1790050000, 0]};
+    Observed own = {kind: "RESHARE", actorUrn: MEMBER_A, targetUrn: POST, hasCommentary: true,
+        commentary: "Proud of what our team shipped this quarter", occurredAt: [1790050000, 0]};
+    test:assertEquals(syncedAction(copied, launch, 5), types:REPOST, "the post's words pasted back are not commentary");
+    test:assertEquals(syncedAction(own, launch, 5), types:REPOST_COMMENTARY);
+    test:assertEquals(syncedAction({kind: "RESHARE", actorUrn: MEMBER_A, targetUrn: POST, hasCommentary: true,
+        occurredAt: [1790050000, 0]}, launch, 5), types:REPOST, "no text to check: plain repost");
+    test:assertEquals(syncedAction(copied, launch, 0), types:REPOST_COMMENTARY, "check off: any words count");
 }
 
 @test:Config {}
