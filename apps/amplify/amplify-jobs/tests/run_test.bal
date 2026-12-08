@@ -439,3 +439,36 @@ function runSkipsWhenAnotherReplicaHoldsTheLock() returns error? {
     RunReport|RunSkipped result = check runOnce(w.deps);
     test:assertTrue(result is RunSkipped);
 }
+
+// ---- posting-rate alert (security review) ------------------------------------------------------------
+
+@test:Config
+function aRunFlagsAPostingRateOverTheThreshold() returns error? {
+    World w = harness();
+    RunConfig cfg = {...TEST_CONFIG};
+    cfg.linkedinPostsAlertPerHour = 100;
+    w.deps.config = cfg;
+    w.queue.setPostsLastHour(150);
+    RunReport over = check run(w);
+    test:assertEquals(over.linkedinPostsLastHour, 150);
+    test:assertTrue(over.postingAlert);
+
+    w.queue.setPostsLastHour(100);
+    RunReport at = check run(w);
+    test:assertFalse(at.postingAlert, "at the threshold is not over it");
+
+    cfg.linkedinPostsAlertPerHour = 0;
+    w.deps.config = cfg;
+    w.queue.setPostsLastHour(5000);
+    RunReport off = check run(w);
+    test:assertEquals(off.linkedinPostsLastHour, 5000, "the count is still read and exported when the alert is off");
+    test:assertFalse(off.postingAlert);
+}
+
+@test:Config
+function postingAlertThresholdRules() {
+    test:assertTrue(isPostingAlerting(11, 10));
+    test:assertFalse(isPostingAlerting(10, 10));
+    test:assertFalse(isPostingAlerting(1000, 0), "0 turns the alert off");
+    test:assertFalse(isPostingAlerting(1000, -1));
+}
