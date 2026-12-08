@@ -315,3 +315,26 @@ function testEngagementSyncDoesNotAuditAnOutage() returns error? {
     test:assertEquals(result.status, "UNAVAILABLE");
     test:assertEquals(st.audits().length(), 0, "an outage is retried, not audited");
 }
+
+@test:Config
+function testEngagementSyncDoesNotAuditAnUnknownOutcome() returns error? {
+    // A timeout: the refresh may have worked at LinkedIn, so it is neither audited nor a reason to reconnect.
+    FakeCommunity community = new;
+    community.failRefresh(linkedin:OUTCOME_UNKNOWN);
+    [connection:OrgConnection, connection:StoredToken[]] [org, tokens] = check pageConnection(-10);
+    FakeEngagementStore st = new (true, org, tokens);
+    EngagementSyncResult result = check runEngagementSync(st, community, syncCipher, SYNC_T0);
+    test:assertEquals(result.status, "UNAVAILABLE");
+    test:assertEquals(st.audits().length(), 0);
+}
+
+@test:Config
+function testRefusalClassification() {
+    [linkedin:ProviderErrorCode, boolean][] cases = [[linkedin:UNAUTHORIZED, true], [linkedin:REJECTED, true],
+        [linkedin:UNAVAILABLE, false], [linkedin:RATE_LIMITED, false], [linkedin:OUTCOME_UNKNOWN, false]];
+    foreach [linkedin:ProviderErrorCode, boolean] [code, refused] in cases {
+        linkedin:ProviderError e = error linkedin:ProviderError("x", code = code, httpStatus = 400, serviceErrorCode = (),
+                retryable = false);
+        test:assertEquals(isRefusal(e), refused, code);
+    }
+}

@@ -377,7 +377,11 @@ public isolated class PgOrgConnectionRepository {
 
     private isolated function attemptTx(store:AuditEntry entry) returns error? {
         transaction {
-            check store:writeAudit(self.db, entry);
+            // A refused refresh repeats every run until someone fixes it: one row a day keeps the trail readable.
+            boolean repeated = entry.action == ORG_TOKEN_REFRESH_FAILED && check auditedRecently(self.db, entry);
+            if !repeated {
+                check store:writeAudit(self.db, entry);
+            }
             check commit;
         }
     }
@@ -489,4 +493,17 @@ public isolated function employeesOfMembers(postgresql:Client db, string[] membe
             found[r.member_urn] = r.employee_id;
         };
     return found;
+}
+
+# Whether the same action was already audited for the same entity in the last 24 hours (a repeated failure).
+#
+# + db - Client, inside the caller's transaction
+# + entry - The row about to be written
+# + return - True when an equal row is younger than a day
+isolated function auditedRecently(postgresql:Client db, store:AuditEntry entry) returns boolean|error {
+    int recent = check db->queryRow(`
+        SELECT count(*)::int FROM audit_log
+        WHERE action = ${entry.action} AND entity_type = ${entry.entityType} AND entity_id = ${entry.entityId}
+          AND at > now() - interval '24 hours'`);
+    return recent > 0;
 }

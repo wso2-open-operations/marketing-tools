@@ -250,14 +250,12 @@ isolated class ReachTokenReader {
         if grant is linkedin:ProviderError {
             linkedin:ProviderErrorCode code = grant.detail().code;
             log:printWarn("Reach token refresh failed", errorCode = code);
-            if code == linkedin:RATE_LIMITED || code == linkedin:UNAVAILABLE || code == linkedin:OUTCOME_UNKNOWN {
+            if !isRefusal(grant) {
                 return reachSourceError(grant);
             }
-            if isRefusal(grant) {
-                error? audited = self.st.recordRefreshFailure(c.employeeId, code);
-                if audited is error {
-                    log:printError("Could not audit the refused Reach token refresh", audited);
-                }
+            error? audited = self.st.recordRefreshFailure(c.employeeId, code);
+            if audited is error {
+                log:printError("Could not audit the refused Reach token refresh", audited);
             }
             return "NO_TOKEN";
         }

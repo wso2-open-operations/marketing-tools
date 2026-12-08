@@ -154,3 +154,19 @@ function testReachReadingsAndTheReports() returns error? {
     check apiDb.close();
     check jobsDb.close();
 }
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testReachRefreshFailureAuditRow() returns error? {
+    postgresql:Client db = check jobs();
+    string emp = "emp-reachfail-" + uniq().substring(0, 8);
+    connection:PgReachConnectionRepository repo = new (db);
+    check repo.recordRefreshFailure(emp, "UNAUTHORIZED");
+    check repo.recordRefreshFailure(emp, "UNAUTHORIZED");
+    int n = check db->queryRow(`SELECT count(*)::int FROM audit_log WHERE entity_id = ${emp}`);
+    test:assertEquals(n, 1, "one refused-refresh row a day per employee");
+    record {|string action; string outcome; string entity_type; string? reason;|} row = check db->queryRow(
+            `SELECT action, outcome, entity_type, reason FROM audit_log WHERE entity_id = ${emp}`);
+    test:assertEquals(row, {action: "ReachTokenRefreshFailed", outcome: "FAILED",
+        entity_type: "connection_member_analytics", reason: "UNAUTHORIZED"});
+    check db.close();
+}

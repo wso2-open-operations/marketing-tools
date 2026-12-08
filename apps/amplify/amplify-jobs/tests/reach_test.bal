@@ -351,3 +351,14 @@ function testReachAuditsARefusedRefreshButNotAnOutage() returns error? {
     _ = check runReachRefresh(st2, down, syncCipher, 10, REACH_T0);
     test:assertEquals(st2.audits().length(), 0, "an outage is not audited");
 }
+
+@test:Config {}
+function testReachDoesNotAuditAnUnknownRefreshOutcome() returns error? {
+    var [b, bTokens] = check reachConn("emp-b", 3600, true);
+    FakeAnalytics timedOut = new;
+    timedOut.failRefresh(linkedin:OUTCOME_UNKNOWN);
+    FakeReachJobStore st = new ({enabled: true}, [b], bTokens,
+        [{engagementId: "e2", employeeId: "emp-b", postUrn: "urn:li:share:2"}]);
+    _ = check runReachRefresh(st, timedOut, syncCipher, 10, REACH_T0);
+    test:assertEquals(st.audits().length(), 0, "a timeout is not a refusal");
+}

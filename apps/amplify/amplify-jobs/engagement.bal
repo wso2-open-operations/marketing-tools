@@ -166,8 +166,7 @@ isolated function refreshPageToken(EngagementStore st, linkedin:CommunityPort co
         if accessValid {
             return [org, false];
         }
-        return grant.detail().code == linkedin:UNAVAILABLE || grant.detail().code == linkedin:RATE_LIMITED
-            ? "UNAVAILABLE" : "NEEDS_RECONNECT";
+        return isRefusal(grant) ? "NEEDS_RECONNECT" : "UNAVAILABLE";
     }
     connection:StoredToken access = check connection:sealOrgToken(cipher, grant.accessToken, org.orgUrn, "ACCESS",
             time:utcAddSeconds(now, <decimal>grant.expiresInSeconds), now);
@@ -279,17 +278,18 @@ isolated function toEngagementSettings(store:Setting[] rows) returns EngagementS
     return s;
 }
 
-// ---- PostgreSQL -----------------------------------------------------------------------------------
-
-# Whether LinkedIn refused a token refresh (worth an audit row), as opposed to an outage or a rate limit that a
-# later run retries.
+# Whether LinkedIn refused a token refresh (worth an audit row), as opposed to an outage, a rate limit or an outcome
+# we can't know (a timeout: the refresh may have worked), which a later run retries. The page sync and the reach
+# refresh both classify with this.
 #
 # + err - The provider error
 # + return - True for a refusal
 isolated function isRefusal(linkedin:ProviderError err) returns boolean {
     linkedin:ProviderErrorCode code = err.detail().code;
-    return code != linkedin:UNAVAILABLE && code != linkedin:RATE_LIMITED;
+    return code != linkedin:UNAVAILABLE && code != linkedin:RATE_LIMITED && code != linkedin:OUTCOME_UNKNOWN;
 }
+
+// ---- PostgreSQL -----------------------------------------------------------------------------------
 
 # `EngagementStore` over the sync's own single-connection client.
 isolated class PgEngagementStore {

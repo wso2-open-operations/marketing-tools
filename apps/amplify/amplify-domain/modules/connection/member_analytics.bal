@@ -321,7 +321,11 @@ public isolated class PgReachConnectionRepository {
 
     private isolated function refreshFailureTx(store:AuditEntry entry) returns error? {
         transaction {
-            check store:writeAudit(self.db, entry);
+            // As for the page token: one refused-refresh row per employee a day, not one per run.
+            boolean repeated = check auditedRecently(self.db, entry);
+            if !repeated {
+                check store:writeAudit(self.db, entry);
+            }
             check commit;
         }
     }
