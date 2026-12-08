@@ -102,6 +102,9 @@ public type LeaverSweepReport record {|
     int revokeSkipped = 0;
     # Leavers kept for the next sweep because LinkedIn couldn't confirm the revoke
     int revokeDeferred = 0;
+    # Company page connections ended because the leaver was the admin who connected the page (both page tokens
+    # revoked at LinkedIn first)
+    int pageConnectionsEnded = 0;
     # The first few candidates, in `DRY_RUN` and `ERASE`, so an operator can check them
     string[] sample;
 |};
@@ -120,6 +123,9 @@ public type LeaverPorts isolated object {
     public isolated function candidates(string[] emails, int graceDays, int 'limit) returns string[]|error;
     # Revokes the employee's LinkedIn token at LinkedIn, before the erase deletes our copy.
     public isolated function revokeLinkedIn(string employeeId) returns RevokeOutcome;
+    # When the employee is the admin who connected the company page: revokes both page tokens at LinkedIn and ends
+    # the page connection. `NOTHING` when they did not connect it.
+    public isolated function revokePage(string employeeId) returns RevokeOutcome;
     # Erases one employee.
     public isolated function erase(string employeeId) returns error?;
     # Employees Amplify holds data for (not yet erased), the base of the percentage cap.
@@ -202,6 +208,15 @@ public isolated function sweepLeavers(LeaverPorts ports, SweepConfig cfg) return
         if revoke == "RETRY" {
             report.revokeDeferred += 1;
             continue;
+        }
+        // The page connection outlives the person otherwise: its token keeps working until it expires.
+        RevokeOutcome page = ports.revokePage(employeeId);
+        if page == "RETRY" {
+            report.revokeDeferred += 1;
+            continue;
+        }
+        if page != "NOTHING" {
+            report.pageConnectionsEnded += 1;
         }
         if revoke == "REVOKED" {
             report.revoked += 1;
@@ -310,6 +325,52 @@ isolated class ProductionLeaverPorts {
         log:printWarn("Leaver revoke: LinkedIn did not confirm; keeping the leaver for the next sweep",
                 errorCode = errorCode);
         return "RETRY";
+    }
+
+    public isolated function revokePage(string employeeId) returns RevokeOutcome {
+        connection:PgOrgConnectionRepository repo = new (self.db);
+        connection:OrgConnection|error? org = repo.findActive(types:LINKEDIN);
+        if org is error {
+            log:printWarn("Leaver page revoke: page connection unreadable", resilience:loggable(org));
+            return "RETRY";
+        }
+        if org is () || org.connectedBy != employeeId {
+            return "NOTHING";
+        }
+        linkedin:CommunityAdapter? community = communityAdapter;
+        crypto:TokenCipher? sealer = tokenCipher;
+        RevokeOutcome outcome = "NOT_CONFIGURED";
+        if community is linkedin:CommunityAdapter && sealer is crypto:TokenCipher {
+            outcome = "REVOKED";
+            connection:PgTokenRepository tokens = new (self.db);
+            foreach connection:TokenRef? ref in [org.accessToken, org.refreshToken] {
+                if ref is () {
+                    continue;
+                }
+                connection:StoredToken|error? stored = tokens.find(ref);
+                if stored is error {
+                    log:printWarn("Leaver page revoke: token unreadable", resilience:loggable(stored));
+                    return "RETRY";
+                }
+                string|error token = stored is () ? error("gone") : connection:openToken(sealer, stored);
+                if token is string {
+                    linkedin:ProviderError? revoked = community.revokeToken(token);
+                    if revoked is linkedin:ProviderError && revoked.detail().code != linkedin:UNAUTHORIZED
+                            && revoked.detail().code != linkedin:REJECTED {
+                        log:printWarn("Leaver page revoke: LinkedIn did not confirm; keeping the leaver for the next sweep",
+                                errorCode = revoked.detail().code);
+                        return "RETRY";
+                    }
+                }
+            }
+        }
+        error? saved = repo.save(connection:revokeOrg(org, time:utcNow()), org.version);
+        if saved is error {
+            log:printWarn("Leaver page revoke: could not end the page connection", resilience:loggable(saved));
+            return "RETRY";
+        }
+        log:printWarn("Leaver sweep ended the company page connection: the admin who connected it has left");
+        return outcome;
     }
 
     public isolated function erase(string employeeId) returns error? {
@@ -424,9 +485,15 @@ isolated function directoryPage(http:Client c, map<string> headers, int pageSize
 # + cfg - Settings
 # + directoryConfigured - Whether `hrEntityBaseUrl` is set
 # + return - An error naming the problem, or `()`
-isolated function validateSweepConfig(SweepConfig cfg, boolean directoryConfigured) returns error? {
+isolated function validateSweepConfig(SweepConfig cfg, boolean directoryConfigured, boolean revokeConfigured = true)
+        returns error? {
     if cfg.mode != OFF && !directoryConfigured {
         return error("leaverSweepMode is not OFF but hrEntityBaseUrl is empty: there is no directory to compare with");
+    }
+    // Erasing only deletes Amplify's copy; backups keep the sealed rows, so the revoke at LinkedIn is what ends a
+    // leaver's token. Without the LinkedIn client secret nothing could be revoked: refuse to erase at all.
+    if cfg.mode == ERASE && !revokeConfigured {
+        return error("leaverSweepMode is ERASE but linkedinClientSecret is empty: tokens would be erased without being revoked at LinkedIn");
     }
     if cfg.graceDays < 1 || cfg.minDirectorySize < 1 || cfg.maxPerRun < 1 {
         return error("leaverGraceDays, leaverMinDirectorySize and leaverMaxPerRun must be at least 1");
