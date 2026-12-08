@@ -71,10 +71,15 @@ function testV029HousekeepingPrunes() returns error? {
         INSERT INTO sharing_api_usage (provider_api, day, calls)
         VALUES ('COMMUNITY_MANAGEMENT', (now() AT TIME ZONE 'UTC')::date, 1)
         ON CONFLICT (provider_api, day) DO NOTHING`);
+    // Every API's counter for today is kept (V027 adds SHARE_ON_LINKEDIN next to COMMUNITY_MANAGEMENT), so compare
+    // today's rows before and after rather than expect one.
+    int todayBefore = check admin->queryRow(`SELECT count(*)::int FROM sharing_api_usage
+                                             WHERE day = (now() AT TIME ZONE 'UTC')::date`);
+    test:assertTrue(todayBefore >= 1);
     _ = check jobs->queryRow(`SELECT sharing_prune_api_usage(90, 5000)`, int);
     int today = check admin->queryRow(`SELECT count(*)::int FROM sharing_api_usage
                                        WHERE day = (now() AT TIME ZONE 'UTC')::date`);
-    test:assertEquals(today, 1, "today's counter is the budget: kept");
+    test:assertEquals(today, todayBefore, "today's counters are the budgets: kept");
 
     // Cursors: a post not moved for 181 days goes; a recent post and the page's notification cursor stay.
     _ = check jobs->execute(`
