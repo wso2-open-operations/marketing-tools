@@ -1,6 +1,6 @@
 # Migrations
 
-Forward-only, versioned: `V001__schema_and_extensions.sql` … `V030__remove_invalid_activity.sql`. Lowercase snake_case
+Forward-only, versioned: `V001__schema_and_extensions.sql` … `V031__release_removed_member_urn.sql`. Lowercase snake_case
 after `__`. The runner is `../main.bal`; see `../README.md` for settings and how a run works. Never edit an applied script (the runner compares checksums and stops); add a new version. One exception, once: V001-V020 and S001-S010 were rewritten for ADR-043 on 2026-11-02 and the dev database reinstalled.
 
 ## Scripts
@@ -35,6 +35,7 @@ after `__`. The runner is `../main.bal`; see `../README.md` for settings and how
 | V027 | Pre-coin verification (ADR-048 amendment): `scoring_points_ledger.verification` (`VERIFIED`, `REMOVED`, `UNVERIFIABLE`, `PO_CLEARED`), `verified_at`, `verification_reason` (UNVERIFIABLE only), with checks; `points_ledger_verify_idx` over the engagement rows the conversion could take; the V026 guard also lets the three columns change (a PAID row stays final); `sharing_api_usage.provider_api` also accepts `SHARE_ON_LINKEDIN` (member-token reads). `identity_erase_employee` unchanged |
 | V029 | Housekeeping of the phase 2-4 working tables (`SECURITY DEFINER`, `lock_timeout` 5 s, private): `sharing_prune_native_intent(days, limit)` (detected, or never found, older than `days`), `sharing_prune_api_usage(days, limit)` (UTC days older than `days`), `sharing_prune_sync_cursor(days, limit)` (post cursors not moved for `days`; the page's SHARE_NOTIFICATIONS cursor stays). Each deletes at most `limit` rows (`FOR UPDATE SKIP LOCKED`) and returns the count; amplify-jobs calls them from the daily maintenance pass. V028 is left for another open branch |
 | V030 | Remove invalid activity (ADR-010 amendment 2026-11-26): `scoring_points_ledger.removal_reason` (reversal rows only, `DUPLICATE`/`NOT_A_REAL_REPOST`/`SPAM`/`OTHER`; fixed on insert by the V021/V026 guard), `sharing_engagement.invalidated_at` + `invalid_reason` (both or neither); `sharing_engagement_v` recreated with status `INVALID` first, so dashboards (`ACTIVE`) leave a removed engagement out. Erasure unchanged |
+| V031 | A removed LinkedIn connection releases its member URN: `member_connection_member_uk` becomes a partial unique index over `removed_at IS NULL` (same name, so the API still answers `MEMBER_ALREADY_LINKED`). Before, after Remove Connection nobody else could link that LinkedIn account. The removed row and its audit stay. V027-V030 are taken by other open branches |
 
 ## Rules
 
