@@ -34,6 +34,9 @@ public const string ORG_CONNECTED = "OrgConnectionConnected";
 public const string ORG_TOKEN_REFRESHED = "OrgTokenRefreshed";
 # Audit action for a page disconnect.
 public const string ORG_CONNECTION_REVOKED = "OrgConnectionRevoked";
+# Audit action for a page connection the engagement sync revoked because the person who connected it is no longer an
+# approved administrator of the page on LinkedIn.
+public const string ORG_ADMIN_LOST = "OrgConnectionAdminLost";
 
 # Refresh the access token when it expires within this many seconds (7 days): LinkedIn's programmatic refresh
 # works any time before the refresh token expires.
@@ -244,6 +247,18 @@ public isolated function revokeOrg(OrgConnection existing, time:Utc now) returns
     next.version = existing.version + 1;
     return {connection: next, tokensToInsert: [], tokensToDelete: tokenRefsOf(existing),
         auditAction: ORG_CONNECTION_REVOKED};
+}
+
+# Revokes the connection because its admin lost the page role (`OrgConnectionAdminLost`): the same change as a
+# disconnect, under its own audit action so the two can be told apart.
+#
+# + existing - Current connection
+# + now - Time
+# + return - The change: token rows deleted, connection revoked
+public isolated function revokeOrgAdminLost(OrgConnection existing, time:Utc now) returns OrgConnectionChange {
+    OrgConnectionChange change = revokeOrg(existing, now);
+    change.auditAction = ORG_ADMIN_LOST;
+    return change;
 }
 
 isolated function tokenRefsOf(OrgConnection c) returns TokenRef[] {

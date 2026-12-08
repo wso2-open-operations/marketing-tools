@@ -252,11 +252,18 @@ function testPageConnectStatusAndDisconnect() returns error? {
     string again = check stateOf(check send("POST", "/admin/linkedin-page/connect/start", (), adm));
     test:assertEquals((check send("POST", "/admin/linkedin-page/connect/complete",
             {code: "c-ok2", state: again, redirectUri: TEST_PAGE_REDIRECT_URI}, adm)).statusCode, 200);
-    test:assertEquals((<connection:OrgConnectionChange>fakeOrgConnections.lastChange()).tokensToDelete.length(), 2);
+    connection:OrgConnectionChange reconnected = <connection:OrgConnectionChange>fakeOrgConnections.lastChange();
+    test:assertEquals(reconnected.tokensToDelete.length(), 2);
+    foreach connection:StoredToken t in reconnected.tokensToInsert {
+        fakeTokens.seed(t);
+    }
 
-    // Disconnect: revoke at LinkedIn (the fake token repository has no row, so nothing to open), rows deleted.
+    // Disconnect: both tokens revoked at LinkedIn (LinkedIn keeps a refresh token valid for about a year, and backups
+    // keep the sealed rows), rows deleted.
     http:Response gone = check send("DELETE", "/admin/linkedin-page", (), adm);
     test:assertEquals(gone.statusCode, 204);
+    test:assertTrue(pageRevokedSoFar().indexOf("page-token-c-ok2") !is (), "the access token is revoked");
+    test:assertTrue(pageRevokedSoFar().indexOf("page-refresh-c-ok2") !is (), "the refresh token is revoked too");
     connection:OrgConnectionChange revoked = <connection:OrgConnectionChange>fakeOrgConnections.lastChange();
     test:assertEquals(revoked.auditAction, connection:ORG_CONNECTION_REVOKED);
     test:assertEquals(revoked.tokensToDelete.length(), 2);

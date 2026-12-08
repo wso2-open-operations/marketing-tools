@@ -38,6 +38,13 @@ isolated class FakeCommunity {
     *linkedin:CommunityPort;
     private string[] calls = [];
     private boolean limited = false;
+    private boolean|linkedin:ProviderError adminAnswer = true;
+
+    isolated function answerAdmin(boolean|linkedin:ProviderError answer) {
+        lock {
+            self.adminAnswer = answer;
+        }
+    }
 
     isolated function rateLimit() {
         lock {
@@ -64,9 +71,18 @@ isolated class FakeCommunity {
             refreshExpiresInSeconds: 30000000};
     }
 
-    public isolated function revokeToken(string token) returns linkedin:ProviderError? => ();
+    public isolated function revokeToken(string token) returns linkedin:ProviderError? {
+        lock {
+            self.calls.push("revoke " + token);
+        }
+    }
 
-    public isolated function isAdmin(string accessToken, string orgUrn) returns boolean|linkedin:ProviderError => true;
+    public isolated function isAdmin(string accessToken, string orgUrn) returns boolean|linkedin:ProviderError {
+        lock {
+            self.calls.push("isAdmin " + accessToken);
+            return self.adminAnswer.clone();
+        }
+    }
 
     public isolated function listReactions(string accessToken, string entityUrn, int 'start, int count)
             returns linkedin:ReactionPage|linkedin:ProviderError {
@@ -231,7 +247,8 @@ function testEngagementSyncRecordsWithThePageToken() returns error? {
     test:assertFalse(result.tokenRefreshed);
     sharing:SyncReport report = <sharing:SyncReport>result.sync;
     test:assertEquals([report.reactions, report.comments, report.reposts], [1, 1, 1], "the page mention is not a reshare");
-    test:assertEquals(community.log()[0], "reactions page-access-1 0", "the decrypted page token");
+    test:assertEquals(community.log()[0], "isAdmin page-access-1", "the admin is checked first");
+    test:assertEquals(community.log()[1], "reactions page-access-1 0", "the decrypted page token");
     foreach sharing:Engagement e in st.recorded() {
         test:assertEquals(e.employeeId, "emp-sync");
         test:assertEquals(e.providerApi, types:COMMUNITY_MANAGEMENT);
@@ -250,9 +267,41 @@ function testEngagementSyncRefreshesNearExpiryAndStopsOnRateLimit() returns erro
     test:assertEquals(st.saveCount(), 1, "the new token rows are stored");
     string[] log = community.log();
     test:assertEquals(log[0], "refresh page-refresh-1");
-    test:assertEquals(log[1], "reactions page-access-2 0", "the sync uses the refreshed token");
+    test:assertEquals(log[1], "isAdmin page-access-2");
+    test:assertEquals(log[2], "reactions page-access-2 0", "the sync uses the refreshed token");
     test:assertEquals(result.status, "RATE_LIMITED");
     test:assertEquals(st.recorded().length(), 0);
+}
+
+@test:Config
+function testAPageAdminWhoLostTheRoleEndsTheConnection() returns error? {
+    FakeCommunity community = new;
+    community.answerAdmin(false);
+    [connection:OrgConnection, connection:StoredToken[]] [org, tokens] = check pageConnection(5184000);
+    FakeEngagementStore st = new (true, org, tokens);
+    EngagementSyncResult result = check runEngagementSync(st, community, syncCipher, SYNC_T0);
+    test:assertEquals(result.status, "ADMIN_LOST");
+    test:assertEquals(community.log(), ["isAdmin page-access-1", "revoke page-access-1"],
+            "revoked at LinkedIn, and nothing read with the token");
+    connection:OrgConnection after = <connection:OrgConnection>check st.orgConnection();
+    test:assertTrue(after.revokedAt is time:Utc, "the connection is revoked");
+    test:assertEquals([after.accessToken, after.refreshToken], [(), ()], "both token rows go");
+    test:assertEquals(connection:revokeOrgAdminLost(org, SYNC_T0).auditAction, connection:ORG_ADMIN_LOST,
+            "its own audit action, told apart from an admin's disconnect");
+    test:assertEquals(st.recorded().length(), 0);
+}
+
+@test:Config
+function testAPageAdminCheckLinkedInCantAnswerRevokesNothing() returns error? {
+    FakeCommunity community = new;
+    community.answerAdmin(error linkedin:ProviderError("down", code = linkedin:UNAVAILABLE, httpStatus = 503,
+        serviceErrorCode = (), retryable = true));
+    [connection:OrgConnection, connection:StoredToken[]] [org, tokens] = check pageConnection(5184000);
+    FakeEngagementStore st = new (true, org, tokens);
+    EngagementSyncResult result = check runEngagementSync(st, community, syncCipher, SYNC_T0);
+    test:assertEquals(result.status, "UNAVAILABLE");
+    test:assertEquals(community.log(), ["isAdmin page-access-1"], "no revoke, no sync");
+    test:assertEquals(st.saveCount(), 0, "the connection is untouched");
 }
 
 @test:Config
