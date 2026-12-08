@@ -660,6 +660,7 @@ final RunConfig & readonly TEST_CONFIG = {
     deferSeconds: 900,
     linkedinMaxPostsPerRun: 50,
     linkedinMaxPostsPerDay: 1000,
+    organizationUrn: "urn:li:organization:1477",
     noveraButtonUrl: "https://one.wso2.com/amplify/celebrate?share={campaignId}"
 };
 

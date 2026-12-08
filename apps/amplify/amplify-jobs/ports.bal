@@ -66,7 +66,7 @@ type RunConfig record {|
     # Window after a campaign opens that its shares are spread over (pacing.bal); 0 = no spread
     int spreadSeconds = 0;
     # The company page a campaign must belong to before one of its shares is posted
-    string organizationUrn = "urn:li:organization:1477";
+    string organizationUrn;
     # Novera card button URL template (`noveraButtonUrl`); empty = not configured
     string noveraButtonUrl;
     string? cardAvatarUrl = ();

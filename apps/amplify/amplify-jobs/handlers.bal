@@ -267,16 +267,26 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
     // The row is all the worker gets, so it re-checks it against its campaign before anything else (security
     // review: a database writer, or a compromised amplify-api, could otherwise queue a share of any post with any
     // text under an employee's name). amplify-api checked the same when the employee asked.
-    campaign:Campaign? c = check ctx.store.campaign(event.campaignId);
-    string? mismatch = shareMismatch(share, c, ctx.config.organizationUrn);
-    if mismatch is string {
-        log:printWarn("Share request does not match its campaign; not posting", reason = mismatch,
-                shareId = share.id, campaignId = event.campaignId, correlationId = ctx.correlationId);
-        return failShare(ctx, share, types:PROVIDER_REJECTED, SHARE_CHECK_FAILED, mismatch);
+    if !isOrganizationUrn(ctx.config.organizationUrn) {
+        // A configuration gap, not the employee's fault: wait for it to be fixed, as an empty client id does.
+        log:printWarn("wso2OrganizationUrn is not set to a company page URN; shares wait",
+                correlationId = ctx.correlationId);
+        return deferFor(ctx.config.deferSeconds, "company page not configured (wso2OrganizationUrn)");
     }
+    campaign:Campaign? found = check ctx.store.campaign(event.campaignId);
+    string? mismatch = shareMismatch(share, found, ctx.config.organizationUrn);
+    if mismatch is string || found is () {
+        string reason = mismatch ?: "campaign not found";
+        log:printWarn("Share request does not match its campaign; not posting", reason = reason,
+                shareId = share.id, campaignId = event.campaignId, correlationId = ctx.correlationId);
+        return failShare(ctx, share, types:PROVIDER_REJECTED, SHARE_CHECK_FAILED, reason);
+    }
+    campaign:Campaign c = found;
+    // The same value the check passed: the posted text is the trimmed commentary (amplify-api stores it trimmed).
+    string? commentary = types:hasCommentary(share.kind) ? types:trimToNil(share.commentary) : ();
     // Spread (pacing.bal): each share waits for its own point in the campaign's spread window, so a burst of shares
     // right after an announcement reaches LinkedIn as a trickle. Waiting doesn't use up an attempt.
-    decimal spreadDelay = spreadDelaySeconds(c is () ? () : c.opensAt, ctx.now, ctx.config.spreadSeconds, share.id);
+    decimal spreadDelay = spreadDelaySeconds(c.opensAt, ctx.now, ctx.config.spreadSeconds, share.id);
     if spreadDelay > 0d {
         return deferFor(spreadDelay, store:PACED_NOTE_PREFIX + "waiting for this share's turn in the campaign's spread");
     }
@@ -318,11 +328,11 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         authorUrn: conn.memberUrn,
         kind: share.kind,
         targetUrn: share.targetResourceUrn,
-        targetUrl: c is () ? () : c.resourceUrl,
+        targetUrl: c.resourceUrl,
         // LinkedIn requires `content.article.title` on SHARE* posts (RC-03): the campaign's own title, not the
         // generic default.
-        targetTitle: c is () ? () : c.title,
-        commentary: share.commentary,
+        targetTitle: c.title,
+        commentary,
         correlationId: ctx.correlationId
     });
     if posted is linkedin:ProviderError {
@@ -435,6 +445,13 @@ isolated function withoutInFlight(sharing:ShareRequest share) returns sharing:Sh
     copy.lastErrorCode = ();
     return copy;
 }
+
+# Whether a configured value is a LinkedIn company page URN.
+#
+# + urn - The value
+# + return - True for `urn:li:organization:<id>`
+isolated function isOrganizationUrn(string urn) returns boolean =>
+    urn.startsWith("urn:li:organization:") && urn.length() > "urn:li:organization:".length();
 
 # Why a queued share must not be posted, or `()` when it still matches its campaign: the campaign exists, belongs to
 # the configured company page and is not archived, the share targets the campaign's own post, it was requested inside

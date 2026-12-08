@@ -877,3 +877,74 @@ function aShareAskedForWhileOpenStillPostsAfterTheCampaignCloses() returns error
     test:assertEquals(w.linkedIn.postCount(), 1);
     test:assertEquals(shareMismatch(share, c, "urn:li:organization:1477"), ());
 }
+
+@test:Config
+function shareCheckBoundaries() {
+    time:Utc now = time:utcNow();
+    string page = "urn:li:organization:1477";
+    campaign:Campaign c = openCampaign("c-1", now);
+    string max = "";
+    foreach int i in 0 ..< sharing:COMMENTARY_MAX_LENGTH {
+        max += "x";
+    }
+    sharing:ShareRequest exact = queuedShare("c-1", "emp-1", now);
+    exact.commentary = max;
+    test:assertEquals(shareMismatch(exact, c, page), (), "exactly the maximum is allowed");
+    sharing:ShareRequest padded = {...exact};
+    padded.commentary = "   " + max + "\n\n";
+    test:assertEquals(shareMismatch(padded, c, page), (), "padding is trimmed before the check, and the trimmed text is posted");
+    sharing:ShareRequest atOpen = queuedShare("c-1", "emp-1", now);
+    atOpen.requestedAt = c.opensAt;
+    test:assertEquals(shareMismatch(atOpen, c, page), (), "the opening instant is inside the window");
+    sharing:ShareRequest atClose = queuedShare("c-1", "emp-1", now);
+    atClose.requestedAt = c.closesAt;
+    test:assertEquals(shareMismatch(atClose, c, page), "requested outside the campaign window", "the close is outside");
+    sharing:ShareRequest blankRepost = queuedShare("c-1", "emp-1", now);
+    blankRepost.kind = types:REPOST;
+    blankRepost.commentary = "   ";
+    test:assertEquals(shareMismatch(blankRepost, c, page), (), "whitespace on a plain repost is no commentary");
+    test:assertTrue(isOrganizationUrn(page));
+    test:assertFalse(isOrganizationUrn(""));
+    test:assertFalse(isOrganizationUrn("urn:li:organization:"));
+    test:assertFalse(isOrganizationUrn("urn:li:person:abc"));
+}
+
+@test:Config
+function thePostedCommentaryIsTheCheckedOne() returns error? {
+    World w = harness();
+    time:Utc now = time:utcNow();
+    string cid = types:newUuidV7();
+    w.mem.putCampaign(openCampaign(cid, now));
+    sharing:ShareRequest share = queuedShare(cid, "emp-trim", now);
+    share.commentary = "  Proud of the team \n";
+    w.mem.putShare(share);
+    check connectedEmployee(w.mem, w.cipher, "emp-trim", now);
+    _ = w.queue.enqueue(events:REPOST_REQUESTED, repostRequested(share.id, cid, "emp-trim"));
+    _ = check run(w);
+    test:assertEquals(w.linkedIn.last()[1], "Proud of the team");
+
+    World r = harness();
+    string rid = types:newUuidV7();
+    r.mem.putCampaign(openCampaign(rid, now));
+    sharing:ShareRequest repost = queuedShare(rid, "emp-plain", now);
+    repost.kind = types:REPOST;
+    repost.commentary = "   ";
+    r.mem.putShare(repost);
+    check connectedEmployee(r.mem, r.cipher, "emp-plain", now);
+    _ = r.queue.enqueue(events:REPOST_REQUESTED, repostRequested(repost.id, rid, "emp-plain"));
+    _ = check run(r);
+    test:assertEquals(r.linkedIn.postCount(), 1);
+    test:assertEquals(r.linkedIn.last()[1], (), "a plain repost sends no commentary");
+}
+
+@test:Config
+function anUnsetCompanyPageDefersInsteadOfFailing() returns error? {
+    [World, string, int] [w, _, id] = check shareWorld("emp-no-page");
+    RunConfig cfg = {...TEST_CONFIG};
+    cfg.organizationUrn = "";
+    w.deps.config = cfg;
+    RunReport r = check run(w);
+    test:assertEquals(w.linkedIn.postCount(), 0);
+    test:assertEquals(r.deferred, 1);
+    test:assertEquals(w.queue.statusOf(id), ["PENDING", 0, "company page not configured (wso2OrganizationUrn)"]);
+}
