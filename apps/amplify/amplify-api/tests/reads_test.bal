@@ -274,8 +274,23 @@ function testHistoryScope() returns error? {
     check assertShape(own, "PointsHistory");
     check assertStandardJson(own);
 
+    map<json> ownBody = <map<json>>(check own.getJsonPayload());
+    test:assertTrue(ownBody.hasKey("totalPoints") && ownBody.hasKey("heldPoints"), "the owner sees their totals");
+
     http:Response mate = check send("GET", "/team/rv-b/history", (), me);
     test:assertEquals(mate.statusCode, 200, "a member of the caller's team");
+    check assertShape(mate, "PointsHistory");
+    map<json> mateBody = <map<json>>(check mate.getJsonPayload());
+    test:assertFalse(mateBody.hasKey("totalPoints"), "a teammate never sees a colleague's totals");
+    test:assertFalse(mateBody.hasKey("heldPoints"));
+    json[] mateItems = <json[]>mateBody["items"];
+    test:assertTrue(mateItems.length() > 0, "the fixture gives the teammate rows to check");
+    foreach json item in mateItems {
+        map<json> row = <map<json>>item;
+        foreach string hidden in ["settlement", "reversedBy", "status", "actorId"] {
+            test:assertFalse(row.hasKey(hidden), hidden + " is the owner's and the PO's only");
+        }
+    }
 
     http:Response stranger = check send("GET", "/team/lb-1/history", (), me);
     test:assertEquals(stranger.statusCode, 403);
@@ -288,6 +303,8 @@ function testHistoryScope() returns error? {
 
     http:Response po = check send("GET", "/team/lb-1/history", (), check rvToken("po-hist", groups = [PO_GROUP]));
     test:assertEquals(po.statusCode, 200, "PO reads any row");
+    map<json> poBody = <map<json>>(check po.getJsonPayload());
+    test:assertTrue(poBody.hasKey("totalPoints") && poBody.hasKey("heldPoints"), "the PO team sees the totals");
 
     // Widening the Team page to the company does not open anyone's ledger history (ADR-035 section 3).
     setSetting("team.visibility", "COMPANY");
@@ -666,13 +683,24 @@ function testATeammateSeesNoSettlementOrBalance() {
 
 @test:Config
 function testTheCoinsRateIsCheckedAsAPair() {
-    Settings s = {coinBlockPoints: 100, coinBlockCoins: 10};
-    test:assertEquals(coinRateProblem([{key: "coin.block_coins", value: 100, expectedVersion: 1}], s), ());
-    test:assertTrue(coinRateProblem([{key: "coin.block_coins", value: 101, expectedVersion: 1}], s) is string);
-    test:assertTrue(coinRateProblem([{key: "coin.block_points", value: 9, expectedVersion: 1}], s) is string,
+    store:Setting[] rows = [
+        {key: "coin.block_points", value: 100, updatedBy: "po", updatedAt: [1760000000, 0], version: 4},
+        {key: "coin.block_coins", value: 10, updatedBy: "po", updatedAt: [1760000000, 0], version: 7}
+    ];
+    store:SettingChange[]|string ok = withCoinRateChecked([{key: "coin.block_coins", value: 100, expectedVersion: 7}], rows);
+    test:assertEquals(ok, [{key: "coin.block_coins", value: 100, expectedVersion: 7},
+        {key: "coin.block_points", value: 100, expectedVersion: 4}],
+        "the untouched key is saved unchanged at the version read, so a concurrent edit to it is a 409");
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_coins", value: 101, expectedVersion: 7}], rows) is string);
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_points", value: 9, expectedVersion: 4}], rows) is string,
             "shrinking the block below its Coins is caught too");
-    test:assertEquals(coinRateProblem([{key: "coin.block_points", value: 20, expectedVersion: 1},
-        {key: "coin.block_coins", value: 20, expectedVersion: 1}], s), (), "both in one save");
+    store:SettingChange[] both = [{key: "coin.block_points", value: 20, expectedVersion: 4},
+        {key: "coin.block_coins", value: 20, expectedVersion: 7}];
+    test:assertEquals(withCoinRateChecked(both, rows), both, "both in one save: nothing to pin");
+    store:SettingChange[] other = [{key: "leaderboard.top_n", value: 5, expectedVersion: 1}];
+    test:assertEquals(withCoinRateChecked(other, rows), other, "other keys are left alone");
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_coins", value: 101, expectedVersion: 1}], []) is string,
+            "no stored rows: checked against the defaults (100 points)");
 }
 
 @test:Config

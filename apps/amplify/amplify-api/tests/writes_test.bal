@@ -258,13 +258,24 @@ function testPeopleSearchIsForThePoTeam() returns error? {
 @test:Config {groups: ["writes"], dependsOn: [testSettingsVersionConflictIs409]}
 function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
     string token = check po();
+    // Every PO key plus admin-only ones are stored: the list must be exactly the PO keys.
+    time:Utc at = time:utcNow();
+    lock {
+        fakeSettingRows = [
+            {key: "coin.block_points", value: 100, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "coin.block_coins", value: 10, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "coin.schedule", value: "MONTHLY", updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "external_share.daily_limit", value: 3, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "run.schedule", value: "*/5 * * * *", updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "sharing.enabled", value: true, updatedBy: "seed", updatedAt: at, version: 1}
+        ];
+    }
     http:Response listed = check send("GET", "/po/settings", (), token);
     test:assertEquals(listed.statusCode, 200);
     json[] rows = <json[]>(check (check listed.getJsonPayload()).settings);
-    foreach json r in rows {
-        string key = (check r.key).toString();
-        test:assertTrue(PO_SETTINGS.indexOf(key) !is (), "only PO keys are listed, got " + key);
-    }
+    string[] keys = from json r in rows order by (check r.key).toString() ascending select (check r.key).toString();
+    string[] expected = from string k in PO_SETTINGS order by k ascending select k;
+    test:assertEquals(keys, expected, "exactly the PO keys: none missing, no admin key leaked");
     http:Response refused = check send("PUT", "/po/settings",
             {changes: [{key: "sharing.enabled", value: false, version: 1}]}, token);
     test:assertEquals(refused.statusCode, 403, "switches are an admin's");

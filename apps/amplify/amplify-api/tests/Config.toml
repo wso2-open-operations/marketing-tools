@@ -38,3 +38,6 @@ canReportsGroups = "amplify_slt,amplify_po"
 canAdminGroups = "amplify_admin"
 
 hrEntityRetryInterval = 0.1
+# Release switch (ADR-049) on, so the phase 2-4 endpoints are tested; release_gate_test.bal covers the off state
+# with its own copy of the gate.
+phase3Enabled = true

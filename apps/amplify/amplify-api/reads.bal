@@ -388,18 +388,20 @@ isolated function history(auth:Principal p, string? correlationId, string employ
         scoring:LedgerPage result = check ledgerHistory(target, page, size);
         boolean adjuster = can(p, auth:CAN_ADJUST_POINTS);
         boolean own = target == p.employeeId;
-        scoring:PointsSummary summary = check pointsSummary(target);
-        map<string> reversals = check reversalsAmong(from types:LedgerEntry e in result.items select e.reference);
-        map<string> titles = check campaignTitles(campaignIdsOf(result.items));
         // Totals, settlement and reversals are the owner's and the PO team's only: a teammate sees the rows and
-        // points, never a colleague's balance or which rows are under review (threat model 5.4).
+        // points, never a colleague's balance or which rows are under review (threat model 5.4). Their queries
+        // run only when the answer carries them.
         boolean full = own || adjuster;
+        map<string> reversals = full
+            ? check reversalsAmong(from types:LedgerEntry e in result.items select e.reference) : {};
+        map<string> titles = check campaignTitles(campaignIdsOf(result.items));
         json[] items = from types:LedgerEntry e in result.items
             select historyItem(adjuster ? ledgerDto(e).toJson() : own ? ledgerDtoForSelf(e) : ledgerDtoForTeammate(e),
                     e, reversals, titles, full);
         if !full {
             return {employeeId: target, page, size, total: result.total, items};
         }
+        scoring:PointsSummary summary = check pointsSummary(target);
         return {employeeId: target, page, size, total: result.total, totalPoints: summary.total,
             heldPoints: heldOf(summary), items};
     } on fail error e {
@@ -575,10 +577,11 @@ isolated function changeSettings(auth:Principal p, string? correlationId, Settin
             topNChanged = topNChanged || c.key == SETTING_TOP_N;
             changes.push({key: c.key, value: c.value, expectedVersion: c.version});
         }
-        string? rateProblem = coinRateProblem(changes, check loadSettings());
-        if rateProblem is string {
-            return unprocessable(INVALID_SETTING, rateProblem, correlationId);
+        store:SettingChange[]|string checked = withCoinRateChecked(changes, check settingRows());
+        if checked is string {
+            return unprocessable(INVALID_SETTING, checked, correlationId);
         }
+        changes = checked;
         check saveSettings(actorOf(p, correlationId), changes);
         if topNChanged {
             // points_to_top_n is precomputed: a new top N needs a rebuild (leaderboards.md).
@@ -707,24 +710,50 @@ isolated function historyItem(json base, types:LedgerEntry e, map<string> revers
     return row;
 }
 
-# The Coins rate after these changes, checked as a pair: a block never becomes more Coins than it has points. A
-# new rate applies at the next conversion to every held point (only whole blocks convert), so a typo here
-# would reach everyone.
+# The Coins rate after these changes, checked as a pair against the stored rows (never a cached copy): a block
+# never becomes more Coins than it has points. A new rate applies at the next conversion to every held point
+# (only whole blocks convert), so a typo here would reach everyone. When only one of the two keys changes, the
+# other goes into the same save unchanged at the version just read, so `store:updateSettings` refuses the save
+# (409) if someone changed it meanwhile: two one-key edits can never combine into a pair nobody checked.
 #
 # + changes - The changes asked for
-# + current - The settings in force
-# + return - The problem, or `()` when the rate is sane
-isolated function coinRateProblem(store:SettingChange[] changes, Settings current) returns string? {
-    int points = current.coinBlockPoints;
-    int coins = current.coinBlockCoins;
-    foreach store:SettingChange c in changes {
-        if c.key == SETTING_COIN_BLOCK_POINTS && c.value is int {
-            points = <int>c.value;
-        } else if c.key == SETTING_COIN_BLOCK_COINS && c.value is int {
-            coins = <int>c.value;
+# + rows - The stored settings, read just now
+# + return - The changes to save (with the other coin key pinned), or the problem
+isolated function withCoinRateChecked(store:SettingChange[] changes, store:Setting[] rows)
+        returns store:SettingChange[]|string {
+    final string[] pair = [SETTING_COIN_BLOCK_POINTS, SETTING_COIN_BLOCK_COINS];
+    string[] touched = from store:SettingChange c in changes where pair.indexOf(c.key) !is () select c.key;
+    if touched.length() == 0 {
+        return changes;
+    }
+    Settings defaults = {};
+    map<int> rate = {[SETTING_COIN_BLOCK_POINTS]: defaults.coinBlockPoints,
+        [SETTING_COIN_BLOCK_COINS]: defaults.coinBlockCoins};
+    store:SettingChange[] pins = [];
+    foreach store:Setting r in rows {
+        if pair.indexOf(r.key) is () {
+            continue;
+        }
+        json v = r.value;
+        if v is int {
+            rate[r.key] = v;
+        }
+        if touched.indexOf(r.key) is () {
+            pins.push({key: r.key, value: r.value, expectedVersion: r.version});
         }
     }
-    return coins > points ? string `A block of ${points} points can't become ${coins} Coins (at most 1 Coin per point)` : ();
+    foreach store:SettingChange c in changes {
+        json v = c.value;
+        if pair.indexOf(c.key) !is () && v is int {
+            rate[c.key] = v;
+        }
+    }
+    int points = rate.get(SETTING_COIN_BLOCK_POINTS);
+    int coins = rate.get(SETTING_COIN_BLOCK_COINS);
+    if coins > points {
+        return string `A block of ${points} points can't become ${coins} Coins (at most 1 Coin per point)`;
+    }
+    return [...changes, ...pins];
 }
 
 # Where a row stands: `HELD` and `PAID` by name; no status (or any status added later) waits for the PO team,
