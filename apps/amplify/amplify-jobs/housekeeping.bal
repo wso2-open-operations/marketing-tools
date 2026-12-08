@@ -91,16 +91,22 @@ isolated function runHousekeeping(HousekeepingStore st, string? correlationId = 
 }
 
 isolated function pruneAll(HousekeepingStore st, HousekeepingSettings s, HousekeepingReport report) returns error? {
-    [int, boolean] intents = check pruneInBatches(isolated function(int d, int b) returns int|error => st.pruneNativeIntents(d, b),
-            s.nativeIntentDays, s.batchRows);
-    report.native_intents_deleted = intents[0];
-    [int, boolean] usage = check pruneInBatches(isolated function(int d, int b) returns int|error => st.pruneApiUsage(d, b),
-            s.apiUsageDays, s.batchRows);
-    report.api_usage_deleted = usage[0];
-    [int, boolean] cursors = check pruneInBatches(isolated function(int d, int b) returns int|error => st.pruneSyncCursors(d, b),
-            s.syncCursorDays, s.batchRows);
-    report.sync_cursors_deleted = cursors[0];
-    if intents[1] || usage[1] || cursors[1] {
+    // Each count goes into the report before a failure is returned, so the audit row shows what was committed.
+    var [intents, intentsLeft, intentsFailed] = pruneInBatches(
+            isolated function(int d, int b) returns int|error => st.pruneNativeIntents(d, b), s.nativeIntentDays,
+            s.batchRows);
+    report.native_intents_deleted = intents;
+    check intentsFailed;
+    var [usage, usageLeft, usageFailed] = pruneInBatches(
+            isolated function(int d, int b) returns int|error => st.pruneApiUsage(d, b), s.apiUsageDays, s.batchRows);
+    report.api_usage_deleted = usage;
+    check usageFailed;
+    var [cursors, cursorsLeft, cursorsFailed] = pruneInBatches(
+            isolated function(int d, int b) returns int|error => st.pruneSyncCursors(d, b), s.syncCursorDays,
+            s.batchRows);
+    report.sync_cursors_deleted = cursors;
+    check cursorsFailed;
+    if intentsLeft || usageLeft || cursorsLeft {
         report.status = "PARTIAL";
     }
 }
@@ -111,17 +117,25 @@ isolated function pruneAll(HousekeepingStore st, HousekeepingSettings s, Houseke
 # + prune - The table's delete call
 # + days - Age
 # + batchRows - Rows per call
-# + return - Rows deleted and whether rows may be left (the last call was full), or an error
-isolated function pruneInBatches(Prune prune, int days, int batchRows) returns [int, boolean]|error {
+# `PARTIAL` (the second value) means the batch limit was reached, not that rows are known to remain. A short batch
+# ends the table even when rows were left because another statement held them (`FOR UPDATE SKIP LOCKED`, which
+# keeps housekeeping from waiting on the sync or a click): those rows are old already and go on the next day's run.
+#
+# + return - Rows deleted, whether the batch limit was reached, and the error of a failed call (rows deleted before
+# it are still counted: each call committed on its own)
+isolated function pruneInBatches(Prune prune, int days, int batchRows) returns [int, boolean, error?] {
     int total = 0;
     foreach int _ in 1 ... HOUSEKEEPING_MAX_BATCHES {
-        int deleted = check prune(days, batchRows);
+        int|error deleted = prune(days, batchRows);
+        if deleted is error {
+            return [total, false, deleted];
+        }
         total += deleted;
         if deleted < batchRows {
-            return [total, false];
+            return [total, false, ()];
         }
     }
-    return [total, true];
+    return [total, true, ()];
 }
 
 # Writes the run's one audit row (`HousekeepingRun`); a failed write is logged, not returned.

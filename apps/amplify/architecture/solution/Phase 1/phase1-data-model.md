@@ -745,8 +745,10 @@ mechanisms remove rows, both in the one `amplify-jobs POST /maintenance/partitio
 - **Housekeeping** (V029, `amplify-jobs/housekeeping.bal`, never fails the pass): `sharing_prune_native_intent`,
   `sharing_prune_api_usage` and `sharing_prune_sync_cursor` each delete at most `housekeeping.batch_rows` rows per call
   (rows picked `FOR UPDATE SKIP LOCKED`, `lock_timeout` 5 s, one short statement each); jobs repeats a call while it
-  deletes a full batch, at most 20 calls per table (`PARTIAL` when rows are left; the next day carries on). One
-  `HousekeepingRun` audit row per pass holds the counts and the settings used (`FAILED` outcome when a prune failed).
+  deletes a full batch, at most 20 calls per table. `PARTIAL` means that limit was reached, not that rows are known to
+  remain; a short batch ends the table even when rows were skipped because another statement held them, and those go
+  on the next day's run. One `HousekeepingRun` audit row per pass holds the counts (batches committed before a failure
+  included) and the settings used (`FAILED` outcome when a prune failed).
 
 | Table | Added | Grows with | Expected size | Cleanup | Retention |
 | --- | --- | --- | --- | --- | --- |
@@ -758,7 +760,7 @@ mechanisms remove rows, both in the one `amplify-jobs POST /maintenance/partitio
 | `connection_org_connection` | V025 | company pages | 1 row (the WSO2 page) | none; a disconnect keeps the row with `revoked_at` | kept |
 | `sharing_share_request`, `sharing_engagement` | V004 | shares, and from V025 synced reactions, comments and native reposts | thousands a month in phase 4 | none (erasure clears commentary and member URN) | kept: business data (the ledger's source) |
 | `sharing_engagement_verification` | V004 | verification pass (future phase, ADR-018) | empty today | none yet | decide with ADR-018 |
-| `sharing_native_intent` | V025 | "Repost on LinkedIn" clicks, 1 row per employee per campaign | up to employees × open campaigns | V029: `COALESCE(detected_at, opened_at)` older than `housekeeping.native_intent_days` | **7 days** after detection, or after the click when never found (the screen says NOT_FOUND after 24 h) |
+| `sharing_native_intent` | V025 | "Repost on LinkedIn" clicks, 1 row per employee per campaign | up to employees × open campaigns | V029: `COALESCE(detected_at, opened_at)` older than `housekeeping.native_intent_days` | **7 days** after detection, or after the click when never found (the screen says NOT_FOUND after 24 h). A new click after pruning is DETECTED again from the kept repost in `sharing_engagement` |
 | `sharing_api_usage` | V025 | 1 row per UTC day | 365 rows a year | V029: days older than `housekeeping.api_usage_days` | **90 days** (today's row is the call budget) |
 | `sharing_sync_cursor` | V025 | 2 rows per synced post (REACTIONS, COMMENTS) + 1 per page (SHARE_NOTIFICATIONS) | 2 × campaigns | V029: post cursors not moved for `housekeeping.sync_cursor_days`; the page cursor is never pruned | **180 days** without movement. A pruned cursor of a post still open only means a re-read from the start (the engagement unique keys make it harmless) |
 | `external_sharing_external_share` | V005, V024 | own-post claims | tens a month | none (erasure clears the note) | kept: business data (PO decisions) |
@@ -774,15 +776,19 @@ mechanisms remove rows, both in the one `amplify-jobs POST /maintenance/partitio
 | `config_app_setting` | V008 | settings | tens of rows | none | kept |
 
 **Business data is not pruned**: the ledger, engagements, share requests, external shares, coin runs and issues and the
-audit log. Settings (S017, admin-editable, validated in amplify-api `settings.bal`, the same ranges the V029 functions
-enforce): `housekeeping.native_intent_days` 7 (2–365), `housekeeping.api_usage_days` 90 (30–730),
-`housekeeping.sync_cursor_days` 180 (30–730), `housekeeping.batch_rows` 5000 (100–50000).
+audit log. Settings (S017, admin-editable, validated in amplify-api `settings.bal`): `housekeeping.native_intent_days`
+7 (2–365), `housekeeping.api_usage_days` 90 (30–730), `housekeeping.sync_cursor_days` 180 (30–730),
+`housekeeping.batch_rows` 5000 (100–50000 through the API). The V029 functions enforce the same day ranges, and
+accept a `p_limit` of 1–50000 (wider than the API's batch range, so a manual call can use a small batch).
 
 **Run-level audit** (2026-11-26): besides the per-row audit of each change, `POST /engagement/sync` writes one
 `EngagementSyncRun` row per sync that read LinkedIn (status and counts; each recorded engagement also has its own
 `EngagementSynced` row), and `POST /coins/convert` one `CoinRunCompleted` row per conversion run (`entity_id` the
 period; each issue also has `CoinsIssued` / `CoinIssueFailed` / `CoinIssueUnknown`). Skipped or switched-off calls
-change nothing and write no row. `POST /runs` (every 5 minutes) writes no run row: each event it handles is audited
+change nothing and write no row. A sync or conversion that ends in an error writes the same action with outcome
+`FAILED` and no counts (what it committed before the error has its own per-row audit). These rows are best effort, not
+a complete record: a failed audit write is logged, not retried, and a maintenance step that fails before housekeeping
+leaves no `HousekeepingRun` row. `POST /runs` (every 5 minutes) writes no run row: each event it handles is audited
 by its own writer (ledger, share, announcement).
 
 ## Domain events → which table changes

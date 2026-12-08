@@ -262,6 +262,20 @@ isolated function recordRunAudit(postgresql:Client dbc, store:AuditEntry? entry)
     }
 }
 
+# The run-level audit row of a run that ended in an error: no counts (the run returned none), `FAILED` outcome.
+#
+# + action - Audit action of the run (`EngagementSyncRun`, `CoinRunCompleted`)
+# + entityType - Entity type
+# + entityId - Entity id
+# + correlationId - Correlation id
+# + return - The entry
+isolated function failedRunAudit(string action, string entityType, string entityId, string? correlationId)
+        returns store:AuditEntry {
+    store:AuditEntry entry = store:auditOf(systemActor(correlationId), action, entityType, entityId, {status: "FAILED"});
+    entry.outcome = "FAILED";
+    return entry;
+}
+
 # The jobs' system actor with a run's correlation id.
 #
 # + correlationId - Correlation id

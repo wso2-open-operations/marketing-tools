@@ -194,6 +194,8 @@ service http:InterceptableService / on jobsListener {
         if result is error {
             recordDbFailure(result);
             log:printError("Engagement sync failed", resilience:loggable(result), correlationId = correlationId);
+            // Engagements committed before the failure keep their own rows; this marks the run itself.
+            recordRunAudit(dbc, failedRunAudit("EngagementSyncRun", "sharing_engagement", types:COMMUNITY_MANAGEMENT, correlationId));
             return <http:InternalServerError>{body: {message: "Engagement sync failed"}};
         }
         logEngagementSync(result, correlationId);
@@ -237,6 +239,8 @@ service http:InterceptableService / on jobsListener {
         if result is error {
             recordDbFailure(result);
             log:printError("Coins conversion failed", resilience:loggable(result), correlationId = correlationId);
+            // Issues sent before the failure keep their own rows (and reconcile on the next run); this marks the run.
+            recordRunAudit(dbc, failedRunAudit("CoinRunCompleted", "scoring_coin_run", "FAILED", correlationId));
             return <http:InternalServerError>{body: {message: "Coins conversion failed"}};
         }
         logCoinConversion(result, correlationId);

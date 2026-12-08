@@ -35,6 +35,8 @@ isolated class FakeHousekeepingStore {
     private int usage;
     private int cursors;
     private final string failOn;
+    # The intents call that fails (1 = the first); 0 = none
+    private final int intentsFailAt;
     private final boolean settingsFail;
     private final store:Setting[] & readonly rows;
     private store:AuditEntry[] audits = [];
@@ -42,7 +44,8 @@ isolated class FakeHousekeepingStore {
     private int[] daysSeen = [0, 0, 0];
 
     isolated function init(int intents = 0, int usage = 0, int cursors = 0, string failOn = "",
-            boolean settingsFail = false, store:Setting[] rows = []) {
+            boolean settingsFail = false, store:Setting[] rows = [], int intentsFailAt = 0) {
+        self.intentsFailAt = intentsFailAt;
         self.intents = intents;
         self.usage = usage;
         self.cursors = cursors;
@@ -60,7 +63,7 @@ isolated class FakeHousekeepingStore {
 
     isolated function pruneNativeIntents(int days, int batchRows) returns int|error {
         lock {
-            if self.failOn == "intents" {
+            if self.failOn == "intents" || self.calls[0] + 1 == self.intentsFailAt {
                 return error("refused");
             }
             self.calls[0] += 1;
@@ -189,10 +192,30 @@ function testHousekeepingFailureIsReportedAndAuditedNotThrown() {
     test:assertEquals(audits.length(), 1);
     test:assertEquals(audits[0].outcome, "FAILED");
 
+    // A batch that committed before a later batch failed is still counted.
+    FakeHousekeepingStore midway = new (intents = 250, intentsFailAt = 2,
+        rows = [hkSetting("housekeeping.batch_rows", 100)]);
+    HousekeepingReport partial = runHousekeeping(midway);
+    test:assertEquals(partial.status, "FAILED");
+    test:assertEquals(partial.native_intents_deleted, 100, "the first batch committed before the second failed");
+    test:assertEquals(midway.auditRows()[0].after, {status: "FAILED", native_intents_deleted: 100,
+        api_usage_deleted: 0, sync_cursors_deleted: 0, settings: {nativeIntentDays: 7, apiUsageDays: 90,
+            syncCursorDays: 180, batchRows: 100}});
+
     FakeHousekeepingStore down = new (intents = 5, settingsFail = true);
     test:assertEquals(runHousekeeping(down).status, "FAILED");
     test:assertEquals(down.callCounts(), [0, 0, 0], "nothing is deleted without the settings");
     test:assertEquals(down.auditRows()[0].outcome, "FAILED");
+}
+
+@test:Config
+function testAFailedRunStillGetsItsAuditRow() {
+    store:AuditEntry sync = failedRunAudit("EngagementSyncRun", "sharing_engagement", "COMMUNITY_MANAGEMENT", "c-1");
+    test:assertEquals(sync.action, "EngagementSyncRun");
+    test:assertEquals(sync.outcome, "FAILED");
+    test:assertEquals(sync.after, {status: "FAILED"});
+    test:assertEquals(sync.correlationId, "c-1");
+    test:assertEquals(failedRunAudit("CoinRunCompleted", "scoring_coin_run", "FAILED", ()).outcome, "FAILED");
 }
 
 @test:Config
@@ -242,7 +265,9 @@ function testHousekeepingAgainstPostgres() returns error? {
         VALUES ('hk-it-old', '0192f0e0-0000-7000-8000-0000000029a1', now() - interval '30 days', NULL)
         ON CONFLICT DO NOTHING`);
     int auditsBefore = check itCount(db, `SELECT count(*)::int FROM audit_log WHERE action = 'HousekeepingRun'`);
-    HousekeepingReport report = runHousekeeping(new PgHousekeepingStore(db), "hk-it");
+    // Its own correlation id per run, so a second run against the same database still finds exactly one row.
+    string cid = "hk-it-" + time:utcNow()[0].toString();
+    HousekeepingReport report = runHousekeeping(new PgHousekeepingStore(db), cid);
     test:assertEquals(report.status, "DONE");
     test:assertTrue(report.native_intents_deleted >= 1);
     test:assertEquals(check itCount(db, `SELECT count(*)::int FROM sharing_native_intent WHERE employee_id = 'hk-it-old'`),
@@ -250,7 +275,7 @@ function testHousekeepingAgainstPostgres() returns error? {
     test:assertEquals(check itCount(db, `SELECT count(*)::int FROM audit_log WHERE action = 'HousekeepingRun'`),
             auditsBefore + 1, "one audit row per run");
     test:assertEquals(check itCount(db, `SELECT count(*)::int FROM audit_log
-                                         WHERE action = 'HousekeepingRun' AND correlation_id = 'hk-it'
+                                         WHERE action = 'HousekeepingRun' AND correlation_id = ${cid}
                                            AND after ->> 'status' = 'DONE'`), 1);
     check db.close();
 }

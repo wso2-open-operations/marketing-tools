@@ -120,6 +120,13 @@ function testSyncRepositoryRecordsOncePerPostAndDetectsIntent() returns error? {
     sharing:NativeIntent clickedAgain = check intents.open(emp, c.id, time:utcAddSeconds(now, 60));
     test:assertEquals(clickedAgain.openedAt, mine[0].openedAt, "a click after detection keeps the first time");
 
+    // Housekeeping prunes the intent a week after detection; the repost stays in sharing_engagement, so the next
+    // click is DETECTED straight away, not LOOKING and then NOT_FOUND.
+    _ = check db->execute(`DELETE FROM sharing_native_intent WHERE employee_id = ${emp}`);
+    sharing:NativeIntent afterPrune = check intents.open(emp, c.id, time:utcAddSeconds(now, 120));
+    test:assertEquals(sharing:nativeStatus(afterPrune, time:utcAddSeconds(now, 120)), sharing:DETECTED,
+            "rebuilt from the kept repost");
+
     map<types:EmployeeId> found = check connection:employeesOfMembers(db, [member]);
     test:assertEquals(found.length(), 0, "no member connection for the made-up member");
     check db.close();
