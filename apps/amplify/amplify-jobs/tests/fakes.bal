@@ -50,6 +50,7 @@ isolated class MemRunStore {
     private final map<MemRow> rows = {};
     private int nextId = 1;
     private MemStore? domain = ();
+    private int postsLastHour = 0;
 
     isolated function attach(MemStore domain) {
         lock {
@@ -214,7 +215,20 @@ isolated class MemRunStore {
 
     isolated function publishedToday(time:Utc now) returns int|error => 0;
 
-    isolated function publishedSince(time:Utc since) returns int|error => 0;
+    isolated function publishedSince(time:Utc since) returns int|error {
+        lock {
+            return self.postsLastHour;
+        }
+    }
+
+    # Sets what `publishedSince` reports (posting-rate alert tests).
+    #
+    # + posts - Shares published in the past hour
+    isolated function setPostsLastHour(int posts) {
+        lock {
+            self.postsLastHour = posts;
+        }
+    }
 
     isolated function forRow(string correlationId, int topN) returns Store => self.memStore();
 }

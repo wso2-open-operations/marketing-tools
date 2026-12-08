@@ -63,6 +63,8 @@ type RunConfig record {|
     int publishGapSeconds = 0;
     # Most extra seconds added to a paced post
     int publishJitterSeconds = 0;
+    # Posts in the past hour above which a run warns (`linkedinRateAlert`); 0 = off
+    int linkedinPostsAlertPerHour = 0;
     # Window after a campaign opens that its shares are spread over (pacing.bal); 0 = no spread
     int spreadSeconds = 0;
     # Novera card button URL template (`noveraButtonUrl`); empty = not configured
@@ -117,7 +119,7 @@ type RunStore isolated object {
     isolated function settings() returns RunSettings|error;
     isolated function connectionSweep() returns ConnectionSweep|error;
     isolated function publishedToday(time:Utc now) returns int|error;
-    # LinkedIn posts published at or after `since` (the hourly cap counts the last hour)
+    # LinkedIn posts published at or after `since` (the hourly cap and the posting-rate alert read the last hour)
     isolated function publishedSince(time:Utc since) returns int|error;
     # Store for one outbox row's writes, carrying its correlation id (audit and outbox rows).
     isolated function forRow(string correlationId, int topN) returns Store;

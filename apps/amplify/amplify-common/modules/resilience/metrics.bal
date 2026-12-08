@@ -76,6 +76,8 @@ public isolated function exportedBreakerValue(string component, string dependenc
 public const string OUTBOX_PENDING_METRIC = "amplify_outbox_pending";
 public const string OUTBOX_FAILED_METRIC = "amplify_outbox_failed";
 public const string OUTBOX_OLDEST_METRIC = "amplify_outbox_oldest_pending_seconds";
+# LinkedIn posts published in the past hour (amplify-jobs, posting-rate alert).
+public const string LINKEDIN_POSTS_LAST_HOUR_METRIC = "amplify_linkedin_posts_last_hour";
 
 # Sets the outbox backlog gauges (registers each on first use). Never fails the caller.
 #
@@ -88,6 +90,14 @@ public isolated function exportOutboxBacklog(string component, int pending, int 
     setGauge(OUTBOX_FAILED_METRIC, "Outbox rows that failed every attempt", component, <float>failed);
     setGauge(OUTBOX_OLDEST_METRIC, "Age in seconds of the oldest pending outbox row, -1 when none",
             component, oldestPendingSeconds is int ? <float>oldestPendingSeconds : -1.0);
+}
+
+# Exports how many LinkedIn posts went out in the past hour, so an alert can fire on a sudden rise.
+#
+# + component - Component name
+# + posts - Shares published in the past hour
+public isolated function exportLinkedInPostsLastHour(string component, int posts) {
+    setGauge(LINKEDIN_POSTS_LAST_HOUR_METRIC, "LinkedIn posts published in the past hour", component, <float>posts);
 }
 
 isolated function setGauge(string name, string description, string component, float value) {

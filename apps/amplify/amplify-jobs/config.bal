@@ -72,6 +72,10 @@ configurable int linkedinMaxPostsPerHour = 60;
 configurable int sharePublishGapMinutes = 10;
 # Most extra wait added to a paced post, minutes, so an employee's posts don't land at exact intervals.
 configurable int sharePublishJitterMinutes = 5;
+# Posting-rate alert (security review): a warning log and `linkedinRateAlert` on the run report when more LinkedIn posts
+# than this went out in the past hour. The gauge `amplify_linkedin_posts_last_hour` is exported either way. 0 = off.
+configurable int linkedinPostsAlertPerHour = 150;
+
 # Spread of each campaign's reposts, minutes (pacing.bal): a share waits for a point picked for it inside this
 # window after the campaign opens, so the burst of shares right after an announcement reaches LinkedIn as a
 # trickle. A share requested after its point goes at once. 0 turns the spread off.
