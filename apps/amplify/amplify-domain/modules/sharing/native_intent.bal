@@ -97,12 +97,19 @@ public isolated class PgNativeIntentRepository {
     }
 
     public isolated function open(types:EmployeeId employeeId, string campaignId, time:Utc now) returns NativeIntent|error {
+        // Housekeeping (V029) prunes intents a week after detection, but the repost itself stays in
+        // sharing_engagement. So a click on a campaign the employee already reposted is DETECTED from that row, not
+        // LOOKING and then NOT_FOUND (the sync's notification cursor won't see the old repost again).
         NativeIntentRow row = check self.db->queryRow(`
-            INSERT INTO sharing_native_intent (employee_id, campaign_id, opened_at)
-            VALUES (${employeeId}, CAST(${campaignId} AS uuid), CAST(${store:ts(now)} AS timestamptz))
+            INSERT INTO sharing_native_intent (employee_id, campaign_id, opened_at, detected_at)
+            VALUES (${employeeId}, CAST(${campaignId} AS uuid), CAST(${store:ts(now)} AS timestamptz),
+                (SELECT min(observed_at) FROM sharing_engagement
+                 WHERE employee_id = ${employeeId} AND campaign_id = CAST(${campaignId} AS uuid)
+                   AND action IN ('REPOST', 'REPOST_COMMENTARY') AND deleted_at IS NULL))
             ON CONFLICT (employee_id, campaign_id) DO UPDATE
                 SET opened_at = CASE WHEN sharing_native_intent.detected_at IS NULL THEN EXCLUDED.opened_at
-                                     ELSE sharing_native_intent.opened_at END
+                                     ELSE sharing_native_intent.opened_at END,
+                    detected_at = COALESCE(sharing_native_intent.detected_at, EXCLUDED.detected_at)
             RETURNING employee_id, campaign_id::text AS campaign_id, opened_at, detected_at`);
         return toIntent(row);
     }

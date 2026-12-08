@@ -245,3 +245,40 @@ isolated function coinsDb() returns postgresql:Client|error {
         return created;
     }
 }
+
+# Writes a run-level audit row (an engagement sync, a Coins conversion) in its own transaction. A failed write is
+# logged, not returned: the run already happened.
+#
+# + dbc - The run's client
+# + entry - Audit row, `()` when the run changed nothing worth a row
+isolated function recordRunAudit(postgresql:Client dbc, store:AuditEntry? entry) {
+    if entry is () {
+        return;
+    }
+    error? written = store:recordAudit(dbc, entry);
+    if written is error {
+        log:printError("Run audit not written", resilience:loggable(written), action = entry.action,
+                correlationId = entry.correlationId);
+    }
+}
+
+# The run-level audit row of a run that ended in an error: no counts (the run returned none), `FAILED` outcome.
+#
+# + action - Audit action of the run (`EngagementSyncRun`, `CoinRunCompleted`)
+# + entityType - Entity type
+# + entityId - Entity id
+# + correlationId - Correlation id
+# + return - The entry
+isolated function failedRunAudit(string action, string entityType, string entityId, string? correlationId)
+        returns store:AuditEntry {
+    store:AuditEntry entry = store:auditOf(systemActor(correlationId), action, entityType, entityId, {status: "FAILED"});
+    entry.outcome = "FAILED";
+    return entry;
+}
+
+# The jobs' system actor with a run's correlation id.
+#
+# + correlationId - Correlation id
+# + return - The actor
+isolated function systemActor(string? correlationId) returns store:Actor =>
+    {actorId: store:SYSTEM.actorId, roles: store:SYSTEM.roles, correlationId};
