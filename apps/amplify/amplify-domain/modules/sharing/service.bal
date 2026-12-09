@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import amplify_common.linkedin;
 import amplify_common.types;
 
 import ballerina/time;
@@ -117,6 +118,16 @@ public isolated function newOwnPost(ConnectionSnapshot? connection, OwnPostComma
         return types:domainError(types:ERR_CONNECTION_NEEDS_RECONNECT, "Connect your LinkedIn account first");
     }
     string text = check validOwnPostText(command.text, rules);
+    string? imageUrn = types:trimToNil(command.imageUrn);
+    string? alt = types:trimToNil(command.imageAltText);
+    if imageUrn is string && !linkedin:isImageUrn(imageUrn) {
+        return types:domainError(types:ERR_INVALID_PHOTO, "The photo isn't one Amplify uploaded");
+    }
+    if alt is string && (imageUrn is () || alt.length() > linkedin:PHOTO_ALT_TEXT_MAX_LENGTH) {
+        return types:domainError(types:ERR_INVALID_PHOTO, imageUrn is ()
+            ? "Alt text needs a photo"
+            : string `Alt text must be at most ${linkedin:PHOTO_ALT_TEXT_MAX_LENGTH} characters`);
+    }
     return {
         id,
         campaignId: (),
@@ -126,6 +137,8 @@ public isolated function newOwnPost(ConnectionSnapshot? connection, OwnPostComma
         targetResourceUrn: (),
         kind: types:OWN_POST,
         commentary: text,
+        imageUrn,
+        imageAltText: alt,
         requestedAt: now,
         publishedAt: (),
         failedAt: (),
@@ -207,6 +220,7 @@ public isolated function markPublished(ShareRequest request, types:PostUrn activ
     ShareRequest published = request.clone();
     published.publishedAt = now;
     published.commentary = ();
+    published.imageAltText = ();
     published.engagementId = engagementId;
     published.version = request.version + 1;
     Engagement engagement = {

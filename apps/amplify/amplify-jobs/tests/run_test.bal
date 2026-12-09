@@ -256,6 +256,60 @@ function ownPostPublishesOnceAndScoresAsOwnPost() returns error? {
     test:assertEquals(w.queue.statusOf(duplicate)[0], "DONE");
 }
 
+function photoPost(time:Utc now) returns sharing:ShareRequest => {
+    id: types:newUuidV7(),
+    campaignId: (),
+    employeeId: "emp-own",
+    provider: types:LINKEDIN,
+    providerApi: types:SHARE_ON_LINKEDIN,
+    targetResourceUrn: (),
+    kind: types:OWN_POST,
+    commentary: "Our team at the launch #ChoreoLabs",
+    imageUrn: "urn:li:image:C4E10AQF_1",
+    imageAltText: "The team on stage",
+    requestedAt: now,
+    publishedAt: (),
+    failedAt: (),
+    failureReason: (),
+    attempts: 1,
+    lastErrorCode: (),
+    engagementId: (),
+    version: 1
+};
+
+@test:Config
+function anOwnPostGoesOutWithItsPhotoAndTheAltTextIsCleared() returns error? {
+    World w = harness();
+    time:Utc now = time:utcNow();
+    check connectedEmployee(w.mem, w.cipher, "emp-own", now);
+    sharing:ShareRequest post = photoPost(now);
+    w.mem.putShare(post);
+    _ = w.queue.enqueue(events:REPOST_REQUESTED, {shareRequestId: post.id, campaignId: (), employeeId: "emp-own",
+        kind: types:OWN_POST, targetResourceUrn: (), attempts: 1}, "corr-photo");
+    _ = check run(w);
+    test:assertEquals(w.linkedIn.postCount(), 1);
+    test:assertEquals(w.linkedIn.lastPhoto(), ["urn:li:image:C4E10AQF_1", "The team on stage"]);
+    sharing:ShareRequest? published = check w.mem.shareById(post.id);
+    test:assertTrue(published !is () && published.imageAltText is () && published.imageUrn is string,
+            "the image id stays, the alt text is cleared with the text");
+}
+
+@test:Config
+function aRefusedPhotoPostFailsAsPhotoRefused() returns error? {
+    World w = harness();
+    time:Utc now = time:utcNow();
+    check connectedEmployee(w.mem, w.cipher, "emp-own", now);
+    w.linkedIn.setMode("422");
+    sharing:ShareRequest post = photoPost(now);
+    w.mem.putShare(post);
+    _ = w.queue.enqueue(events:REPOST_REQUESTED, {shareRequestId: post.id, campaignId: (), employeeId: "emp-own",
+        kind: types:OWN_POST, targetResourceUrn: (), attempts: 1}, "corr-photo");
+    _ = check run(w);
+    sharing:ShareRequest? failed = check w.mem.shareById(post.id);
+    test:assertTrue(failed !is () && failed.failedAt !is ());
+    test:assertEquals(failed is sharing:ShareRequest ? failed.lastErrorCode : (), sharing:PHOTO_REFUSED);
+}
+
 @test:Config
 function oneEmployeesSharesGoOutOneAtATime() returns error? {
     World w = harness();

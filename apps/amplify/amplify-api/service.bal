@@ -14,6 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 import amplify_api.auth;
+import amplify_common.linkedin;
 import amplify_common.resilience;
 import amplify_common.types;
 import amplify_domain.campaign;
@@ -40,7 +41,12 @@ const int MAX_REQUEST_BODY_BYTES = 65536;
 # declares its length reaches `BodyLimitInterceptor` and gets problem details, and an absurd one never gets read.
 # A chunked body carries no length to check, so this bound is the one that stops it: the listener answers 413 itself,
 # before any interceptor runs, so that answer has no problem details body.
-const int MAX_ENTITY_BODY_BYTES = MAX_REQUEST_BODY_BYTES * 2;
+const int MAX_ENTITY_BODY_BYTES = MAX_PHOTO_BODY_BYTES + MAX_REQUEST_BODY_BYTES;
+
+# The one route that takes a larger body: an own post's photo (`POST /own-posts/photos`), up to 5 MB of image bytes.
+const string PHOTO_ROUTE = "/own-posts/photos";
+# Its limit, bytes: the photo limit plus room for nothing else (the body is the bytes alone).
+const int MAX_PHOTO_BODY_BYTES = linkedin:PHOTO_MAX_BYTES;
 
 // Request bodies here are small JSON documents; without a limit the listener buffers whatever it is sent, and the
 // idempotency hash serialises it again, before validation can refuse it. `BodyLimitInterceptor` answers a request
@@ -117,10 +123,20 @@ isolated service class BodyLimitInterceptor {
     isolated resource function 'default [string... path](http:RequestContext ctx, http:Request req)
             returns http:NextService|http:Response|error? {
         string|http:HeaderNotFoundError length = req.getHeader("content-length");
+        boolean photoRoute = req.rawPath.startsWith(PHOTO_ROUTE);
+        if length is http:HeaderNotFoundError && !photoRoute && req.hasHeader("transfer-encoding") {
+            // A chunked body declares no length. The transport bound is set for the photo route, so every other
+            // route measures it here: read (it stays available to the resource) and refuse past the API limit.
+            byte[]|http:ClientError read = req.getBinaryPayload();
+            if read is http:ClientError || read.length() > MAX_REQUEST_BODY_BYTES {
+                return payloadTooLarge(cid(ctx));
+            }
+        }
         if length is string {
             int|error declared = int:fromString(length.trim());
-            if declared is int && declared > MAX_REQUEST_BODY_BYTES {
-                return payloadTooLarge(cid(ctx));
+            int maxBytes = photoRoute ? MAX_PHOTO_BODY_BYTES : MAX_REQUEST_BODY_BYTES;
+            if declared is int && declared > maxBytes {
+                return payloadTooLarge(cid(ctx), maxBytes);
             }
         }
         return ctx.next();
@@ -131,11 +147,11 @@ isolated service class BodyLimitInterceptor {
 #
 # + correlationId - Correlation id
 # + return - The response
-isolated function payloadTooLarge(string? correlationId) returns http:Response {
+isolated function payloadTooLarge(string? correlationId, int maxBytes = MAX_REQUEST_BODY_BYTES) returns http:Response {
     http:Response res = new;
     res.statusCode = 413;
     res.setJsonPayload(problem(413, "Payload Too Large", PAYLOAD_TOO_LARGE,
-            string `The request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes`, correlationId).toJson(),
+            string `The request body is larger than ${maxBytes} bytes`, correlationId).toJson(),
             PROBLEM_JSON);
     return res;
 }
@@ -442,6 +458,22 @@ service http:InterceptableService / on apiListener {
         // a retry after a lost answer replays the first answer instead of posting the text again.
         return idempotent(ctx, req, p, "/own-posts", b.toJson(),
                 isolated function() returns http:StatusCodeResponse => requestOwnPost(p, id, b), b.requestId);
+    }
+
+    # Uploads a photo for the caller's next own post to LinkedIn and answers its image id (ADR-051 amendment
+    # 2026-12-09). The body is the photo itself (`image/jpeg` or `image/png`, at most 5 MB); nothing is stored.
+    #
+    # + ctx - Request context
+    # + req - Request
+    # + return - 201 `{linkedinImageUrn}`, or problem details
+    resource function post own\-posts/photos(http:RequestContext ctx, http:Request req) returns http:Response|error {
+        auth:Principal p = check principalOf(ctx);
+        string? id = cid(ctx);
+        byte[]|http:ClientError bytes = req.getBinaryPayload();
+        if bytes is http:ClientError {
+            return toResponse(unprocessable(types:ERR_INVALID_PHOTO, "The photo couldn't be read", id));
+        }
+        return toResponse(uploadOwnPostPhoto(p, id, req.getContentType(), bytes));
     }
 
     # The caller's own posts, newest first, and the rules a new one must meet.

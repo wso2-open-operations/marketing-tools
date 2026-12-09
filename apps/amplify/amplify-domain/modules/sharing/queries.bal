@@ -47,6 +47,9 @@ public type ShareView record {|
     time:Utc? failedAt;
 |};
 
+# `last_error_code` of an own post LinkedIn refused with its photo (amplify-jobs): the photo may have expired.
+public const PHOTO_REFUSED = "PHOTO_REFUSED";
+
 # One own post as the employee sees it (`GET /me/own-posts`). The text isn't kept once it is published.
 public type OwnPostView record {|
     # Share request id
@@ -63,6 +66,10 @@ public type OwnPostView record {|
     time:Utc? failedAt;
     # The post on LinkedIn, once published
     types:PostUrn? postUrn;
+    # Whether it has a photo
+    boolean hasPhoto = false;
+    # Whether LinkedIn refused it with its photo (the photo may have expired): post it again
+    boolean photoRefused = false;
 |};
 
 type OwnPostViewRow record {|
@@ -73,6 +80,8 @@ type OwnPostViewRow record {|
     time:Utc? published_at;
     time:Utc? failed_at;
     string? post_urn;
+    boolean has_photo;
+    boolean photo_refused;
 |};
 
 # PO dashboard tile 7.
@@ -136,8 +145,10 @@ public isolated function ownPostsOf(postgresql:Client db, types:EmployeeId emplo
         returns OwnPostView[]|error {
     stream<OwnPostViewRow, error?> rows = db->query(`
         SELECT sr.id::text AS id, sr.status, sr.failure_reason, sr.requested_at, sr.published_at, sr.failed_at,
-               e.activity_urn AS post_urn
+               e.activity_urn AS post_urn, b.image_urn IS NOT NULL AS has_photo,
+               coalesce(b.last_error_code = ${PHOTO_REFUSED}, false) AS photo_refused
         FROM sharing_share_request_v sr
+        JOIN sharing_share_request b ON b.id = sr.id
         LEFT JOIN sharing_engagement e ON e.id = sr.engagement_id
         WHERE sr.employee_id = ${employeeId} AND sr.kind = 'OWN_POST'
         ORDER BY sr.requested_at DESC LIMIT ${'limit}`);
@@ -149,7 +160,9 @@ public isolated function ownPostsOf(postgresql:Client db, types:EmployeeId emplo
             requestedAt: r.requested_at,
             publishedAt: r.published_at,
             failedAt: r.failed_at,
-            postUrn: r.post_urn
+            postUrn: r.post_urn,
+            hasPhoto: r.has_photo,
+            photoRefused: r.photo_refused
         };
 }
 

@@ -594,6 +594,8 @@ isolated class FakeLinkedIn {
     private string? lastCommentary = ();
     private string? lastCorrelationId = ();
     private string? lastTitle = ();
+    private string? lastImage = ();
+    private string? lastAlt = ();
 
     isolated function setMode(string mode) {
         lock {
@@ -610,6 +612,12 @@ isolated class FakeLinkedIn {
     isolated function last() returns [string?, string?, string?] {
         lock {
             return [self.lastBearer, self.lastCommentary, self.lastCorrelationId];
+        }
+    }
+
+    isolated function lastPhoto() returns [string?, string?] {
+        lock {
+            return [self.lastImage, self.lastAlt];
         }
     }
 
@@ -639,6 +647,8 @@ isolated class FakeLinkedIn {
             self.lastCommentary = command.commentary;
             self.lastCorrelationId = command.correlationId;
             self.lastTitle = command.targetTitle;
+            self.lastImage = command.imageUrn;
+            self.lastAlt = command.imageAltText;
             match self.mode {
                 "401" => {
                     return providerError(linkedin:UNAUTHORIZED, 401, false);

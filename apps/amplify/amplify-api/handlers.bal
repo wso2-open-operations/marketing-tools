@@ -492,9 +492,16 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
+        OwnPostPhotoBody? photo = body.photo;
+        string? imageUrn = ();
+        string? imageAltText = ();
+        if photo is OwnPostPhotoBody {
+            imageUrn = photo.linkedinImageUrn;
+            imageAltText = photo.altText;
+        }
         sharing:ShareRequest request = check sharing:requestOwnPost(check shareRepository(actor),
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, text: body.text}, ownPostRules(settings), now);
+                {employeeId: p.employeeId, text: body.text, imageUrn, imageAltText}, ownPostRules(settings), now);
         return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
         if e is sharing:OwnPostLockBusy {
@@ -503,6 +510,74 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
             return unavailable(DEPENDENCY_UNAVAILABLE, correlationId);
         }
         return failure(e, correlationId, "Write own post");
+    }
+}
+
+# Uploads the caller's photo for an own post to LinkedIn, as them, and answers LinkedIn's image id for the post
+# (ADR-051 amendment 2026-12-09). The bytes go from this request straight to LinkedIn: they are never stored or
+# logged. The caller then sends the id with `POST /own-posts`.
+#
+# + p - Caller
+# + correlationId - Correlation id
+# + contentType - The request's `Content-Type`
+# + bytes - The photo
+# + return - 201 `{linkedinImageUrn}`, or problem details
+isolated function uploadOwnPostPhoto(auth:Principal p, string? correlationId, string contentType, byte[] bytes)
+        returns http:StatusCodeResponse {
+    do {
+        Settings settings = check loadSettings();
+        if !settings.sharingEnabled {
+            return conflicted(FEATURE_DISABLED, "Posting is paused right now", correlationId);
+        }
+        linkedin:PhotoInfo|string photo = linkedin:checkPhoto(bytes);
+        if photo is string {
+            return unprocessable(types:ERR_INVALID_PHOTO, photo, correlationId);
+        }
+        string declared = contentType.trim().toLowerAscii();
+        if !declared.startsWith(photo.contentType) {
+            return unprocessable(types:ERR_INVALID_PHOTO, "The photo's type doesn't match its contents", correlationId);
+        }
+        time:Utc now = time:utcNow();
+        connection:LinkedInConnection? linked = check (check connectionRepository(actorOf(p, correlationId)))
+            .findByEmployee(p.employeeId, types:LINKEDIN);
+        connection:TokenRef? ref = linked is () ? () : linked.currentToken;
+        if linked is () || linked.removedAt !is () || ref is ()
+                || !connection:canShare(linked, now, settings.reminderDays) {
+            return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
+        }
+        linkedin:PhotoUploadPort? uploader = photoUploader();
+        var sealer = cipher();
+        if uploader is () || sealer is () {
+            log:printWarn("Own post photo upload is not configured", correlationId = correlationId);
+            return unavailable(DEPENDENCY_UNAVAILABLE, correlationId);
+        }
+        connection:StoredToken? token = check (check tokenRepository()).find(ref);
+        if token is () {
+            return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
+        }
+        // Plaintext lives only in this frame, only for the upload. Never logged.
+        string|error bearer = connection:openToken(sealer, token);
+        if bearer is error {
+            log:printError("Stored LinkedIn token did not open (key ring?)", bearer, correlationId = correlationId);
+            return unavailable(DEPENDENCY_UNAVAILABLE, correlationId);
+        }
+        string|linkedin:ProviderError urn = uploader.uploadPhoto(bearer, linked.memberUrn, bytes, correlationId);
+        if urn is linkedin:ProviderError {
+            linkedin:ProviderErrorCode code = urn.detail().code;
+            log:printWarn("Own post photo upload failed", errorCode = code, correlationId = correlationId);
+            if code == linkedin:UNAUTHORIZED {
+                return conflicted(LINKEDIN_NOT_CONNECTED, "Reconnect your LinkedIn account, then try again",
+                        correlationId);
+            }
+            if code == linkedin:REJECTED || code == linkedin:FORBIDDEN {
+                return unprocessable(types:ERR_INVALID_PHOTO, "LinkedIn didn't take this photo", correlationId);
+            }
+            return unavailable(DEPENDENCY_UNAVAILABLE, correlationId,
+                    "LinkedIn couldn't take the photo right now. Try again shortly.");
+        }
+        return <http:Created>{body: {linkedinImageUrn: urn}};
+    } on fail error e {
+        return failure(e, correlationId, "Upload own post photo");
     }
 }
 

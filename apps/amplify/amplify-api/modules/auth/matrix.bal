@@ -60,6 +60,7 @@ final Rule[] & readonly MATRIX_PART_1 = [
     {method: "GET", path: "/me/native-intents", requires: EMPLOYEE, capability: "shares.native", useCase: "Own; nativeStatus LOOKING (under 24 h) / DETECTED / NOT_FOUND"},
     // S3 External Sharing
     {method: "POST", path: "/own-posts", requires: EMPLOYEE, capability: "own_posts.write", useCase: "Own; posted as the caller; own_post.* rules, weekly limit (ADR-051)"},
+    {method: "POST", path: "/own-posts/photos", requires: EMPLOYEE, capability: "own_posts.write", useCase: "Own; the photo goes to LinkedIn as the caller, only its image id comes back (ADR-051)"},
     {method: "GET", path: "/me/own-posts", requires: EMPLOYEE, capability: "own_posts.read_own"},
     {method: "GET", path: "/me/external-shares", requires: EMPLOYEE, capability: "external_shares.read_own"},
     {method: "GET", path: "/po/external-shares", requires: CAN_REVIEW_SHARES, capability: "external_shares.review"},

@@ -53,6 +53,10 @@ public type ShareRequest record {|
     types:PostKind kind;
     # Employee's words (an own post's whole text); cleared once published
     string? commentary;
+    # Own post only: its photo, uploaded to LinkedIn at submit (`urn:li:image:...`); the bytes are never kept
+    string? imageUrn = ();
+    # Own post only: the photo's alt text; cleared once published, like the commentary
+    string? imageAltText = ();
     # First request time
     time:Utc requestedAt;
     # Published fact
@@ -144,6 +148,10 @@ public type OwnPostCommand record {|
     types:EmployeeId employeeId;
     # The post text, plain text
     string text;
+    # The photo amplify-api uploaded to LinkedIn for this post, `()` for text only
+    string? imageUrn = ();
+    # The photo's alt text
+    string? imageAltText = ();
 |};
 
 # The rules an own post must meet (`own_post.*` settings, changed by the PO team).
