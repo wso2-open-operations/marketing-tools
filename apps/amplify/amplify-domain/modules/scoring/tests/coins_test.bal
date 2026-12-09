@@ -206,9 +206,9 @@ isolated class FakeCoinRepo {
         }
     }
 
-    public isolated function committedCoins(string runId) returns int|error {
+    public isolated function committedCoins(string runId) returns decimal|error {
         lock {
-            int sum = 0;
+            decimal sum = 0;
             foreach FakeIssue i in self.issueRows {
                 if i.runId == runId && (i.status == COIN_SENT || i.status == COIN_PENDING || i.status == COIN_UNKNOWN) {
                     sum += i.coins;
@@ -481,7 +481,7 @@ isolated class FakeCoins {
         }
     }
 
-    public isolated function transfer(string toAddress, int amount, string? correlationId = ())
+    public isolated function transfer(string toAddress, decimal amount, string? correlationId = ())
             returns coins:Transfer|coins:CoinsError {
         lock {
             coins:CoinsError? f = self.failures[toAddress];
@@ -579,14 +579,14 @@ function cand(int carryIn, int[] points, string? wallet = "0xw") returns CoinCan
 @test:Config
 function onlyWholeBlocksConvertAndTheRestCarries() {
     CoinPlan p = <CoinPlan>planConversion(cand(40, [100, 90]), ON, ());
-    test:assertEquals([p.pointsIn, p.carryIn, p.coins, p.carryOut], [190, 40, 20, 30]);
+    test:assertEquals([p.pointsIn, p.carryIn, p.coins, p.carryOut], [190, 40, 20d, 30]);
     test:assertEquals(p.references, ["ADJ-0", "ADJ-1"]);
-    test:assertEquals([p.blockPoints, p.blockCoins], [100, 10], "the rate is recorded with the issue");
+    test:assertEquals([p.blockPoints, p.blockCoins], [100, 10d], "the rate is recorded with the issue");
     test:assertEquals(planConversion(cand(0, [99]), ON, ()), (), "no whole block");
     test:assertEquals(planConversion(cand(50, [80, -40]), ON, ()), (), "a reversal counts negative");
     test:assertEquals(planConversion(cand(0, [-30]), ON, ()), (), "a negative total converts nothing");
     CoinPlan carry = <CoinPlan>planConversion(cand(120, []), ON, ());
-    test:assertEquals([carry.coins, carry.carryOut], [10, 20], "a carry above a block converts on its own");
+    test:assertEquals([carry.coins, carry.carryOut], [10d, 20], "a carry above a block converts on its own");
     test:assertEquals(planConversion(cand(500, []), {walletsEnabled: true, blockPoints: 0}, ()), ());
 }
 
@@ -594,11 +594,32 @@ function onlyWholeBlocksConvertAndTheRestCarries() {
 function capsHoldBackWholeBlocksAsCarry() {
     CoinSettings capped = {walletsEnabled: true, maxCoinsPerPerson: 25};
     CoinPlan p = <CoinPlan>planConversion(cand(0, [1000]), capped, ());
-    test:assertEquals([p.coins, p.carryOut], [20, 800], "25 Coins is two whole blocks; 800 points carry");
+    test:assertEquals([p.coins, p.carryOut], [20d, 800], "25 Coins is two whole blocks; 800 points carry");
     CoinPlan r = <CoinPlan>planConversion(cand(0, [1000]), ON, 35);
-    test:assertEquals([r.coins, r.carryOut], [30, 700], "what is left of the run cap");
+    test:assertEquals([r.coins, r.carryOut], [30d, 700], "what is left of the run cap");
     test:assertEquals(planConversion(cand(0, [1000]), ON, 5), (), "less than a block left");
     test:assertEquals(planConversion(cand(0, [1000]), ON, -10), ());
+}
+
+@test:Config
+function fractionalRatesSendCentsOfACoin() {
+    CoinSettings cents = {walletsEnabled: true, blockPoints: 1, blockCoins: 0.01};
+    CoinPlan p = <CoinPlan>planConversion(cand(0, [37]), cents, ());
+    test:assertEquals([p.coins, p.carryOut], [0.37d, 0], "1 point = 0.01 Coins: every point converts");
+    test:assertEquals(p.blockCoins, 0.01d);
+    CoinSettings odd = {walletsEnabled: true, blockPoints: 10, blockCoins: 2.5};
+    CoinPlan q = <CoinPlan>planConversion(cand(3, [25]), odd, ());
+    test:assertEquals([q.coins, q.carryOut], [5d, 8], "two blocks of 2.5 Coins; 8 points carry");
+    CoinPlan capped = <CoinPlan>planConversion(cand(0, [1000]), {walletsEnabled: true, blockPoints: 1,
+        blockCoins: 0.01, maxCoinsPerPerson: 2.345}, ());
+    test:assertEquals([capped.coins, capped.carryOut], [2.34d, 766], "the person cap keeps whole cents");
+    CoinPlan run = <CoinPlan>planConversion(cand(0, [100]), cents, 0.5);
+    test:assertEquals([run.coins, run.carryOut], [0.5d, 50], "what is left of the run cap, in cents");
+    test:assertEquals(planConversion(cand(0, [100]), cents, 0.005), (), "less than a cent left");
+    test:assertEquals(planConversion(cand(0, [100]), {walletsEnabled: true, blockPoints: 1, blockCoins: 0.001}, ()),
+            (), "a rate finer than a cent converts nothing");
+    test:assertTrue(isCoinAmount(0.01) && isCoinAmount(10) && !isCoinAmount(0.005) && !isCoinAmount(0));
+    test:assertTrue(sameAmount("0.370000000", 0.37) && !sameAmount("0.36", 0.37));
 }
 
 @test:Config
@@ -692,12 +713,12 @@ function aRunPaysWholeBlocksAndARerunSendsNothingNew() returns error? {
     CoinRunReport r = check convertCoins(repo, svc, ON, {correlationId: "c-1"}, DEC1);
     test:assertEquals(r.status, RUN_DONE);
     test:assertEquals(r.period, "2026-12");
-    test:assertEquals([r.sent, r.coinsSent, r.skippedNoWallet, r.failed, r.unknown], [2, 30, 1, 0, 0]);
-    test:assertEquals(r.totals, {issuesSent: 2, coinsSent: 30, issuesFailed: 0, issuesUnknown: 0, issuesSkipped: 1});
+    test:assertEquals([r.sent, r.coinsSent, r.skippedNoWallet, r.failed, r.unknown], [2, 30d, 1, 0, 0]);
+    test:assertEquals(r.totals, {issuesSent: 2, coinsSent: 30d, issuesFailed: 0, issuesUnknown: 0, issuesSkipped: 1});
     test:assertEquals(repo.runStatusOf("2026-12"), RUN_DONE);
 
     CoinIssue alice = <CoinIssue>repo.issueOf("alice", "2026-12");
-    test:assertEquals([alice.pointsIn, alice.carryIn, alice.coins, alice.carryOut], [230, 0, 20, 30]);
+    test:assertEquals([alice.pointsIn, alice.carryIn, alice.coins, alice.carryOut], [230, 0, 20d, 30]);
     test:assertEquals(alice.status, COIN_SENT);
     test:assertEquals(alice.transferReference, "tx-1");
     test:assertEquals([repo.row(a1).status, repo.row(a2).status], [types:PAID, types:PAID]);
@@ -722,9 +743,9 @@ function aRunPaysWholeBlocksAndARerunSendsNothingNew() returns error? {
     CoinRunReport jan = check convertCoins(repo, svc, ON, {}, jan1);
     test:assertEquals(jan.period, "2027-01");
     CoinIssue aliceJan = <CoinIssue>repo.issueOf("alice", "2027-01");
-    test:assertEquals([aliceJan.carryIn, aliceJan.pointsIn, aliceJan.coins, aliceJan.carryOut], [30, 70, 10, 0]);
-    test:assertEquals((<CoinIssue>repo.issueOf("carol", "2027-01")).coins, 30);
-    test:assertEquals((<CoinIssue>repo.issueOf("bob", "2027-01")).coins, 20);
+    test:assertEquals([aliceJan.carryIn, aliceJan.pointsIn, aliceJan.coins, aliceJan.carryOut], [30, 70, 10d, 0]);
+    test:assertEquals((<CoinIssue>repo.issueOf("carol", "2027-01")).coins, 30d);
+    test:assertEquals((<CoinIssue>repo.issueOf("bob", "2027-01")).coins, 20d);
 }
 
 @test:Config
@@ -757,9 +778,9 @@ function capsLimitThePersonAndTheRun() returns error? {
     FakeCoins svc = new;
     CoinRunReport r = check convertCoins(repo, svc, {walletsEnabled: true, maxCoinsPerPerson: 60, maxCoinsPerRun: 100},
             {}, DEC1);
-    test:assertEquals(r.coinsSent, 100);
-    test:assertEquals((<CoinIssue>repo.issueOf("e1", "2026-12")).coins, 60);
-    test:assertEquals((<CoinIssue>repo.issueOf("e2", "2026-12")).coins, 40, "what the run cap left");
+    test:assertEquals(r.coinsSent, 100d);
+    test:assertEquals((<CoinIssue>repo.issueOf("e1", "2026-12")).coins, 60d);
+    test:assertEquals((<CoinIssue>repo.issueOf("e2", "2026-12")).coins, 40d, "what the run cap left");
     test:assertEquals((<CoinIssue>repo.issueOf("e2", "2026-12")).carryOut, 600);
     test:assertEquals(repo.issueOf("e3", "2026-12"), (), "the run cap is spent; e3 keeps every point");
 }

@@ -48,7 +48,7 @@ isolated class WalletCoins {
         }
     }
 
-    public isolated function transfer(string toAddress, int amount, string? correlationId = ())
+    public isolated function transfer(string toAddress, decimal amount, string? correlationId = ())
             returns coins:Transfer|coins:CoinsError => coins:coinsError(coins:REJECTED, "not here");
 
     public isolated function walletsOf(string userAssertion, string? correlationId = ())

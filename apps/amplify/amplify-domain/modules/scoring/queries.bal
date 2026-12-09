@@ -244,7 +244,7 @@ public isolated function reversalsOf(postgresql:Client db, types:LedgerReference
 # One employee's Coins: what they received, the carry toward the next block and the captured wallet.
 public type CoinSummary record {|
     # Coins in their SENT issues
-    int coinsReceived;
+    decimal coinsReceived;
     # carry_out of their last SENT issue (points that count toward the next block on top of the HELD ones)
     int carryPoints;
     # Captured wallet address (unmasked; the API masks it), `()` when none
@@ -261,7 +261,7 @@ public type CoinSummary record {|
 public isolated function coinSummaryOf(postgresql:Client db, types:EmployeeId employeeId) returns CoinSummary|error {
     CoinSummary summary = check db->queryRow(`
         SELECT coalesce((SELECT sum(coins) FROM scoring_coin_issue
-                          WHERE employee_id = ${employeeId} AND status = 'SENT'), 0)::int AS "coinsReceived",
+                          WHERE employee_id = ${employeeId} AND status = 'SENT'), 0)::numeric AS "coinsReceived",
                coalesce((SELECT carry_out FROM scoring_coin_issue WHERE employee_id = ${employeeId} AND status = 'SENT'
                           ORDER BY sent_at DESC, created_at DESC LIMIT 1), 0)::int AS "carryPoints",
                (SELECT wallet_address FROM scoring_coin_wallet WHERE employee_id = ${employeeId}) AS "walletAddress",
@@ -278,7 +278,7 @@ public type CoinConversion record {|
     # Points converted: whole blocks × block points (carry in + points in − carry out)
     int points;
     # Coins
-    int coins;
+    decimal coins;
     # `SENT`, or `PENDING` / `UNKNOWN` while the transfer is not confirmed
     CoinIssueStatus status;
     # The Coins service's transfer reference (SENT only)
@@ -303,7 +303,7 @@ type ConversionRow record {|
     string reference;
     string employee_id;
     int points;
-    int coins;
+    decimal coins;
     string status;
     string? transfer_reference;
     time:Utc at;
@@ -367,7 +367,7 @@ public isolated function timelineOf(postgresql:Client db, types:EmployeeId emplo
     }
     if issueIds.length() > 0 {
         stream<ConversionRow, error?> rows = db->query(sql:queryConcat(`
-            SELECT id::text AS id, reference, employee_id, ((coins / block_coins) * block_points)::int AS points, coins,
+            SELECT id::text AS id, reference, employee_id, (carry_in + points_in - carry_out) AS points, coins,
                    status, transfer_reference, coalesce(sent_at, attempted_at, created_at) AS at
             FROM scoring_coin_issue WHERE id::text IN (`, sql:arrayFlattenQuery(issueIds), `)`));
         check from ConversionRow r in rows

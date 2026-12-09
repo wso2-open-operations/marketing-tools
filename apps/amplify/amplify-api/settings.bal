@@ -20,6 +20,7 @@
 // (`PO_SETTINGS`) through `PUT /po/settings`; admins change everything.
 
 import amplify_api.scheduler;
+import amplify_domain.scoring;
 import amplify_domain.store;
 
 import ballerina/time;
@@ -62,7 +63,7 @@ type Settings record {|
     # `coin.block_points`: points in one conversion block
     int coinBlockPoints = 100;
     # `coin.block_coins`: Coins one block becomes
-    int coinBlockCoins = 10;
+    decimal coinBlockCoins = 10;
     # `coin.schedule`: how often points convert, `MONTHLY` (the 1st), `WEEKLY` (Mondays) or `DAILY`
     string coinSchedule = "MONTHLY";
     # `coin.wallets_enabled`: the automatic conversion sends Coins to captured wallets; off = points keep counting
@@ -103,8 +104,9 @@ type Settings record {|
 
 # One editable key: its kind and allowed range.
 type SettingRule record {|
-    # `int`, `boolean`, `enum`, `schedule` (scheduler format, ADR-026) or `text`
-    "int"|"boolean"|"enum"|"schedule"|"text" kind;
+    # `int`, `coins` (a Coin amount: more than 0, at most `scoring:COIN_PLACES` decimal places, at most `max`),
+    # `boolean`, `enum`, `schedule` (scheduler format, ADR-026) or `text`
+    "int"|"coins"|"boolean"|"enum"|"schedule"|"text" kind;
     # Smallest int; for `schedule`, the shortest `@every` interval in seconds
     int min = 0;
     # Largest int; for `text`, the most characters
@@ -133,9 +135,10 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_OWN_POST_MIN_LENGTH]: {kind: "int", min: 0, max: 1000},
     [SETTING_OWN_POST_REQUIRED_TEXT]: {kind: "text", max: 100},
     // Tight on purpose: the PO team changes these without an admin, and one typo would mis-convert everyone's
-    // held points at the next run. The ratio is checked too (`coinRateProblem`): at most 1 Coin per point.
-    [SETTING_COIN_BLOCK_POINTS]: {kind: "int", min: 10, max: 10000},
-    [SETTING_COIN_BLOCK_COINS]: {kind: "int", min: 1, max: 1000},
+    // held points at the next run. The ratio is checked too (`withCoinRateChecked`): at most 1 Coin per point.
+    // 1 point = 0.01 Coins is block_points 1, block_coins 0.01.
+    [SETTING_COIN_BLOCK_POINTS]: {kind: "int", min: 1, max: 10000},
+    [SETTING_COIN_BLOCK_COINS]: {kind: "coins", max: 1000},
     [SETTING_COIN_SCHEDULE]: {kind: "enum", values: ["MONTHLY", "WEEKLY", "DAILY"]},
     [SETTING_COIN_WALLETS_ENABLED]: {kind: "boolean"},
     [SETTING_COIN_MAX_PER_PERSON]: {kind: "int", min: 1, max: 1000000},
@@ -292,7 +295,8 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
                 s.coinBlockPoints = v is int && v > 0 ? v : s.coinBlockPoints;
             }
             SETTING_COIN_BLOCK_COINS => {
-                s.coinBlockCoins = v is int && v > 0 ? v : s.coinBlockCoins;
+                decimal? blockCoins = coinAmountOf(v);
+                s.coinBlockCoins = blockCoins is decimal ? blockCoins : s.coinBlockCoins;
             }
             SETTING_COIN_SCHEDULE => {
                 s.coinSchedule = v == "WEEKLY" ? "WEEKLY" : v == "DAILY" ? "DAILY" : "MONTHLY";
@@ -381,6 +385,13 @@ isolated function checkSettingChange(string key, json value) returns [string, st
                 return [INVALID_SETTING, string `${key} must be a whole number from ${rule.min} to ${rule.max}`];
             }
         }
+        "coins" => {
+            decimal? c = coinAmountOf(value);
+            if c is () || c > <decimal>rule.max {
+                return [INVALID_SETTING,
+                    string `${key} must be a number of Coins from 0.01 to ${rule.max}, with at most 2 decimal places`];
+            }
+        }
         "boolean" => {
             if value !is boolean {
                 return [INVALID_SETTING, string `${key} must be true or false`];
@@ -407,4 +418,26 @@ isolated function checkSettingChange(string key, json value) returns [string, st
         }
     }
     return ();
+}
+
+# A Coin amount from a stored or sent JSON value: more than 0 with at most `scoring:COIN_PLACES` decimal places.
+#
+# + value - JSON number (an int or a decimal; a float is taken only when it is exactly such an amount)
+# + return - The amount, or `()` when the value is not one
+isolated function coinAmountOf(json value) returns decimal? {
+    decimal d;
+    if value is int {
+        d = <decimal>value;
+    } else if value is decimal {
+        d = value;
+    } else if value is float {
+        decimal|error parsed = decimal:fromString(value.toString());
+        if parsed is error {
+            return ();
+        }
+        d = parsed;
+    } else {
+        return ();
+    }
+    return scoring:isCoinAmount(d) ? d : ();
 }

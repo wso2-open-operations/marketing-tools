@@ -93,12 +93,13 @@ public type CoinSettings record {|
     boolean walletsEnabled = false;
     # `coin.block_points`
     int blockPoints = 100;
-    # `coin.block_coins`
-    int blockCoins = 10;
+    # `coin.block_coins`: Coins one block becomes, at most `COIN_PLACES` decimal places (1 point = 0.01 Coins is
+    # `blockPoints = 1`, `blockCoins = 0.01`)
+    decimal blockCoins = 10;
     # `coin.max_coins_per_person`
-    int maxCoinsPerPerson = 500;
+    decimal maxCoinsPerPerson = 500;
     # `coin.max_coins_per_run`
-    int maxCoinsPerRun = 50000;
+    decimal maxCoinsPerRun = 50000;
     # `coin.schedule`: `MONTHLY`, `WEEKLY` or `DAILY`; names the period
     string schedule = "MONTHLY";
     # `coin.verify_max_age_hours`: an engagement row converts only when verified this recently (V027)
@@ -133,14 +134,14 @@ public type CoinPlan record {|
     int pointsIn;
     # Carry in
     int carryIn;
-    # Coins, whole blocks
-    int coins;
+    # Coins, whole blocks (blocks x `blockCoins`)
+    decimal coins;
     # Carry out
     int carryOut;
     # Rate used
     int blockPoints;
     # Rate used
-    int blockCoins;
+    decimal blockCoins;
     # Rows taken
     types:LedgerReference[] references;
     # Wallet, `()` when none (the issue is SKIPPED_NO_WALLET)
@@ -160,7 +161,7 @@ public type CoinIssue record {|
     # Carry in
     int carryIn;
     # Coins
-    int coins;
+    decimal coins;
     # Carry out
     int carryOut;
     # Wallet, `()` when skipped
@@ -194,7 +195,7 @@ public type CoinRunTotals record {|
     # Issues SENT in the period
     int issuesSent = 0;
     # Coins sent in the period
-    int coinsSent = 0;
+    decimal coinsSent = 0;
     # Issues FAILED
     int issuesFailed = 0;
     # Issues UNKNOWN or still PENDING
@@ -230,7 +231,7 @@ public type CoinRunReport record {|
     # Transfers recorded in this run
     int sent = 0;
     # Coins in those transfers
-    int coinsSent = 0;
+    decimal coinsSent = 0;
     # Transfers the service refused in this run
     int failed = 0;
     # Transfers with no clear answer in this run
@@ -283,7 +284,7 @@ public type CoinRepository isolated object {
     #
     # + runId - Run
     # + return - Coins, or an error
-    public isolated function committedCoins(string runId) returns int|error;
+    public isolated function committedCoins(string runId) returns decimal|error;
 
     # Whether another issue already holds a transfer reference.
     #
@@ -419,9 +420,9 @@ isolated function pad2(int n) returns string => n < 10 ? "0" + n.toString() : n.
 # + settings - Rate and caps
 # + runRemaining - Coins left under the run cap; `()` = not counted (an employee without a wallet gets nothing now)
 # + return - The plan, or `()` when no whole block is due
-public isolated function planConversion(CoinCandidate candidate, CoinSettings settings, int? runRemaining)
+public isolated function planConversion(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining)
         returns CoinPlan? {
-    if settings.blockPoints <= 0 || settings.blockCoins <= 0 {
+    if settings.blockPoints <= 0 || !isCoinAmount(settings.blockCoins) {
         return ();
     }
     int pointsIn = 0;
@@ -430,12 +431,12 @@ public isolated function planConversion(CoinCandidate candidate, CoinSettings se
     }
     int eligible = candidate.carryIn + pointsIn;
     int blocks = eligible > 0 ? eligible / settings.blockPoints : 0;
-    int personBlocks = settings.maxCoinsPerPerson / settings.blockCoins;
+    int personBlocks = wholeBlocks(settings.maxCoinsPerPerson, settings.blockCoins);
     if personBlocks < blocks {
         blocks = personBlocks;
     }
-    if runRemaining is int {
-        int runBlocks = runRemaining > 0 ? runRemaining / settings.blockCoins : 0;
+    if runRemaining is decimal {
+        int runBlocks = wholeBlocks(runRemaining, settings.blockCoins);
         if runBlocks < blocks {
             blocks = runBlocks;
         }
@@ -447,13 +448,38 @@ public isolated function planConversion(CoinCandidate candidate, CoinSettings se
         employeeId: candidate.employeeId,
         pointsIn,
         carryIn: candidate.carryIn,
-        coins: blocks * settings.blockCoins,
+        coins: <decimal>blocks * settings.blockCoins,
         carryOut: eligible - blocks * settings.blockPoints,
         blockPoints: settings.blockPoints,
         blockCoins: settings.blockCoins,
         references: from ConvertibleRow r in candidate.rows select r.reference,
         walletAddress: candidate.walletAddress
     };
+}
+
+# Most decimal places of a Coin amount Amplify uses (the Coins service takes up to `coins:AMOUNT_PLACES`).
+public const int COIN_PLACES = 2;
+
+# Whether an amount is a usable Coin amount: more than 0 with at most `COIN_PLACES` decimal places.
+#
+# + amount - Coins
+# + return - True when usable
+public isolated function isCoinAmount(decimal amount) returns boolean {
+    decimal cents = amount * 100d;
+    return amount > 0d && cents == cents.floor();
+}
+
+# How many whole blocks of `blockCoins` fit in `coins` (0 when none or negative).
+#
+# + coins - Coins available
+# + blockCoins - Coins in one block, more than 0
+# + return - Whole blocks
+isolated function wholeBlocks(decimal coins, decimal blockCoins) returns int {
+    if coins <= 0d || blockCoins <= 0d {
+        return 0;
+    }
+    decimal blocks = (coins / blockCoins).floor();
+    return blocks > <decimal>int:MAX_VALUE ? int:MAX_VALUE : <int>blocks;
 }
 
 # When a FAILED issue may be retried in the same period: 15 minutes, doubling per attempt, at most a day.
@@ -479,11 +505,11 @@ public isolated function newCoinReference() returns string => COIN_REFERENCE_PRE
 # Whether two decimal amounts are equal (`"10"` and `"10.000000000"` are).
 #
 # + amount - Amount as the service sent it
-# + coins - Whole Coins
+# + coins - Coins
 # + return - True when equal
-public isolated function sameAmount(string amount, int coins) returns boolean {
+public isolated function sameAmount(string amount, decimal coins) returns boolean {
     decimal|error d = decimal:fromString(amount.trim());
-    return d is decimal && d == <decimal>coins;
+    return d is decimal && d == coins;
 }
 
 # A wallet address as the screens show it: the first 6 and last 4 characters (`0x12ab…9f3c`).
@@ -563,7 +589,7 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
         open[i.employeeId] = true;
     }
     map<CoinIssue> existing = check repo.issuesOf(run.id);
-    int runRemaining = settings.maxCoinsPerRun - check repo.committedCoins(run.id);
+    decimal runRemaining = settings.maxCoinsPerRun - check repo.committedCoins(run.id);
     CoinPlan[] sends = [];
     CoinPlan[] noWallet = [];
     foreach CoinCandidate c in check repo.candidates(verifiedSince(settings, now)) {
@@ -587,12 +613,12 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     }
 
     // 3. No partial sends: the master wallet must cover the whole run.
-    int total = 0;
+    decimal total = 0;
     foreach CoinPlan p in sends {
         total += p.coins;
     }
     decimal|error balance = decimal:fromString(master.balance.trim());
-    if balance is error || balance < <decimal>total {
+    if balance is error || balance < total {
         log:printWarn("Coins conversion stopped: the master wallet can't cover the run", coinsDue = total,
                 period = period);
         return stop(repo, run, report, STOP_INSUFFICIENT_BALANCE, now);

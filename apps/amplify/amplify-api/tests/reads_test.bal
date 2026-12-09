@@ -742,6 +742,38 @@ function testTheCoinsRateIsCheckedAsAPair() {
 }
 
 @test:Config
+function testAFractionalCoinsRateIsAccepted() {
+    // 1 point = 0.01 Coins
+    test:assertEquals(checkSettingChange("coin.block_points", 1), ());
+    test:assertEquals(checkSettingChange("coin.block_coins", 0.01d), ());
+    test:assertEquals(checkSettingChange("coin.block_coins", 2.5d), ());
+    test:assertEquals(checkSettingChange("coin.block_coins", 10), (), "whole Coins still work");
+    test:assertTrue(checkSettingChange("coin.block_coins", 0.005d) is [string, string], "finer than a cent");
+    test:assertTrue(checkSettingChange("coin.block_coins", 0) is [string, string]);
+    test:assertTrue(checkSettingChange("coin.block_coins", 1000.01d) is [string, string], "above the most");
+    test:assertTrue(checkSettingChange("coin.block_coins", "0.01") is [string, string], "a number, not text");
+    test:assertTrue(checkSettingChange("coin.block_points", 0) is [string, string]);
+    test:assertTrue(checkSettingChange("coin.block_points", 1.5d) is [string, string], "points stay whole");
+
+    store:Setting[] rows = [
+        {key: "coin.block_points", value: 100, updatedBy: "po", updatedAt: [1760000000, 0], version: 4},
+        {key: "coin.block_coins", value: 10, updatedBy: "po", updatedAt: [1760000000, 0], version: 7}
+    ];
+    store:SettingChange[] cents = [{key: "coin.block_points", value: 1, expectedVersion: 4},
+        {key: "coin.block_coins", value: 0.01d, expectedVersion: 7}];
+    test:assertEquals(withCoinRateChecked(cents, rows), cents, "1 point = 0.01 Coins is at most 1 Coin per point");
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_points", value: 1, expectedVersion: 4},
+        {key: "coin.block_coins", value: 1.01d, expectedVersion: 7}], rows) is string, "more than 1 Coin per point");
+    store:Setting[] stored = [
+        {key: "coin.block_points", value: 1, updatedBy: "po", updatedAt: [1760000000, 0], version: 5},
+        {key: "coin.block_coins", value: 0.01d, updatedBy: "po", updatedAt: [1760000000, 0], version: 8}
+    ];
+    test:assertEquals(settingsOf(stored).coinBlockCoins, 0.01d, "a stored fractional rate is read back");
+    test:assertTrue(withCoinRateChecked([{key: "coin.block_points", value: 2, expectedVersion: 5}], stored)
+        is store:SettingChange[], "the stored 0.01 counts in the pair check");
+}
+
+@test:Config
 function testCoinsProgressIsTheRestOfTheBlock() {
     Settings s = {coinBlockPoints: 100, coinBlockCoins: 10};
     scoring:CoinSummary none = {coinsReceived: 0, carryPoints: 0, walletAddress: (), walletCapturedAt: ()};
@@ -753,7 +785,7 @@ function testCoinsProgressIsTheRestOfTheBlock() {
     json carried = coinsOf(s, {total: 300, held: 70, paid: 230, actionRequired: 0},
         {coinsReceived: 20, carryPoints: 30, walletAddress: "0x12ab34cd56ef9f3c", walletCapturedAt: [1796090400, 0]});
     map<json> c = <map<json>>carried;
-    test:assertEquals([c["carryPoints"], c["pointsTowardNext"], c["coinsReceived"]], [30, 0, 20],
+    test:assertEquals([c["carryPoints"], c["pointsTowardNext"], c["coinsReceived"]], [30, 0, 20d],
             "held 70 + carry 30 is a whole block: progress starts again");
     test:assertEquals(c["wallet"], {walletAddress: "0x12ab…9f3c", capturedAt: "2026-12-01T02:00:00Z"});
 }

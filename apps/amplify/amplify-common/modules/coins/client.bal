@@ -71,13 +71,14 @@ public isolated class CoinsClient {
         self.userHeader = config.userAssertionHeader;
     }
 
-    public isolated function transfer(string toAddress, int amount, string? correlationId = ())
+    public isolated function transfer(string toAddress, decimal amount, string? correlationId = ())
             returns Transfer|CoinsError {
-        if amount <= 0 || toAddress.trim() == "" {
-            return coinsError(REJECTED, "A transfer needs a wallet and a positive amount");
+        string? text = amountText(amount);
+        if text is () || toAddress.trim() == "" {
+            return coinsError(REJECTED, "A transfer needs a wallet and a positive amount of at most 9 decimal places");
         }
         http:Response response = check self.send(http:POST, "/wallets/master/transfer",
-                {toAddress, amount: amount.toString()}, resilience:correlationHeaders(correlationId));
+                {toAddress, amount: text}, resilience:correlationHeaders(correlationId));
         int status = response.statusCode;
         if status != http:STATUS_CREATED && status != http:STATUS_OK {
             return statusError(response, "transfer");
@@ -382,4 +383,27 @@ isolated function failedBeforeSending(error err) returns boolean {
         depth += 1;
     }
     return false;
+}
+
+# Amount on the wire: plain decimal text, no exponent, no trailing zeros (`10`, `0.37`).
+#
+# + amount - Coins, more than 0, at most `AMOUNT_PLACES` decimal places
+# + return - The text, or `()` when the amount is not positive or has more places
+public isolated function amountText(decimal amount) returns string? {
+    decimal scaled = amount * AMOUNT_SCALE;
+    if amount <= 0d || scaled != scaled.floor() || scaled > <decimal>int:MAX_VALUE {
+        return ();
+    }
+    int n = <int>scaled;
+    int whole = n / AMOUNT_SCALE_INT;
+    int fraction = n % AMOUNT_SCALE_INT;
+    if fraction == 0 {
+        return whole.toString();
+    }
+    string digits = fraction.toString().padZero(AMOUNT_PLACES);
+    int end = digits.length();
+    while digits[end - 1] == "0" {
+        end -= 1;
+    }
+    return string `${whole}.${digits.substring(0, end)}`;
 }

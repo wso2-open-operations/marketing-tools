@@ -133,13 +133,14 @@ isolated function toCoinSettings(store:Setting[] rows) returns scoring:CoinSetti
                 s.blockPoints = v is int && v > 0 ? v : s.blockPoints;
             }
             "coin.block_coins" => {
-                s.blockCoins = v is int && v > 0 ? v : s.blockCoins;
+                s.blockCoins = v is int && v > 0 ? <decimal>v
+                    : v is decimal && scoring:isCoinAmount(v) ? v : s.blockCoins;
             }
             "coin.max_coins_per_person" => {
-                s.maxCoinsPerPerson = v is int && v > 0 ? v : s.maxCoinsPerPerson;
+                s.maxCoinsPerPerson = v is int && v > 0 ? <decimal>v : s.maxCoinsPerPerson;
             }
             "coin.max_coins_per_run" => {
-                s.maxCoinsPerRun = v is int && v > 0 ? v : s.maxCoinsPerRun;
+                s.maxCoinsPerRun = v is int && v > 0 ? <decimal>v : s.maxCoinsPerRun;
             }
             "coin.schedule" => {
                 s.schedule = v == "WEEKLY" ? "WEEKLY" : v == "DAILY" ? "DAILY" : "MONTHLY";
