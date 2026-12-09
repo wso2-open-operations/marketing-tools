@@ -1,0 +1,12 @@
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: wso2con-registrant-app-backend-v2
+endpoints:
+- name: attendee-registration-be
+  displayName: Conference Attendee Registration App Backend
+  port: 8080
+  type: HTTP
+  basePath: /
+  visibility:
+  - external
+  schemaFile: openapi.yaml
