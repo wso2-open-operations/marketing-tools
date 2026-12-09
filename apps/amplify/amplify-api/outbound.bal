@@ -489,8 +489,9 @@ type DirectoryRecord record {
     string? house = ();
     # House id (the HR Entity's `houseId`, an integer), `()` when the employee has no house
     int? houseId = ();
-    # Work location, under the configured `hrEntityLocationField` name (`workLocation` by default)
-    string? workLocation = ();
+    # Work location, under the configured `hrEntityLocationField` name (`workLocation` by default). Any JSON: only a
+    # string counts, so a service that answers it in another shape costs the location, never the whole directory.
+    anydata workLocation = ();
 };
 
 # Everyone's team, built from one directory response.
@@ -731,9 +732,9 @@ isolated function locationField() returns string? {
 # A record's work location, read under the configured field name.
 #
 # + r - Directory row
-# + return - The location, trimmed, or "" when it has none
-isolated function locationIn(DirectoryRecord r) returns string {
-    string? f = locationField();
+# + f - The field name (the configured one by default)
+# + return - The location, trimmed, or "" when it has none or it isn't text
+isolated function locationIn(DirectoryRecord r, string? f = locationField()) returns string {
     if f is () {
         return "";
     }
@@ -757,36 +758,88 @@ isolated function fetchDirectory(string? correlationId) returns (DirectoryIndex 
     map<string> headers = correlationId is string ? {[CORRELATION_HEADER]: correlationId} : {};
     DirectoryRecord[] records = [];
     int offset = 0;
-    // House is always asked for. An HR Entity older than 1.1.1 refuses the whole query for it, which would leave
-    // teams, BUs and the employee count unavailable, so the first page is asked again without house and the read
-    // goes on without it (no House column until the service is upgraded).
+    // House and location are optional fields: an HR Entity older than 1.1.1 refuses the whole query for house, and a
+    // service without the configured location field refuses it for that. Either would leave teams, BUs and the
+    // employee count unavailable, so a refused first page is asked again without the field that caused it, and only
+    // that one is dropped for the read: a refusal over house never costs the location, nor the other way round.
     boolean withHouse = true;
-    // Location likewise: a service that doesn't know the configured field refuses the query, so it is dropped first.
     boolean withLocation = locationField() is string;
     foreach int _ in 0 ..< MAX_DIRECTORY_PAGES {
         DirectoryRecord[]|error asked = fetchDirectoryPage(c, headers, pageSize, offset, withHouse, withLocation);
-        if asked is DirectoryQueryRefused && withLocation && offset == 0 {
-            log:printWarn("People directory refused the location field; reading without location",
-                    locationField = hrEntityLocationField, correlationId = correlationId);
-            withLocation = false;
-            asked = fetchDirectoryPage(c, headers, pageSize, offset, withHouse, false);
-        }
-        if asked is DirectoryQueryRefused && withHouse && offset == 0 {
-            log:printWarn("People directory refused the house fields; reading without house (needs hr_entity 1.1.1 or later)",
-                    correlationId = correlationId);
-            withHouse = false;
-            asked = fetchDirectoryPage(c, headers, pageSize, offset, false);
+        if asked is DirectoryQueryRefused && offset == 0 {
+            var [retried, keepHouse, keepLocation] =
+                firstPageWithoutRefusedFields(c, headers, pageSize, withHouse, withLocation, correlationId);
+            asked = retried;
+            withHouse = keepHouse;
+            withLocation = keepLocation;
         }
         DirectoryRecord[] page = check asked;
         // The end is an empty page, not a short one: the service may cap `limit` below what was asked for, and the
         // next offset is what came back, so a capped page never skips or ends the read early.
         if page.length() == 0 {
-            return indexDirectory(records);
+            DirectoryIndex & readonly index = indexDirectory(records);
+            // Counts only, never names or emails: tells an empty field apart from a refused one on the dashboards.
+            log:printInfo("People directory read", employees = index.total, withLocation = index.locationOf.length(),
+                    locationField = withLocation ? hrEntityLocationField : "", houseIncluded = withHouse,
+                    correlationId = correlationId);
+            return index;
         }
         records.push(...page);
         offset += page.length();
     }
     return error(string `People directory did not end within ${MAX_DIRECTORY_PAGES} pages`);
+}
+
+# Asks the first page again after a refusal, dropping only the optional field the service refused: without location
+# first; if that is refused too, with location but without house (house was the cause, the location stays); if that
+# is refused as well, without either. Each field dropped is logged once.
+#
+# + c - HR Entity client
+# + headers - Request headers
+# + pageSize - Rows asked for
+# + withHouse - House was asked for in the refused query
+# + withLocation - Location was asked for in the refused query
+# + correlationId - Correlation id for the logs
+# + return - The first page (or the error of the last try), and whether house and location stay in the read
+isolated function firstPageWithoutRefusedFields(http:Client c, map<string> headers, int pageSize, boolean withHouse,
+        boolean withLocation, string? correlationId) returns [(DirectoryRecord[]|error), boolean, boolean] {
+    if withLocation {
+        DirectoryRecord[]|error noLocation = fetchDirectoryPage(c, headers, pageSize, 0, withHouse, false);
+        if noLocation is error && noLocation !is DirectoryQueryRefused {
+            return [noLocation, withHouse, withLocation];
+        }
+        if noLocation !is DirectoryQueryRefused {
+            logLocationDropped(correlationId);
+            return [noLocation, withHouse, false];
+        }
+        if !withHouse {
+            logLocationDropped(correlationId);
+            return [noLocation, false, false];
+        }
+        DirectoryRecord[]|error noHouse = fetchDirectoryPage(c, headers, pageSize, 0, false, true);
+        if noHouse !is DirectoryQueryRefused {
+            logHouseDropped(correlationId);
+            return [noHouse, false, true];
+        }
+        logLocationDropped(correlationId);
+        logHouseDropped(correlationId);
+        return [fetchDirectoryPage(c, headers, pageSize, 0, false, false), false, false];
+    }
+    if withHouse {
+        logHouseDropped(correlationId);
+        return [fetchDirectoryPage(c, headers, pageSize, 0, false, false), false, false];
+    }
+    return [error DirectoryQueryRefused("People directory refused the query"), false, false];
+}
+
+isolated function logLocationDropped(string? correlationId) {
+    log:printWarn("People directory refused the location field; reading without location",
+            locationField = hrEntityLocationField, correlationId = correlationId);
+}
+
+isolated function logHouseDropped(string? correlationId) {
+    log:printWarn("People directory refused the house fields; reading without house (needs hr_entity 1.1.1 or later)",
+            correlationId = correlationId);
 }
 
 # One page of the HR Entity's employees.

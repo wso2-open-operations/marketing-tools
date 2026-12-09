@@ -157,6 +157,10 @@ service /people/graphql on jwksListener {
         if mode == "nolocation" && query is string && query.includes("workLocation") {
             return ok({errors: [{message: "Cannot query field \"workLocation\" on type \"Employee\"."}], data: ()});
         }
+        // An old HR Entity with neither: refuses house and the location field alike.
+        if mode == "nohouse_nolocation" && (asksHouse || (query is string && query.includes("workLocation"))) {
+            return ok({errors: [{message: "Cannot query field on type \"Employee\"."}], data: ()});
+        }
         if mode == "nohouse400" && asksHouse {
             http:Response res = new;
             res.statusCode = 400;
@@ -170,9 +174,11 @@ service /people/graphql on jwksListener {
             'limit = l is int ? l : 1000;
             offset = o is int ? o : 0;
         }
+        // Like a GraphQL service, a field comes back only when the query names it.
+        boolean asksLocation = query is string && query.includes("workLocation");
         json[] rows = from string m in RIVERS
             select {workEmail: m.toUpperAscii(), firstName: "R", lastName: m.substring(0, 4), department: "Rivers", subTeam: (), businessUnit: "Water",
-                workLocation: "Colombo"};
+                workLocation: asksLocation ? "Colombo" : ()};
         rows.push({workEmail: "rv-noteam@wso2.com", firstName: "N", department: (), subTeam: (), businessUnit: "Land"});
         int end = int:min(offset + 'limit, rows.length());
         json[] page = offset >= rows.length() ? [] : rows.slice(offset, end);
