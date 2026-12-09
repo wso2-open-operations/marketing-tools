@@ -126,6 +126,16 @@ function testPostPerformanceBoardSelectsAndFilters() returns error? {
     test:assertEquals(check body.selected.summary, "Launch day");
     test:assertEquals(check body.selected.people.reposts, [{employeeId: "e1", displayName: "Ada Lovelace", email: "ada@example.com"}, {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com"}]);
     test:assertEquals(check body.selected.people.withComments, [{employeeId: "e2", displayName: "Grace Hopper", email: ()}]);
+    json[] members = <json[]>check body.selected.members;
+    test:assertEquals(members.map(m => checkpanic m.employeeId), ["e3", "e2", "e1", "e4"], "in the query's order, reach first");
+    test:assertEquals(members[0], {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST",
+        withComments: false, reacted: true, commented: false, impressions: 900, membersReached: 400,
+        postUrl: "https://www.linkedin.com/feed/update/urn:li:share:3"});
+    test:assertEquals(check members[1].withComments, true);
+    test:assertEquals(check members[1].postUrl, "https://www.linkedin.com/feed/update/urn:li:ugcPost:2");
+    test:assertEquals(check members[2].membersReached, (), "not measured");
+    test:assertEquals(check members[2].postUrl, ());
+    test:assertEquals(check members[3].action, (), "only reacted and commented: in the table, not in the repost lists");
     test:assertEquals(check body.selected.resourceUrn, "urn:li:share:1");
     test:assertEquals(check body.byCategory, [{code: "PRODUCT", label: "Product", reposts: 45, repostsWithCommentary: 12},
         {code: "EVENT", label: "Event", reposts: 10, repostsWithCommentary: 0}]);
@@ -344,4 +354,12 @@ function testPostPerformanceCarriesReactionsCommentsAndReach() returns error? {
             test:assertEquals(check r.reactions, 0);
         }
     }
+}
+
+@test:Config {groups: ["dashboards"]}
+function testLinkedInPostUrlOnlyFromAUrn() {
+    test:assertEquals(linkedInPostUrl("urn:li:activity:7"), "https://www.linkedin.com/feed/update/urn:li:activity:7");
+    test:assertEquals(linkedInPostUrl(()), ());
+    test:assertEquals(linkedInPostUrl("javascript:alert(1)"), ());
+    test:assertEquals(linkedInPostUrl("urn:li:share:1/../x"), ());
 }

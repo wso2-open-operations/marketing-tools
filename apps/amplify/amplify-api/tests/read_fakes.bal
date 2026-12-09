@@ -789,12 +789,17 @@ isolated function mockPostByDay(string campaignId) returns int[]|error {
 }
 
 @test:Mock {functionName: "campaignPeople"}
-isolated function mockCampaignPeople(string campaignId) returns [reporting:CampaignCard, reporting:Reposter[]]|error {
+isolated function mockCampaignPeople(string campaignId) returns [reporting:CampaignCard, reporting:CampaignMember[]]|error {
     check dbGate();
     return [{summary: "Launch day", imageUrl: "https://example.com/launch.png", resourceUrl: "https://www.linkedin.com/feed/update/urn:li:share:1", resourceUrn: "urn:li:share:1"},
-        [{employeeId: "e1", displayName: "Ada Lovelace", email: "ada@example.com", withCommentary: false},
-        {employeeId: "e2", displayName: "Grace Hopper", email: (), withCommentary: true},
-        {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", withCommentary: false}]];
+        [{employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST", postUrn: "urn:li:share:3",
+            reacted: true, commented: false, impressions: 900, membersReached: 400},
+        {employeeId: "e2", displayName: "Grace Hopper", email: (), action: "REPOST_COMMENTARY", postUrn: "urn:li:ugcPost:2",
+            reacted: false, commented: true, impressions: 300, membersReached: 120},
+        {employeeId: "e1", displayName: "Ada Lovelace", email: "ada@example.com", action: "REPOST", postUrn: (),
+            reacted: false, commented: false, impressions: (), membersReached: ()},
+        {employeeId: "e4", displayName: "Edsger Dijkstra", email: (), action: (), postUrn: (),
+            reacted: true, commented: true, impressions: (), membersReached: ()}]];
 }
 
 @test:Mock {functionName: "exportRows"}

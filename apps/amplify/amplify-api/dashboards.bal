@@ -226,18 +226,23 @@ isolated function campaignsWithin(Snapshot s, int days) returns reporting:Campai
 # + s - Snapshot
 # + days - Look-back, 1 to 90
 # + categories - Reposts by category in the look-back
-# + selected - The selected campaign, its first seven days, its card and the people who reposted it, `()` when there are no campaigns
+# + selected - The selected campaign, its first seven days, its card and everyone who reposted, reacted to or commented
+#     on it, `()` when there are no campaigns
 # + return - Body
 isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[] categories,
-        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:Reposter[]]? selected) returns json {
+        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMember[]]? selected) returns json {
     reporting:CampaignRow[] campaigns = campaignsWithin(s, days);
     int connected = s.connections.active + s.connections.expiring + s.connections.expired + s.connections.revoked;
     json detail = ();
-    if selected is [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:Reposter[]] {
+    if selected is [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMember[]] {
         reporting:CampaignRow p = selected[0];
         int[] byDay = selected[1];
         reporting:CampaignCard card = selected[2];
-        reporting:Reposter[] people = selected[3];
+        reporting:CampaignMember[] members = selected[3];
+        reporting:CampaignMember[] reposters = from reporting:CampaignMember m in members
+            where m.action is string
+            order by m.displayName.toLowerAscii() ascending, m.employeeId ascending
+            select m;
         detail = {
             campaignId: p.campaignId,
             title: p.title,
@@ -261,13 +266,26 @@ isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[]
             byDay: from int i in 0 ..< byDay.length()
                 select {day: i + 1, reposts: byDay[i]},
             people: {
-                reposts: from reporting:Reposter r in people
-                    where !r.withCommentary
-                    select {employeeId: r.employeeId, displayName: r.displayName, email: r.email},
-                withComments: from reporting:Reposter r in people
-                    where r.withCommentary
-                    select {employeeId: r.employeeId, displayName: r.displayName, email: r.email}
-            }
+                reposts: from reporting:CampaignMember m in reposters
+                    where !isCommentary(m.action)
+                    select {employeeId: m.employeeId, displayName: m.displayName, email: m.email},
+                withComments: from reporting:CampaignMember m in reposters
+                    where isCommentary(m.action)
+                    select {employeeId: m.employeeId, displayName: m.displayName, email: m.email}
+            },
+            members: from reporting:CampaignMember m in members
+                select {
+                    employeeId: m.employeeId,
+                    displayName: m.displayName,
+                    email: m.email,
+                    action: m.action,
+                    withComments: isCommentary(m.action),
+                    reacted: m.reacted,
+                    commented: m.commented,
+                    impressions: m.impressions,
+                    membersReached: m.membersReached,
+                    postUrl: linkedInPostUrl(m.postUrn)
+                }
         };
     }
     return {
@@ -281,6 +299,23 @@ isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[]
         byCategory: from reporting:CategoryCount k in categories
             select {code: k.code, label: k.label, reposts: k.reposts, repostsWithCommentary: k.repostsWithCommentary}
     };
+}
+
+# Whether a repost action carries the employee's own comment.
+#
+# + action - REPOST, REPOST_COMMENTARY, SHARE, SHARE_COMMENTARY or `()`
+# + return - True for the two commentary actions
+isolated function isCommentary(string? action) returns boolean => action == "REPOST_COMMENTARY" || action == "SHARE_COMMENTARY";
+
+# The LinkedIn link to a post from its URN.
+#
+# + urn - Activity URN, `urn:li:<type>:<id>`
+# + return - The feed link, `()` when there is no URN or it is not a LinkedIn one
+isolated function linkedInPostUrl(string? urn) returns string? {
+    if urn is () || !urn.matches(re `urn:li:[A-Za-z]+:[A-Za-z0-9_\-]+`) {
+        return ();
+    }
+    return string `https://www.linkedin.com/feed/update/${urn}`;
 }
 
 # The group people without a location, people the directory doesn't know and every group smaller than
@@ -536,7 +571,7 @@ isolated function dashboardCampaigns(string? correlationId, int days, string? ca
         } else if campaigns.length() > 0 {
             pick = campaigns[0];
         }
-        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:Reposter[]]? selected = ();
+        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMember[]]? selected = ();
         if pick is reporting:CampaignRow {
             var [card, people] = check campaignPeople(pick.campaignId);
             selected = [pick, check campaignByDay(pick.campaignId), card, people];

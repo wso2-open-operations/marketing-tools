@@ -126,6 +126,18 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(mine[0].membersReached, 140);
     test:assertEquals(mine[0].measuredReposts, 1);
 
+    // The Post detail table: one row per person, the measured repost first, then the fan who reacted and commented.
+    reporting:CampaignMember[] members = check reporting:campaignMembers(apiDb, c.id);
+    test:assertEquals(members.map(m => m.employeeId), [emp, fan]);
+    test:assertEquals(members[0].action, "REPOST");
+    test:assertEquals(members[0].postUrn, postUrn);
+    test:assertEquals(members[0].membersReached, 140, "the day's latest reading");
+    test:assertEquals(members[0].impressions, 350);
+    test:assertFalse(members[0].reacted || members[0].commented);
+    test:assertEquals(members[1].action, (), "a reaction and a comment are not a repost");
+    test:assertTrue(members[1].reacted && members[1].commented);
+    test:assertEquals(members[1].membersReached, (), "nothing measured");
+
     reporting:EngagementTotals totals = check reporting:engagementTotalsBetween(apiDb, monthStart,
             time:utcAddSeconds(t0, 3600));
     test:assertEquals(totals.reactions, totalsBefore.reactions + 1);
