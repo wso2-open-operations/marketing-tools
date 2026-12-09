@@ -518,7 +518,7 @@ paths:
         (ADR-051 amendment 2026-12-09). The body is the photo itself, JPEG or PNG, at most 5 MB; the type is checked
         from the bytes, not only the `Content-Type`. Amplify calls LinkedIn's Images API (initializeUpload with the
         caller as owner, then the upload) and keeps nothing: the bytes are never stored or logged. Send the id with
-        `POST /own-posts` in `photo.linkedinImageUrn`. An image LinkedIn doesn't see used expires, so upload right
+        `POST /own-posts` in `photos[].linkedinImageUrn`, one upload per photo. An image LinkedIn doesn't see used expires, so upload right
         before posting. Not idempotent: a retry uploads again, which only leaves an unused image at LinkedIn.
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       requestBody:
@@ -1379,7 +1379,7 @@ paths:
       tags: [S5 Admin]
       operationId: listPoSettings
       x-access: CAN_POINT_RULES
-      description: The business settings the PO team changes on Amplify Admin, `coin.block_points` (whole points, 1 to 10000), `coin.block_coins` (Coins, 0.01 to 1000, at most 2 decimal places), `coin.schedule`, and the own-post rules `own_post.weekly_limit`, `own_post.min_length` and `own_post.required_text`.
+      description: The business settings the PO team changes on Amplify Admin, `coin.block_points` (whole points, 1 to 10000), `coin.block_coins` (Coins, 0.01 to 1000, at most 2 decimal places), `coin.schedule`, and the own-post rules `own_post.weekly_limit`, `own_post.min_length`, `own_post.required_text` and `own_post.max_photos`.
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       responses:
         "200":
@@ -1890,7 +1890,14 @@ components:
       properties:
         text: {type: string, description: "The post, plain text, at most 3000 characters once trimmed (counted in Unicode code points); `#tags` become LinkedIn hashtags"}
         requestId: {type: string, minLength: 1, maxLength: 255, description: "Idempotency key for clients that can't send the `Idempotency-Key` header: one per post written, the same on every retry. The header wins when both are sent"}
-        photo: {$ref: "#/components/schemas/OwnPostPhoto"}
+        photos:
+          type: array
+          maxItems: 20
+          description: "The photos uploaded with `POST /own-posts/photos`, in the order they are shown. At most `own_post.max_photos` (default 5); each id once. One is posted as a single image, two or more as a multi-image post. 422 `INVALID_PHOTO` past the limit"
+          items: {$ref: "#/components/schemas/OwnPostPhoto"}
+        photo:
+          allOf: [{$ref: "#/components/schemas/OwnPostPhoto"}]
+          description: "One photo, for clients that send a single one: the same as `photos` with one item. Not with `photos` (422 `INVALID_PHOTO`)"
     OwnPostPhoto:
       type: object
       additionalProperties: false
@@ -1917,16 +1924,21 @@ components:
         failedAt: {type: string, format: date-time, nullable: true}
         linkedinUrl: {type: string, nullable: true, description: "The post on LinkedIn, once published"}
         hasPhoto: {type: boolean, description: "It has a photo"}
+        photoCount: {type: integer, minimum: 0, description: "How many photos it has"}
         photoRefused: {type: boolean, description: "LinkedIn refused it with its photo (the photo may have expired): post it again"}
     OwnPostRules:
       type: object
-      required: [weeklyLimit, usedThisWeek, minLength, maxLength]
+      required: [weeklyLimit, usedThisWeek, minLength, maxLength, maxPhotos, photoMaxBytes, photoTypes, altTextMaxLength]
       properties:
         weeklyLimit: {type: integer, minimum: 0, description: "Own posts allowed in any 7 days; 0 = no limit"}
         usedThisWeek: {type: integer, minimum: 0, description: "Own posts the caller wrote in the last 7 days that didn't fail"}
         minLength: {type: integer, minimum: 0, description: "Fewest characters; 0 = no minimum"}
         maxLength: {type: integer, description: "LinkedIn's post text limit"}
         requiredText: {type: string, nullable: true, description: "Text every post must contain, compared without case"}
+        maxPhotos: {type: integer, minimum: 0, maximum: 20, description: "Most photos one post may carry (`own_post.max_photos`); 0 = photos are off"}
+        photoMaxBytes: {type: integer, description: "Largest photo, bytes (5 MB)"}
+        photoTypes: {type: array, items: {type: string}, description: "Photo types accepted (`image/jpeg`, `image/png`)"}
+        altTextMaxLength: {type: integer, description: "Longest alt text per photo, characters"}
     OwnPostList:
       type: object
       required: [items, rules]

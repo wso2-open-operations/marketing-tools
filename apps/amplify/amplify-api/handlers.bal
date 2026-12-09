@@ -492,16 +492,22 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
-        OwnPostPhotoBody? photo = body.photo;
-        string? imageUrn = ();
-        string? imageAltText = ();
-        if photo is OwnPostPhotoBody {
-            imageUrn = photo.linkedinImageUrn;
-            imageAltText = photo.altText;
+        OwnPostPhotoBody[]? many = body.photos;
+        OwnPostPhotoBody? one = body.photo;
+        if many is OwnPostPhotoBody[] && one is OwnPostPhotoBody {
+            return unprocessable(types:ERR_INVALID_PHOTO, "Send the photos in `photos` only", correlationId);
         }
+        OwnPostPhotoBody[] sent = [];
+        if many is OwnPostPhotoBody[] {
+            sent = many;
+        } else if one is OwnPostPhotoBody {
+            sent.push(one);
+        }
+        linkedin:PostPhoto[] photos = from OwnPostPhotoBody ph in sent
+            select {imageUrn: ph.linkedinImageUrn, altText: ph.altText};
         sharing:ShareRequest request = check sharing:requestOwnPost(check shareRepository(actor),
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, text: body.text, imageUrn, imageAltText}, ownPostRules(settings), now);
+                {employeeId: p.employeeId, text: body.text, photos}, ownPostRules(settings), now);
         return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
         if e is sharing:OwnPostLockBusy {
@@ -589,7 +595,8 @@ isolated function uploadOwnPostPhoto(auth:Principal p, string? correlationId, st
 isolated function ownPostRules(Settings settings) returns sharing:OwnPostRules => {
     weeklyLimit: settings.ownPostWeeklyLimit,
     minLength: settings.ownPostMinLength,
-    requiredText: types:trimToNil(settings.ownPostRequiredText)
+    requiredText: types:trimToNil(settings.ownPostRequiredText),
+    maxPhotos: settings.ownPostMaxPhotos
 };
 
 // ---- S3 External Sharing ------------------------------------------------------------------------------

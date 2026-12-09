@@ -121,6 +121,7 @@ const string SETTING_ANNOUNCEMENTS_ENABLED = "announcements.enabled";
 const string SETTING_OWN_POST_WEEKLY_LIMIT = "own_post.weekly_limit";
 const string SETTING_OWN_POST_MIN_LENGTH = "own_post.min_length";
 const string SETTING_OWN_POST_REQUIRED_TEXT = "own_post.required_text";
+const string SETTING_OWN_POST_MAX_PHOTOS = "own_post.max_photos";
 # Retired with pasting post links (ADR-051): still seeded, no longer read or listed
 const string SETTING_EXTERNAL_SHARE_DAILY_LIMIT = "external_share.daily_limit";
 # Coins (phase 2, ADR-048): points per block and Coins per block (only whole blocks convert), how often points convert,

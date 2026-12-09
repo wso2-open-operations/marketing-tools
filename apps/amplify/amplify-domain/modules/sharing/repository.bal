@@ -17,6 +17,7 @@
 // PostgreSQL implementation of `ShareRepository` (schema `sharing` only). Commentary is never audited.
 
 import amplify_common.events;
+import amplify_common.linkedin;
 import amplify_common.types;
 import amplify_domain.store;
 
@@ -35,8 +36,7 @@ type ShareRow record {|
     string? target_resource_urn;
     string kind;
     string? commentary;
-    string? image_urn;
-    string? image_alt_text;
+    string? images;
     time:Utc requested_at;
     time:Utc? published_at;
     time:Utc? failed_at;
@@ -64,7 +64,7 @@ public isolated class PgShareRepository {
     public isolated function findByCampaignAndEmployee(string campaignId, types:EmployeeId employeeId) returns ShareRequest|error? {
         ShareRow|error row = self.db->queryRow(`
             SELECT id::text AS id, campaign_id::text AS campaign_id, employee_id, provider, provider_api,
-                   target_resource_urn, kind, commentary, image_urn, image_alt_text, requested_at, published_at,
+                   target_resource_urn, kind, commentary, images::text AS images, requested_at, published_at,
                    failed_at, failure_reason,
                    attempts, last_error_code, engagement_id::text AS engagement_id, version
             FROM sharing_share_request
@@ -79,7 +79,7 @@ public isolated class PgShareRepository {
     public isolated function findById(string id) returns ShareRequest|error? {
         ShareRow|error row = self.db->queryRow(`
             SELECT id::text AS id, campaign_id::text AS campaign_id, employee_id, provider, provider_api,
-                   target_resource_urn, kind, commentary, image_urn, image_alt_text, requested_at, published_at,
+                   target_resource_urn, kind, commentary, images::text AS images, requested_at, published_at,
                    failed_at, failure_reason,
                    attempts, last_error_code, engagement_id::text AS engagement_id, version
             FROM sharing_share_request
@@ -231,7 +231,7 @@ public isolated class PgShareRepository {
                 WHERE id = CAST(${r.id} AS uuid) AND version = ${expectedVersion}
                 FOR UPDATE)
             UPDATE sharing_share_request
-            SET kind = ${r.kind}, commentary = ${r.commentary}, image_alt_text = ${r.imageAltText}, published_at = CAST(${store:ts(r.publishedAt)} AS timestamptz),
+            SET kind = ${r.kind}, commentary = ${r.commentary}, images = CAST(${photosJson(r.photos)} AS jsonb), published_at = CAST(${store:ts(r.publishedAt)} AS timestamptz),
                 failed_at = CAST(${store:ts(r.failedAt)} AS timestamptz), failure_reason = ${r.failureReason}, attempts = ${r.attempts},
                 last_error_code = ${r.lastErrorCode}, engagement_id = CAST(${r.engagementId} AS uuid),
                 version = ${r.version}
@@ -259,10 +259,10 @@ public isolated class PgShareRepository {
     private isolated transactional function insertRow(ShareRequest r, events:OutboxEvent[] outbox) returns error? {
         _ = check self.db->execute(`
             INSERT INTO sharing_share_request (id, campaign_id, employee_id, provider, provider_api,
-                target_resource_urn, kind, commentary, image_urn, image_alt_text, requested_at, published_at, failed_at,
+                target_resource_urn, kind, commentary, images, requested_at, published_at, failed_at,
                 failure_reason, attempts, last_error_code, engagement_id, version)
             VALUES (CAST(${r.id} AS uuid), CAST(${r.campaignId} AS uuid), ${r.employeeId}, ${r.provider},
-                ${r.providerApi}, ${r.targetResourceUrn}, ${r.kind}, ${r.commentary}, ${r.imageUrn}, ${r.imageAltText}, CAST(${store:ts(r.requestedAt)} AS timestamptz),
+                ${r.providerApi}, ${r.targetResourceUrn}, ${r.kind}, ${r.commentary}, CAST(${photosJson(r.photos)} AS jsonb), CAST(${store:ts(r.requestedAt)} AS timestamptz),
                 CAST(${store:ts(r.publishedAt)} AS timestamptz), CAST(${store:ts(r.failedAt)} AS timestamptz), ${r.failureReason}, ${r.attempts}, ${r.lastErrorCode},
                 CAST(${r.engagementId} AS uuid), ${r.version})`);
         _ = check store:writeOutbox(self.db, outbox, self.actor.correlationId);
@@ -331,6 +331,33 @@ isolated function existingShareError(postgresql:Client db, ShareRequest request)
     return types:domainError(types:ERR_SHARE_ALREADY_QUEUED, "You already asked to share this campaign");
 }
 
+# An own post's photos as stored in `images` (V036): `[{imageUrn, altText?}]`, `NULL` for none.
+#
+# + photos - Photos
+# + return - The JSON text, or `()` when there are none
+isolated function photosJson(linkedin:PostPhoto[] photos) returns string? {
+    if photos.length() == 0 {
+        return ();
+    }
+    json[] items = [];
+    foreach linkedin:PostPhoto p in photos {
+        string? alt = p.altText;
+        items.push(alt is string ? {imageUrn: p.imageUrn, altText: alt} : {imageUrn: p.imageUrn});
+    }
+    return items.toJsonString();
+}
+
+# `images` read back.
+#
+# + text - The column as text, `()` for none
+# + return - The photos, or an error for a malformed value
+isolated function photosOf(string? text) returns linkedin:PostPhoto[]|error {
+    if text is () {
+        return [];
+    }
+    return (check text.fromJsonString()).cloneWithType();
+}
+
 isolated function toShare(ShareRow|error row) returns ShareRequest|error? {
     if row is error {
         return store:isNoRows(row) ? () : row;
@@ -345,8 +372,7 @@ isolated function toShare(ShareRow|error row) returns ShareRequest|error? {
         targetResourceUrn: row.target_resource_urn,
         kind: check row.kind.ensureType(),
         commentary: row.commentary,
-        imageUrn: row.image_urn,
-        imageAltText: row.image_alt_text,
+        photos: check photosOf(row.images),
         requestedAt: row.requested_at,
         publishedAt: row.published_at,
         failedAt: row.failed_at,

@@ -97,6 +97,14 @@ public type MemberProfile record {|
     string? email;
 |};
 
+# One photo of an own post: LinkedIn's id for the uploaded image and its alt text.
+public type PostPhoto record {|
+    # `urn:li:image:...`, from `PhotoUploadPort.uploadPhoto`
+    string imageUrn;
+    # What the photo shows, for people who can't see it; `()` for none
+    string? altText = ();
+|};
+
 # A share to publish as the member.
 public type ShareCommand record {|
     # Author, the member URN
@@ -112,10 +120,9 @@ public type ShareCommand record {|
     string? targetTitle = ();
     # Employee's own words, plain text. Escaped to LinkedIn little text format here.
     string? commentary = ();
-    # `OWN_POST` only: the photo uploaded at submit (`urn:li:image:...`), sent as the post's media
-    string? imageUrn = ();
-    # `OWN_POST` only: the photo's alt text
-    string? imageAltText = ();
+    # `OWN_POST` only: the photos uploaded at submit, in order. One is sent as `content.media`, two or more as
+    # `content.multiImage`
+    PostPhoto[] photos = [];
     # Correlation id, sent as `X-Correlation-ID` (never part of the post)
     string? correlationId = ();
 |};

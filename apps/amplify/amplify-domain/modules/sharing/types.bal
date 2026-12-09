@@ -15,6 +15,7 @@
 // under the License.
 
 import amplify_common.events;
+import amplify_common.linkedin;
 import amplify_common.types;
 
 import ballerina/time;
@@ -53,10 +54,9 @@ public type ShareRequest record {|
     types:PostKind kind;
     # Employee's words (an own post's whole text); cleared once published
     string? commentary;
-    # Own post only: its photo, uploaded to LinkedIn at submit (`urn:li:image:...`); the bytes are never kept
-    string? imageUrn = ();
-    # Own post only: the photo's alt text; cleared once published, like the commentary
-    string? imageAltText = ();
+    # Own post only: its photos in order, uploaded to LinkedIn at submit (`urn:li:image:...`); the bytes are never
+    # kept. Their alt text is cleared once published, like the commentary
+    linkedin:PostPhoto[] photos = [];
     # First request time
     time:Utc requestedAt;
     # Published fact
@@ -148,10 +148,8 @@ public type OwnPostCommand record {|
     types:EmployeeId employeeId;
     # The post text, plain text
     string text;
-    # The photo amplify-api uploaded to LinkedIn for this post, `()` for text only
-    string? imageUrn = ();
-    # The photo's alt text
-    string? imageAltText = ();
+    # The photos amplify-api uploaded to LinkedIn for this post, in order; empty for text only
+    linkedin:PostPhoto[] photos = [];
 |};
 
 # The rules an own post must meet (`own_post.*` settings, changed by the PO team).
@@ -162,6 +160,8 @@ public type OwnPostRules record {|
     int minLength = 0;
     # Text the post must contain, compared without case (for example `#ChoreoLabs`); `()` or blank = none
     string? requiredText = ();
+    # Most photos one post may carry (`own_post.max_photos`, at most `linkedin:PHOTOS_MAX`); 0 = photos are off
+    int maxPhotos = 5;
 |};
 
 # Outcome of a publish: the published request and its engagement fact.

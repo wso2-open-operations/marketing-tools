@@ -175,3 +175,26 @@ function testWriteOwnPostWithAPhoto() returns error? {
     test:assertEquals(notAnImage.statusCode, 422);
     test:assertEquals(check codeIn(notAnImage), "INVALID_PHOTO");
 }
+
+@test:Config {groups: ["writes"]}
+function testWriteOwnPostWithSeveralPhotos() returns error? {
+    string token = check employee("photos-writer");
+    connect("photos-writer");
+    string text = "Three moments from the launch of the new low-code designer #ChoreoLabs";
+    json[] three = [{linkedinImageUrn: "urn:li:image:M1", altText: "The stage"}, {linkedinImageUrn: "urn:li:image:M2"},
+        {linkedinImageUrn: "urn:li:image:M3"}];
+    http:Response queued = check send("POST", "/own-posts", {text, photos: three}, token);
+    test:assertEquals(queued.statusCode, 202);
+    check assertShape(queued, "OwnPost");
+    test:assertEquals(check (check queued.getJsonPayload()).photoCount, 3);
+
+    json[] six = from int i in 1 ... 6 select {linkedinImageUrn: string `urn:li:image:S${i}`};
+    http:Response tooMany = check send("POST", "/own-posts", {text: text + " six", photos: six}, token);
+    test:assertEquals(tooMany.statusCode, 422, "own_post.max_photos is 5 by default");
+    test:assertEquals(check codeIn(tooMany), "INVALID_PHOTO");
+
+    http:Response both = check send("POST", "/own-posts", {text: text + " both", photos: three,
+        photo: {linkedinImageUrn: "urn:li:image:M4"}}, token);
+    test:assertEquals(both.statusCode, 422, "photo or photos, not both");
+    test:assertEquals(check codeIn(both), "INVALID_PHOTO");
+}

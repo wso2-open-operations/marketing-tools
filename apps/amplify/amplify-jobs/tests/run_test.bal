@@ -18,6 +18,7 @@
 
 import amplify_common.crypto;
 import amplify_common.events;
+import amplify_common.linkedin;
 import amplify_common.types;
 import amplify_domain.sharing;
 
@@ -265,8 +266,8 @@ function photoPost(time:Utc now) returns sharing:ShareRequest => {
     targetResourceUrn: (),
     kind: types:OWN_POST,
     commentary: "Our team at the launch #ChoreoLabs",
-    imageUrn: "urn:li:image:C4E10AQF_1",
-    imageAltText: "The team on stage",
+    photos: [{imageUrn: "urn:li:image:C4E10AQF_1", altText: "The team on stage"},
+        {imageUrn: "urn:li:image:C4E10AQF_2"}],
     requestedAt: now,
     publishedAt: (),
     failedAt: (),
@@ -278,7 +279,7 @@ function photoPost(time:Utc now) returns sharing:ShareRequest => {
 };
 
 @test:Config
-function anOwnPostGoesOutWithItsPhotoAndTheAltTextIsCleared() returns error? {
+function anOwnPostGoesOutWithItsPhotosAndTheAltTextIsCleared() returns error? {
     World w = harness();
     time:Utc now = time:utcNow();
     check connectedEmployee(w.mem, w.cipher, "emp-own", now);
@@ -288,9 +289,11 @@ function anOwnPostGoesOutWithItsPhotoAndTheAltTextIsCleared() returns error? {
         kind: types:OWN_POST, targetResourceUrn: (), attempts: 1}, "corr-photo");
     _ = check run(w);
     test:assertEquals(w.linkedIn.postCount(), 1);
-    test:assertEquals(w.linkedIn.lastPhoto(), ["urn:li:image:C4E10AQF_1", "The team on stage"]);
+    test:assertEquals(w.linkedIn.lastPhotos(), [{imageUrn: "urn:li:image:C4E10AQF_1", altText: "The team on stage"},
+        {imageUrn: "urn:li:image:C4E10AQF_2", altText: ()}], "every photo, in order");
     sharing:ShareRequest? published = check w.mem.shareById(post.id);
-    test:assertTrue(published !is () && published.imageAltText is () && published.imageUrn is string,
+    test:assertTrue(published !is () && published.photos.length() == 2
+            && (from linkedin:PostPhoto p in published.photos where p.altText !is () select p).length() == 0,
             "the image id stays, the alt text is cleared with the text");
 }
 
