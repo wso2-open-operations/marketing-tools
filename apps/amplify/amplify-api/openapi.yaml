@@ -2390,7 +2390,7 @@ components:
     DashboardCampaignMember:
       type: object
       description: "One person's part in a campaign (Post detail). Reach is approximate: measured only for employees with a Reach connection"
-      required: [employeeId, displayName, email, action, withComments, reacted, commented, impressions, membersReached, postUrl]
+      required: [employeeId, displayName, email, action, withComments, reacted, commented, impressions, membersReached, linkedinUrl]
       properties:
         employeeId: {type: string}
         displayName: {type: string, description: "The id when Amplify never recorded a name"}
@@ -2401,7 +2401,7 @@ components:
         commented: {type: boolean, description: "Commented on the campaign post"}
         impressions: {type: integer, nullable: true, description: "Impressions of the person's repost, latest reading; null when never measured"}
         membersReached: {type: integer, nullable: true, description: "Members reached by the person's repost, latest reading; null when never measured"}
-        postUrl: {type: string, nullable: true, description: "The person's repost on LinkedIn"}
+        linkedinUrl: {type: string, nullable: true, description: "The person's repost on LinkedIn"}
     DashboardPersonBoard:
       type: object
       required: [employeeId, displayName, reposts, repostsWithCommentary, pointsThisMonth, campaigns, byCategory]

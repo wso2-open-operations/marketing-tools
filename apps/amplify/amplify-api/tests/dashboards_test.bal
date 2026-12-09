@@ -130,11 +130,11 @@ function testPostPerformanceBoardSelectsAndFilters() returns error? {
     test:assertEquals(members.map(m => checkpanic m.employeeId), ["e3", "e2", "e1", "e4"], "in the query's order, reach first");
     test:assertEquals(members[0], {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST",
         withComments: false, reacted: true, commented: false, impressions: 900, membersReached: 400,
-        postUrl: "https://www.linkedin.com/feed/update/urn:li:share:3"});
+        linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:3"});
     test:assertEquals(check members[1].withComments, true);
-    test:assertEquals(check members[1].postUrl, "https://www.linkedin.com/feed/update/urn:li:ugcPost:2");
+    test:assertEquals(check members[1].linkedinUrl, "https://www.linkedin.com/feed/update/urn:li:ugcPost:2");
     test:assertEquals(check members[2].membersReached, (), "not measured");
-    test:assertEquals(check members[2].postUrl, ());
+    test:assertEquals(check members[2].linkedinUrl, ());
     test:assertEquals(check members[3].action, (), "only reacted and commented: in the table, not in the repost lists");
     test:assertEquals(check body.selected.resourceUrn, "urn:li:share:1");
     test:assertEquals(check body.byCategory, [{code: "PRODUCT", label: "Product", reposts: 45, repostsWithCommentary: 12},

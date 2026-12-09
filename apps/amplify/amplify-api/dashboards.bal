@@ -284,7 +284,7 @@ isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[]
                     commented: m.commented,
                     impressions: m.impressions,
                     membersReached: m.membersReached,
-                    postUrl: linkedInPostUrl(m.postUrn)
+                    linkedinUrl: linkedInPostUrl(m.postUrn)
                 }
         };
     }
