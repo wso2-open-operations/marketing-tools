@@ -36,8 +36,8 @@ isolated class InMemoryShares {
     }
 
     public isolated function insert(ShareRequest request, events:OutboxEvent[] outbox) returns error? {
+        string key = keyOf(request);
         lock {
-            string key = request.campaignId + "|" + request.employeeId;
             if self.rows.hasKey(key) {
                 return error("unique (campaign_id, employee_id)");
             }
@@ -46,9 +46,37 @@ isolated class InMemoryShares {
         }
     }
 
-    public isolated function update(ShareRequest request, int expectedVersion, events:OutboxEvent[] outbox) returns error? {
+    public isolated function insertOwnPost(ShareRequest request, events:OutboxEvent[] outbox, int weeklyLimit)
+            returns error? {
+        string key = keyOf(request);
+        string employeeId = request.employeeId;
+        time:Utc since = time:utcAddSeconds(request.requestedAt, -604800);
+        string? text = request.commentary;
         lock {
-            string key = request.campaignId + "|" + request.employeeId;
+            foreach ShareRequest r in self.rows {
+                if r.employeeId == employeeId && r.kind == types:OWN_POST && r.publishedAt is () && r.failedAt is ()
+                        && r.commentary == text {
+                    return ownPostAlreadyQueued();
+                }
+            }
+            int posted = 0;
+            foreach ShareRequest r in self.rows {
+                if r.employeeId == employeeId && r.kind == types:OWN_POST && r.failedAt is ()
+                        && types:isBefore(since, r.requestedAt) {
+                    posted += 1;
+                }
+            }
+            if weeklyLimit > 0 && posted >= weeklyLimit {
+                return weeklyLimitReached(weeklyLimit);
+            }
+            self.rows[key] = request.clone();
+            self.outbox.push(...outbox.clone());
+        }
+    }
+
+    public isolated function update(ShareRequest request, int expectedVersion, events:OutboxEvent[] outbox) returns error? {
+        string key = keyOf(request);
+        lock {
             ShareRequest? stored = self.rows[key];
             if stored is () || stored.version != expectedVersion || stored.id != request.id {
                 return types:domainError(types:ERR_VERSION_CONFLICT, "stale");
@@ -69,6 +97,12 @@ isolated class InMemoryShares {
             return self.outbox.clone();
         }
     }
+}
+
+# A campaign share is keyed by campaign and employee (its unique key); an own post by its id.
+isolated function keyOf(ShareRequest r) returns string {
+    string? campaignId = r.campaignId;
+    return campaignId is string ? campaignId + "|" + r.employeeId : "own|" + r.id;
 }
 
 isolated function code(any|error result) returns string {
@@ -285,4 +319,83 @@ function duplicatePublishSettlesOnTheExistingEngagement() returns error? {
     test:assertEquals(settled.engagementId, "g-existing");
     test:assertEquals(settled.version, r.version + 1);
     test:assertEquals(settled.commentary, ());
+}
+
+// ---- Own posts (ADR-051) ------------------------------------------------------------------------------
+
+final OwnPostRules OWN_RULES = {weeklyLimit: 2, minLength: 20, requiredText: "#ChoreoLabs"};
+
+function ownPost(string text) returns OwnPostCommand => {employeeId: "emp-1", text};
+
+@test:Config
+function ownPostIsQueuedWithoutCampaign() returns error? {
+    ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, ownPost("  We shipped the new designer #choreolabs  "),
+            OWN_RULES, "o1", T0);
+    test:assertEquals(r.kind, types:OWN_POST);
+    test:assertEquals(r.campaignId, ());
+    test:assertEquals(r.targetResourceUrn, ());
+    test:assertEquals(r.commentary, "We shipped the new designer #choreolabs");
+    test:assertEquals(shareStatus(r), QUEUED);
+}
+
+@test:Config
+function ownPostTextRules() {
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, ownPost("   "), OWN_RULES, "o1", T0)),
+            types:ERR_POST_TEXT_REQUIRED);
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, ownPost("Short #ChoreoLabs"), OWN_RULES, "o1", T0)),
+            types:ERR_POST_TEXT_TOO_SHORT);
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, ownPost("A long enough post without the tag"), OWN_RULES, "o1",
+            T0)), types:ERR_POST_TEXT_MISSING_REQUIRED);
+    string long = "#ChoreoLabs ";
+    foreach int i in 0 ... COMMENTARY_MAX_LENGTH {
+        long += "x";
+    }
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, ownPost(long), OWN_RULES, "o1", T0)),
+            types:ERR_POST_TEXT_TOO_LONG);
+    // Rules off: any non-blank text up to the LinkedIn limit.
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, ownPost("hi"), {weeklyLimit: 0}, "o1", T0)), "OK");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, ownPost("hi"), {requiredText: "  "}, "o1", T0)), "OK");
+}
+
+@test:Config
+function ownPostNeedsAUsableConnection() {
+    string text = "We shipped the new designer #ChoreoLabs";
+    test:assertEquals(code(newOwnPost((), ownPost(text), OWN_RULES, "o1", T0)), types:ERR_CONNECTION_NEEDS_RECONNECT);
+    test:assertEquals(code(newOwnPost({memberUrn: "urn:li:person:abc", usable: false}, ownPost(text), OWN_RULES, "o1",
+            T0)), types:ERR_CONNECTION_NEEDS_RECONNECT);
+}
+
+@test:Config
+function ownPostsStopAtTheWeeklyLimit() returns error? {
+    InMemoryShares repo = new;
+    string text = "We shipped the new designer #ChoreoLabs";
+    ShareRequest first = check requestOwnPost(repo, ACTIVE_CONNECTION, ownPost(text), OWN_RULES, T0);
+    // The same text again while the first still waits to be posted: a double click, refused.
+    test:assertEquals(code(requestOwnPost(repo, ACTIVE_CONNECTION, ownPost(text), OWN_RULES,
+            time:utcAddSeconds(T0, 1))), types:ERR_SHARE_ALREADY_QUEUED);
+    _ = check requestOwnPost(repo, ACTIVE_CONNECTION, ownPost(text + " again"), OWN_RULES, time:utcAddSeconds(T0, 60));
+    test:assertEquals(code(requestOwnPost(repo, ACTIVE_CONNECTION, ownPost(text + " third"), OWN_RULES,
+            time:utcAddSeconds(T0, 120))), types:ERR_WEEKLY_LIMIT_REACHED);
+    // Each own post is its own row and asks jobs to publish it, with no campaign.
+    test:assertEquals(repo.count(), 2);
+    events:OutboxEvent queued = repo.events()[0];
+    test:assertEquals(queued.eventType, events:REPOST_REQUESTED);
+    events:RepostRequested payload = check queued.payload.cloneWithType();
+    test:assertEquals(payload.kind, types:OWN_POST);
+    test:assertEquals(payload.campaignId, ());
+    test:assertEquals(payload.shareRequestId, first.id);
+    // Seven days after the first, one slot is free again.
+    _ = check requestOwnPost(repo, ACTIVE_CONNECTION, ownPost(text + " later"), OWN_RULES, time:utcAddSeconds(T0, 604800));
+}
+
+@test:Config
+function ownPostEngagementIsOnThePostItself() returns error? {
+    ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, ownPost("We shipped the new designer #ChoreoLabs"), OWN_RULES,
+            "o1", T0);
+    PublishResult result = check markPublished(r, "urn:li:share:7001", "urn:li:person:abc", "e1", T0);
+    test:assertEquals(result.engagement.action, types:OWN_POST);
+    test:assertEquals(result.engagement.targetResourceUrn, "urn:li:share:7001");
+    test:assertEquals(result.engagement.activityUrn, "urn:li:share:7001");
+    test:assertEquals(result.engagement.campaignId, ());
+    test:assertEquals(result.request.commentary, ());
 }

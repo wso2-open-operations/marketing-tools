@@ -19,6 +19,7 @@
 import amplify_common.crypto;
 import amplify_common.events;
 import amplify_common.types;
+import amplify_domain.sharing;
 
 import ballerina/lang.runtime;
 import ballerina/test;
@@ -204,6 +205,55 @@ function repostPublishesOnceRecordsEngagementAndScoresOnce() returns error? {
     _ = check run(w);
     test:assertEquals(w.linkedIn.postCount(), 1);
     test:assertEquals(w.mem.ledgerSize(), 1);
+}
+
+// Own posts (ADR-051): no campaign, found by id, published as the employee's own text, scored as OWN_POST.
+@test:Config
+function ownPostPublishesOnceAndScoresAsOwnPost() returns error? {
+    World w = harness();
+    time:Utc now = time:utcNow();
+    w.mem.putRules([
+        {id: "r-own", action: types:OWN_POST, points: 10, effectiveFrom: time:utcAddSeconds(now, -86400 * 365),
+            createdBy: "po-1", createdAt: now}
+    ]);
+    check connectedEmployee(w.mem, w.cipher, "emp-own", now);
+    sharing:ShareRequest post = {
+        id: types:newUuidV7(),
+        campaignId: (),
+        employeeId: "emp-own",
+        provider: types:LINKEDIN,
+        providerApi: types:SHARE_ON_LINKEDIN,
+        targetResourceUrn: (),
+        kind: types:OWN_POST,
+        commentary: "We shipped the designer #ChoreoLabs",
+        requestedAt: now,
+        publishedAt: (),
+        failedAt: (),
+        failureReason: (),
+        attempts: 1,
+        lastErrorCode: (),
+        engagementId: (),
+        version: 1
+    };
+    w.mem.putShare(post);
+    json event = {shareRequestId: post.id, campaignId: (), employeeId: "emp-own", kind: types:OWN_POST,
+        targetResourceUrn: (), attempts: 1};
+    int first = w.queue.enqueue(events:REPOST_REQUESTED, event, "corr-own");
+    int duplicate = w.queue.enqueue(events:REPOST_REQUESTED, event, "corr-own");
+
+    _ = check run(w);
+    test:assertEquals(w.linkedIn.postCount(), 1, "two deliveries, one post");
+    [string?, string?, string?] [bearer, commentary, _] = w.linkedIn.last();
+    test:assertEquals(bearer, "bearer-emp-own");
+    test:assertEquals(commentary, "We shipped the designer #ChoreoLabs");
+    sharing:ShareRequest? published = check w.mem.shareById(post.id);
+    test:assertTrue(published !is () && published.publishedAt !is () && published.commentary is (),
+            "published, text cleared");
+    test:assertEquals(w.mem.engagementCount(), 1);
+    test:assertEquals(w.mem.ledgerSize(), 1, "scored with no review");
+    test:assertEquals(w.mem.ledgerPoints(), 10, "priced by the OWN_POST rule");
+    test:assertEquals(w.queue.statusOf(first)[0], "DONE");
+    test:assertEquals(w.queue.statusOf(duplicate)[0], "DONE");
 }
 
 @test:Config
@@ -472,4 +522,34 @@ function postingAlertThresholdRules() {
     test:assertFalse(isPostingAlerting(10, 10));
     test:assertFalse(isPostingAlerting(1000, 0), "0 turns the alert off");
     test:assertFalse(isPostingAlerting(1000, -1));
+}
+
+@test:Config
+function ownPostRowsAreRecheckedBeforePosting() {
+    time:Utc now = time:utcNow();
+    sharing:ShareRequest post = {
+        id: "o1", campaignId: (), employeeId: "emp-own", provider: types:LINKEDIN,
+        providerApi: types:SHARE_ON_LINKEDIN, targetResourceUrn: (), kind: types:OWN_POST,
+        commentary: "We shipped the designer", requestedAt: now, publishedAt: (), failedAt: (), failureReason: (),
+        attempts: 1, lastErrorCode: (), engagementId: (), version: 1
+    };
+    test:assertEquals(ownPostMismatch(post, "emp-own"), ());
+    // Found by id alone: an event naming someone else must not post this text through their connection.
+    test:assertEquals(ownPostMismatch(post, "emp-other"), "own post belongs to another employee");
+    sharing:ShareRequest blank = {...post};
+    blank.commentary = "  ";
+    test:assertEquals(ownPostMismatch(blank, "emp-own"), "own post text missing");
+    sharing:ShareRequest targeted = {...post};
+    targeted.targetResourceUrn = "urn:li:share:1";
+    test:assertEquals(ownPostMismatch(targeted, "emp-own"), "own post with a campaign or target");
+    sharing:ShareRequest repost = {...post};
+    repost.kind = types:REPOST;
+    test:assertEquals(ownPostMismatch(repost, "emp-own"), "not an own post");
+    string long = "";
+    foreach int i in 0 ... sharing:COMMENTARY_MAX_LENGTH {
+        long += "x";
+    }
+    sharing:ShareRequest tooLong = {...post};
+    tooLong.commentary = long;
+    test:assertEquals(ownPostMismatch(tooLong, "emp-own"), "own post text too long");
 }

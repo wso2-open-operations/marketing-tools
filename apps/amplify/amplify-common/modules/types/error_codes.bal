@@ -58,6 +58,16 @@ public const ERR_COMMENTARY_REQUIRED = "COMMENTARY_REQUIRED";
 public const ERR_COMMENTARY_NOT_ALLOWED = "COMMENTARY_NOT_ALLOWED";
 public const ERR_COMMENTARY_TOO_LONG = "COMMENTARY_TOO_LONG";
 public const ERR_COMMENTARY_NOT_OWN_WORDS = "COMMENTARY_NOT_OWN_WORDS";
+# An own post with no text.
+public const ERR_POST_TEXT_REQUIRED = "POST_TEXT_REQUIRED";
+# An own post longer than LinkedIn's post text limit.
+public const ERR_POST_TEXT_TOO_LONG = "POST_TEXT_TOO_LONG";
+# An own post shorter than `own_post.min_length`.
+public const ERR_POST_TEXT_TOO_SHORT = "POST_TEXT_TOO_SHORT";
+# An own post without the text `own_post.required_text` asks for (for example a hashtag).
+public const ERR_POST_TEXT_MISSING_REQUIRED = "POST_TEXT_MISSING_REQUIRED";
+# One employee's own posts for the last 7 days are used up (`own_post.weekly_limit`); the API answers 429.
+public const ERR_WEEKLY_LIMIT_REACHED = "WEEKLY_LIMIT_REACHED";
 
 // S3 External Sharing
 public const ERR_CERTIFICATION_REQUIRED = "CERTIFICATION_REQUIRED";

@@ -127,18 +127,19 @@ public type ConnectionRemoved record {|
     string removedAt;
 |};
 
-# C1: a new share, or a retry of a failed one on the same row (ADR-015).
+# C1: a new share, or a retry of a failed one on the same row (ADR-015), or an own post written in Amplify (kind
+# `OWN_POST`, no campaign and no target).
 public type RepostRequested record {|
     # Share request id
     string shareRequestId;
-    # Campaign id
-    string campaignId;
+    # Campaign id; `()` for an own post
+    string? campaignId;
     # Employee (IdP `sub`)
     types:EmployeeId employeeId;
-    # Share kind
-    types:ShareKind kind;
-    # Resource being shared
-    types:PostUrn targetResourceUrn;
+    # Post kind
+    types:PostKind kind;
+    # Resource being shared; `()` for an own post
+    types:PostUrn? targetResourceUrn;
     # Request attempt, starting at 1
     int attempts;
 |};
@@ -165,8 +166,8 @@ public type EngagementRecorded record {|
 public type RepostFailed record {|
     # Share request id
     string shareRequestId;
-    # Campaign id
-    string campaignId;
+    # Campaign id; `()` for an own post
+    string? campaignId;
     # Employee (IdP `sub`)
     types:EmployeeId employeeId;
     # Request attempt, starting at 1

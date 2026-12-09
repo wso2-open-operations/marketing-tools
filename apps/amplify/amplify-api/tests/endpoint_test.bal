@@ -19,6 +19,7 @@
 // idempotent replay, validation, and response shapes against openapi.yaml.
 
 import amplify_common.types;
+import amplify_domain.external_sharing;
 import amplify_domain.scoring;
 
 import ballerina/http;
@@ -40,6 +41,17 @@ function send(string method, string path, json body, string token, map<string> e
 function po() returns string|error => mint({sub: "po-0001", email: "po@wso2.com", groups: [PO_GROUP]});
 
 function employee(string sub) returns string|error => mint({sub, email: sub + "@wso2.com", name: sub});
+
+# Stores a claim as one submitted before pasting links was retired (ADR-051), for the review tests.
+#
+# + employeeId - Claimant
+# + url - Evidence URL
+# + return - The claim id
+function seedClaim(string employeeId, string url) returns string|error {
+    external_sharing:ExternalShare claim = check external_sharing:submitExternalShare(fakeExternalShares,
+            {employeeId, evidenceUrl: url, certified: true}, time:utcNow());
+    return claim.id;
+}
 
 function codeIn(http:Response res) returns string|error => (check (check res.getJsonPayload()).code).toString();
 
@@ -147,68 +159,9 @@ function testEmployeeListsAndSharesWithStableCodes() returns error? {
 }
 
 @test:Config
-function testExternalShareAcceptsJustThePostNumber() returns error? {
-    string claimant = check employee("emp-ext-num-1");
-    http:Response claimed = check send("POST", "/external-shares",
-            {activityId: " 7123456789012340001 ", certified: true}, claimant);
-    test:assertEquals(claimed.statusCode, 201);
-    check assertShape(claimed, "ExternalShare");
-    json body = check claimed.getJsonPayload();
-    test:assertEquals(check body.evidenceUrl, "https://www.linkedin.com/feed/update/urn:li:activity:7123456789012340001",
-            "the canonical post URL is what is stored");
-    test:assertEquals(check body.evidenceProvider, "linkedin");
-
-    // The same post by its full URL, from someone else: one claim per post.
-    http:Response sameByUrl = check send("POST", "/external-shares",
-            {evidenceUrl: "https://www.linkedin.com/posts/avery_x-activity-7123456789012340001-AbCd", certified: true},
-            check employee("emp-ext-num-2"));
-    test:assertEquals(sameByUrl.statusCode, 409);
-    test:assertEquals(check codeIn(sameByUrl), "EVIDENCE_ALREADY_CLAIMED");
-    // And by the number again.
-    http:Response sameByNumber = check send("POST", "/external-shares",
-            {activityId: "7123456789012340001", certified: true}, check employee("emp-ext-num-3"));
-    test:assertEquals(sameByNumber.statusCode, 409);
-
-    // The full URL still works on its own; both or neither is a 400; a bad number is a 422.
-    http:Response urlOnly = check send("POST", "/external-shares",
-            {evidenceUrl: "https://medium.com/@emp/by-url-only", certified: true}, check employee("emp-ext-num-4"));
-    test:assertEquals(urlOnly.statusCode, 201);
-    http:Response both = check send("POST", "/external-shares",
-            {evidenceUrl: "https://medium.com/@emp/both", activityId: "7123456789012340002", certified: true}, claimant);
-    test:assertEquals(both.statusCode, 400);
-    test:assertEquals(check codeIn(both), "VALIDATION_FAILED");
-    http:Response neither = check send("POST", "/external-shares", {certified: true}, claimant);
-    test:assertEquals(neither.statusCode, 400);
-    http:Response letters = check send("POST", "/external-shares", {activityId: "12ab", certified: true}, claimant);
-    test:assertEquals(letters.statusCode, 422);
-    test:assertEquals(check codeIn(letters), "INVALID_EVIDENCE_URL");
-}
-
-@test:Config
-function testExternalShareRefusesLnkdInShortLinks() returns error? {
-    http:Response res = check send("POST", "/external-shares",
-            {evidenceUrl: "https://lnkd.in/eAbCdEf", certified: true}, check employee("emp-ext-lnkd"));
-    test:assertEquals(res.statusCode, 422);
-    test:assertEquals(check codeIn(res), "INVALID_EVIDENCE_URL");
-}
-
-@test:Config
 function testExternalShareApproveAndAmplifyAwardPoints() returns error? {
-    string claimant = check employee("emp-ext-1");
-    http:Response claimed = check send("POST", "/external-shares",
-            {evidenceUrl: "https://medium.com/@emp/why-wso2?utm_source=x", certified: true}, claimant);
-    test:assertEquals(claimed.statusCode, 201);
-    check assertShape(claimed, "ExternalShare");
-    string id = (check (check claimed.getJsonPayload()).id).toString();
-
-    http:Response taken = check send("POST", "/external-shares",
-            {evidenceUrl: "https://medium.com/@emp/why-wso2/", certified: true}, check employee("emp-ext-2"));
-    test:assertEquals(taken.statusCode, 409);
-    test:assertEquals(check codeIn(taken), "EVIDENCE_ALREADY_CLAIMED");
-
-    http:Response uncertified = check send("POST", "/external-shares",
-            {evidenceUrl: "https://example.org/a", certified: false}, claimant);
-    test:assertEquals(uncertified.statusCode, 422);
+    // Claims can no longer be submitted (ADR-051); the ones already submitted are still reviewed.
+    string id = check seedClaim("emp-ext-1", "https://medium.com/@emp/why-wso2?utm_source=x");
 
     string token = check po();
     http:Response early = check send("POST", string `/po/external-shares/${id}/amplified`, (), token);

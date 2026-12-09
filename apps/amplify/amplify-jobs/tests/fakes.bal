@@ -279,8 +279,9 @@ isolated class MemStore {
     }
 
     isolated function putShare(sharing:ShareRequest s) {
+        string key = shareKey(s);
         lock {
-            self.shares[s.campaignId + "|" + s.employeeId] = s.clone();
+            self.shares[key] = s.clone();
         }
     }
 
@@ -379,6 +380,17 @@ isolated class MemStore {
     isolated function share(string campaignId, types:EmployeeId employeeId) returns sharing:ShareRequest|error? {
         lock {
             return self.shares[campaignId + "|" + employeeId].clone();
+        }
+    }
+
+    isolated function shareById(string id) returns sharing:ShareRequest|error? {
+        lock {
+            foreach sharing:ShareRequest r in self.shares {
+                if r.id == id {
+                    return r.clone();
+                }
+            }
+            return ();
         }
     }
 
@@ -490,8 +502,8 @@ isolated class MemStore {
 
     private isolated function updateLocked(sharing:ShareRequest & readonly request, int expectedVersion)
             returns error? {
+        string key = shareKey(request);
         lock {
-            string key = request.campaignId + "|" + request.employeeId;
             sharing:ShareRequest? current = self.shares[key];
             if current is () || current.version != expectedVersion {
                 return store:versionConflict("share");
@@ -1082,4 +1094,13 @@ isolated class MemNoveraStats {
             return self.asked.clone();
         }
     }
+}
+
+# A campaign share is keyed by campaign and employee (its unique key); an own post (ADR-051) by its id.
+#
+# + s - Share request
+# + return - The key
+isolated function shareKey(sharing:ShareRequest s) returns string {
+    string? campaignId = s.campaignId;
+    return campaignId is string ? campaignId + "|" + s.employeeId : "own|" + s.id;
 }

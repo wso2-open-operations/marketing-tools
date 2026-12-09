@@ -20,6 +20,7 @@ import amplify_common.events;
 import amplify_common.types;
 import amplify_domain.store;
 
+import ballerina/lang.runtime;
 import ballerina/time;
 import ballerinax/postgresql;
 
@@ -27,11 +28,11 @@ const string SHARE_TABLE = "sharing_share_request";
 
 type ShareRow record {|
     string id;
-    string campaign_id;
+    string? campaign_id;
     string employee_id;
     string provider;
     string provider_api;
-    string target_resource_urn;
+    string? target_resource_urn;
     string kind;
     string? commentary;
     time:Utc requested_at;
@@ -66,6 +67,62 @@ public isolated class PgShareRepository {
             FROM sharing_share_request
             WHERE campaign_id = CAST(${campaignId} AS uuid) AND employee_id = ${employeeId}`);
         return toShare(row);
+    }
+
+    # Finds a request by id (amplify-jobs, for an own post, which has no campaign).
+    #
+    # + id - Share request id
+    # + return - The request, `()` if none, or an error
+    public isolated function findById(string id) returns ShareRequest|error? {
+        ShareRow|error row = self.db->queryRow(`
+            SELECT id::text AS id, campaign_id::text AS campaign_id, employee_id, provider, provider_api,
+                   target_resource_urn, kind, commentary, requested_at, published_at, failed_at, failure_reason,
+                   attempts, last_error_code, engagement_id::text AS engagement_id, version
+            FROM sharing_share_request
+            WHERE id = CAST(${id} AS uuid)`);
+        return toShare(row);
+    }
+
+    public isolated function insertOwnPost(ShareRequest request, events:OutboxEvent[] outbox, int weeklyLimit)
+            returns error? {
+        final readonly & ShareRequest r = request.cloneReadOnly();
+        final readonly & events:OutboxEvent[] queued = outbox.cloneReadOnly();
+        return store:inTransaction(isolated function () returns error? => self.insertOwnPostTx(r, queued, weeklyLimit));
+    }
+
+    private isolated function insertOwnPostTx(ShareRequest r, events:OutboxEvent[] outbox, int weeklyLimit)
+            returns error? {
+        transaction {
+            check self.checkOwnPostLimits(r, weeklyLimit);
+            check self.insertRow(r, outbox);
+            check commit;
+        }
+    }
+
+    // Under a per-employee advisory lock, so a second request from the same person waits until the first commits and
+    // then sees its row (any replica): the same text still waiting to be posted is refused (a double click; the portal
+    // can't send an Idempotency-Key), then the employee's own posts that didn't fail in the 7 days before
+    // `r.requestedAt` are counted. A failed post doesn't count: it never reached LinkedIn.
+    private isolated transactional function checkOwnPostLimits(ShareRequest r, int weeklyLimit) returns error? {
+        check lockOwnPosts(self.db, r.employeeId);
+        boolean waiting = check self.db->queryRow(`
+            SELECT EXISTS (SELECT 1 FROM sharing_share_request
+                           WHERE employee_id = ${r.employeeId} AND kind = 'OWN_POST' AND published_at IS NULL
+                             AND failed_at IS NULL AND commentary = ${r.commentary})`);
+        if waiting {
+            fail ownPostAlreadyQueued();
+        }
+        if weeklyLimit <= 0 {
+            return;
+        }
+        time:Utc since = time:utcAddSeconds(r.requestedAt, -OWN_POST_WINDOW_SECONDS);
+        int posted = check self.db->queryRow(`
+            SELECT count(*)::int FROM sharing_share_request
+            WHERE employee_id = ${r.employeeId} AND kind = 'OWN_POST' AND failed_at IS NULL
+              AND requested_at > CAST(${store:ts(since)} AS timestamptz)`);
+        if posted >= weeklyLimit {
+            fail weeklyLimitReached(weeklyLimit);
+        }
     }
 
     public isolated function insert(ShareRequest request, events:OutboxEvent[] outbox) returns error? {
@@ -190,19 +247,61 @@ public isolated class PgShareRepository {
 
     private isolated function insertTx(ShareRequest r, events:OutboxEvent[] outbox) returns error? {
         transaction {
-            _ = check self.db->execute(`
-                INSERT INTO sharing_share_request (id, campaign_id, employee_id, provider, provider_api,
-                    target_resource_urn, kind, commentary, requested_at, published_at, failed_at, failure_reason,
-                    attempts, last_error_code, engagement_id, version)
-                VALUES (CAST(${r.id} AS uuid), CAST(${r.campaignId} AS uuid), ${r.employeeId}, ${r.provider},
-                    ${r.providerApi}, ${r.targetResourceUrn}, ${r.kind}, ${r.commentary}, CAST(${store:ts(r.requestedAt)} AS timestamptz),
-                    CAST(${store:ts(r.publishedAt)} AS timestamptz), CAST(${store:ts(r.failedAt)} AS timestamptz), ${r.failureReason}, ${r.attempts}, ${r.lastErrorCode},
-                    CAST(${r.engagementId} AS uuid), ${r.version})`);
-            _ = check store:writeOutbox(self.db, outbox, self.actor.correlationId);
-            check store:writeAudit(self.db, store:auditOf(self.actor, events:REPOST_REQUESTED, SHARE_TABLE, r.id,
-                    {campaignId: r.campaignId, kind: r.kind}));
+            check self.insertRow(r, outbox);
             check commit;
         }
+    }
+
+    private isolated transactional function insertRow(ShareRequest r, events:OutboxEvent[] outbox) returns error? {
+        _ = check self.db->execute(`
+            INSERT INTO sharing_share_request (id, campaign_id, employee_id, provider, provider_api,
+                target_resource_urn, kind, commentary, requested_at, published_at, failed_at, failure_reason,
+                attempts, last_error_code, engagement_id, version)
+            VALUES (CAST(${r.id} AS uuid), CAST(${r.campaignId} AS uuid), ${r.employeeId}, ${r.provider},
+                ${r.providerApi}, ${r.targetResourceUrn}, ${r.kind}, ${r.commentary}, CAST(${store:ts(r.requestedAt)} AS timestamptz),
+                CAST(${store:ts(r.publishedAt)} AS timestamptz), CAST(${store:ts(r.failedAt)} AS timestamptz), ${r.failureReason}, ${r.attempts}, ${r.lastErrorCode},
+                CAST(${r.engagementId} AS uuid), ${r.version})`);
+        _ = check store:writeOutbox(self.db, outbox, self.actor.correlationId);
+        check store:writeAudit(self.db, store:auditOf(self.actor, events:REPOST_REQUESTED, SHARE_TABLE, r.id,
+                {campaignId: r.campaignId, kind: r.kind}));
+    }
+}
+
+# The own-post lock stayed busy: another of the employee's posts is being saved (another replica). Retryable; the
+# API answers 503.
+public type OwnPostLockBusy distinct error;
+
+# The window `own_post.weekly_limit` counts over: 7 days, rolling.
+const decimal OWN_POST_WINDOW_SECONDS = 604800;
+
+# Advisory lock class for the own-post weekly limit (two-key form: this class and a hash of the employee id), apart
+# from the own-post daily limit's class (4242103) and the single-key locks.
+const int OWN_POST_LOCK_CLASS = 4242104;
+
+# Longest wait for the own-post lock, seconds: its holder keeps it for one count and one insert.
+const decimal OWN_POST_LOCK_WAIT_SECONDS = 2;
+
+# Takes the transaction-scoped own-post lock for one employee, released at commit or rollback. Polls
+# `pg_try_advisory_xact_lock` rather than blocking, for the same reason as `store:lockRecognition` (R-13).
+#
+# + db - Client, inside the caller's transaction
+# + employeeId - Employee
+# + return - `OwnPostLockBusy` when the lock stays busy for `OWN_POST_LOCK_WAIT_SECONDS`, or another error
+isolated transactional function lockOwnPosts(postgresql:Client db, types:EmployeeId employeeId) returns error? {
+    decimal waited = 0;
+    decimal pause = 0.005;
+    while true {
+        boolean acquired = check db->queryRow(
+            `SELECT pg_try_advisory_xact_lock(CAST(${OWN_POST_LOCK_CLASS} AS int), hashtext(${employeeId}))`);
+        if acquired {
+            return;
+        }
+        if waited >= OWN_POST_LOCK_WAIT_SECONDS {
+            return error OwnPostLockBusy("Another of your posts is being saved; retry");
+        }
+        runtime:sleep(pause);
+        waited += pause;
+        pause = pause < 0.1d ? pause * 2 : 0.1d;
     }
 }
 

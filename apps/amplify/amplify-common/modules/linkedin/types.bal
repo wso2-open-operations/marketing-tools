@@ -101,10 +101,10 @@ public type MemberProfile record {|
 public type ShareCommand record {|
     # Author, the member URN
     types:MemberUrn authorUrn;
-    # Share kind (B4): reposts reshare `targetUrn`, shares link to `targetUrl`
-    types:ShareKind kind;
-    # Campaign post being shared
-    types:PostUrn targetUrn;
+    # Post kind (B4): reposts reshare `targetUrn`, shares link to `targetUrl`, an own post is the commentary alone
+    types:PostKind kind;
+    # Campaign post being shared; `()` for `OWN_POST`
+    types:PostUrn? targetUrn;
     # Public URL of the campaign post (needed by `SHARE` / `SHARE_COMMENTARY`)
     string? targetUrl = ();
     # Article title for `SHARE` / `SHARE_COMMENTARY`, for example the campaign title. LinkedIn requires a

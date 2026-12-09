@@ -15,7 +15,8 @@
 // under the License.
 
 
-// Read side of C1 for the published API (M5): the employee's own shares and the PO share-health tile.
+// Read side of C1 for the published API (M5): the employee's campaign shares and own posts, and the PO share-health
+// tile.
 // Reads the `sharing` views, and `messaging_outbox` for when the current request was actually queued.
 // Commentary is never read here.
 
@@ -24,7 +25,7 @@ import amplify_common.types;
 import ballerina/time;
 import ballerinax/postgresql;
 
-# One share as the employee sees it (`GET /me/shares`).
+# One campaign share as the employee sees it (`GET /me/shares`).
 public type ShareView record {|
     # Share request id
     string id;
@@ -44,6 +45,34 @@ public type ShareView record {|
     time:Utc? publishedAt;
     # Failed fact
     time:Utc? failedAt;
+|};
+
+# One own post as the employee sees it (`GET /me/own-posts`). The text isn't kept once it is published.
+public type OwnPostView record {|
+    # Share request id
+    string id;
+    # Derived status
+    ShareStatus status;
+    # Why it failed, if it did
+    types:FailureReason? failureReason;
+    # When it was written
+    time:Utc requestedAt;
+    # Published fact
+    time:Utc? publishedAt;
+    # Failed fact
+    time:Utc? failedAt;
+    # The post on LinkedIn, once published
+    types:PostUrn? postUrn;
+|};
+
+type OwnPostViewRow record {|
+    string id;
+    string status;
+    string? failure_reason;
+    time:Utc requested_at;
+    time:Utc? published_at;
+    time:Utc? failed_at;
+    string? post_urn;
 |};
 
 # PO dashboard tile 7.
@@ -81,7 +110,7 @@ public isolated function sharesOf(postgresql:Client db, types:EmployeeId employe
     stream<ShareViewRow, error?> rows = db->query(`
         SELECT id::text AS id, campaign_id::text AS campaign_id, kind, status, failure_reason, attempts, requested_at,
                published_at, failed_at
-        FROM sharing_share_request_v WHERE employee_id = ${employeeId}
+        FROM sharing_share_request_v WHERE employee_id = ${employeeId} AND kind <> 'OWN_POST'
         ORDER BY requested_at DESC LIMIT ${'limit}`);
     return from ShareViewRow r in rows
         select {
@@ -95,6 +124,48 @@ public isolated function sharesOf(postgresql:Client db, types:EmployeeId employe
             publishedAt: r.published_at,
             failedAt: r.failed_at
         };
+}
+
+# The employee's own posts written in Amplify, newest first (at most `limit`).
+#
+# + db - Client
+# + employeeId - Signed-in employee
+# + 'limit - Most rows
+# + return - Own posts, or an error
+public isolated function ownPostsOf(postgresql:Client db, types:EmployeeId employeeId, int 'limit = 50)
+        returns OwnPostView[]|error {
+    stream<OwnPostViewRow, error?> rows = db->query(`
+        SELECT sr.id::text AS id, sr.status, sr.failure_reason, sr.requested_at, sr.published_at, sr.failed_at,
+               e.activity_urn AS post_urn
+        FROM sharing_share_request_v sr
+        LEFT JOIN sharing_engagement e ON e.id = sr.engagement_id
+        WHERE sr.employee_id = ${employeeId} AND sr.kind = 'OWN_POST'
+        ORDER BY sr.requested_at DESC LIMIT ${'limit}`);
+    return from OwnPostViewRow r in rows
+        select {
+            id: r.id,
+            status: check r.status.ensureType(),
+            failureReason: check r.failure_reason.ensureType(),
+            requestedAt: r.requested_at,
+            publishedAt: r.published_at,
+            failedAt: r.failed_at,
+            postUrn: r.post_urn
+        };
+}
+
+# Own posts the employee wrote since `since` that didn't fail: what `own_post.weekly_limit` counts.
+#
+# + db - Client
+# + employeeId - Employee
+# + since - Window start
+# + return - The count, or an error
+public isolated function ownPostsSince(postgresql:Client db, types:EmployeeId employeeId, time:Utc since)
+        returns int|error {
+    string sinceText = time:utcToString(since);
+    return db->queryRow(`
+        SELECT count(*)::int FROM sharing_share_request
+        WHERE employee_id = ${employeeId} AND kind = 'OWN_POST' AND failed_at IS NULL
+          AND requested_at > CAST(${sinceText} AS timestamptz)`);
 }
 
 # Share health since `since` (tile 7): every failure reason is present, 0 when none.

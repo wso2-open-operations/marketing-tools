@@ -102,6 +102,81 @@ public isolated function retryShare(ShareRequest request, CampaignSnapshot campa
     return retried;
 }
 
+# Builds a new own post (ADR-051): the employee's own text, published by Amplify as a new LinkedIn post. The text
+# must meet the PO team's rules and the connection must be usable. No campaign, no target.
+#
+# + connection - Connection snapshot, `()` if the employee never connected
+# + command - The post
+# + rules - `own_post.*` settings
+# + id - New UUIDv7
+# + now - Current time
+# + return - The queued own post (attempt 1), or a domain error
+public isolated function newOwnPost(ConnectionSnapshot? connection, OwnPostCommand command, OwnPostRules rules,
+        string id, time:Utc now) returns ShareRequest|types:DomainError {
+    if connection is () || !connection.usable {
+        return types:domainError(types:ERR_CONNECTION_NEEDS_RECONNECT, "Connect your LinkedIn account first");
+    }
+    string text = check validOwnPostText(command.text, rules);
+    return {
+        id,
+        campaignId: (),
+        employeeId: command.employeeId,
+        provider: types:LINKEDIN,
+        providerApi: types:SHARE_ON_LINKEDIN,
+        targetResourceUrn: (),
+        kind: types:OWN_POST,
+        commentary: text,
+        requestedAt: now,
+        publishedAt: (),
+        failedAt: (),
+        failureReason: (),
+        attempts: 1,
+        lastErrorCode: (),
+        engagementId: (),
+        version: 1
+    };
+}
+
+# An own post's text, trimmed, or why it can't be posted.
+#
+# + raw - The text as sent
+# + rules - `own_post.*` settings
+# + return - The text, or `POST_TEXT_REQUIRED` / `POST_TEXT_TOO_LONG` / `POST_TEXT_TOO_SHORT` /
+# `POST_TEXT_MISSING_REQUIRED`
+public isolated function validOwnPostText(string raw, OwnPostRules rules) returns string|types:DomainError {
+    string? text = types:trimToNil(raw);
+    if text is () {
+        return types:domainError(types:ERR_POST_TEXT_REQUIRED, "Write your post first");
+    }
+    if text.length() > COMMENTARY_MAX_LENGTH {
+        return types:domainError(types:ERR_POST_TEXT_TOO_LONG,
+                string `Your post must be at most ${COMMENTARY_MAX_LENGTH} characters`);
+    }
+    if rules.minLength > 0 && text.length() < rules.minLength {
+        return types:domainError(types:ERR_POST_TEXT_TOO_SHORT,
+                string `Write at least ${rules.minLength} characters`);
+    }
+    string? required = types:trimToNil(rules.requiredText);
+    if required is string && !types:lowerCase(text).includes(types:lowerCase(required)) {
+        return types:domainError(types:ERR_POST_TEXT_MISSING_REQUIRED, string `Include ${required} in your post`);
+    }
+    return text;
+}
+
+# The refusal when the employee has used the week's own posts.
+#
+# + weeklyLimit - The limit
+# + return - `WEEKLY_LIMIT_REACHED`
+public isolated function weeklyLimitReached(int weeklyLimit) returns types:DomainError =>
+    types:domainError(types:ERR_WEEKLY_LIMIT_REACHED,
+        string `You can post up to ${weeklyLimit} of your own posts in 7 days through Amplify. Try again in a few days.`);
+
+# The refusal when the same own post is still waiting to be posted (a double click).
+#
+# + return - `SHARE_ALREADY_QUEUED` (the API answers 409 `DUPLICATE_ACTION`)
+public isolated function ownPostAlreadyQueued() returns types:DomainError =>
+    types:domainError(types:ERR_SHARE_ALREADY_QUEUED, "This post is already on its way to LinkedIn");
+
 # Guard the job runs right before calling LinkedIn, so a rerun never posts twice.
 #
 # + request - Share request
@@ -139,7 +214,8 @@ public isolated function markPublished(ShareRequest request, types:PostUrn activ
         provider: request.provider,
         providerApi: request.providerApi,
         origin: types:IN_APP,
-        targetResourceUrn: request.targetResourceUrn,
+        // An own post has no target: the engagement is on the post itself.
+        targetResourceUrn: request.targetResourceUrn ?: activityUrn,
         campaignId: request.campaignId,
         actorMemberUrn,
         employeeId: request.employeeId,
@@ -222,6 +298,22 @@ public isolated function requestShare(ShareRepository repo, CampaignSnapshot cam
     }
     ShareRequest request = check newShareRequest(campaign, connection, command, types:newUuidV7(), now, minOwnWords);
     check repo.insert(request, [repostRequestedEvent(request)]);
+    return request;
+}
+
+# Posts the employee's own text (`POST /own-posts`, ADR-051). Each call is a new post; at most
+# `rules.weeklyLimit` that didn't fail in any 7 days.
+#
+# + repo - Share repository
+# + connection - Connection snapshot
+# + command - The post
+# + rules - `own_post.*` settings
+# + now - Current time
+# + return - The queued own post, a domain error (incl. `WEEKLY_LIMIT_REACHED`), or a repository error
+public isolated function requestOwnPost(ShareRepository repo, ConnectionSnapshot? connection, OwnPostCommand command,
+        OwnPostRules rules, time:Utc now) returns ShareRequest|error {
+    ShareRequest request = check newOwnPost(connection, command, rules, types:newUuidV7(), now);
+    check repo.insertOwnPost(request, [repostRequestedEvent(request)], rules.weeklyLimit);
     return request;
 }
 

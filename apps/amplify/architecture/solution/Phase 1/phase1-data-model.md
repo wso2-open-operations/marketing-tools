@@ -345,13 +345,13 @@ The split: **`share_request` is the command** ("Amplify, repost this for me"). *
 erDiagram
     SHARE_REQUEST["sharing.share_request (AR)"] {
         uuid id PK "uuidv7()"
-        uuid campaign_id UK "one repost per campaign per employee"
+        uuid campaign_id UK "one repost per campaign per employee; NULL for OWN_POST (V033)"
         text employee_id UK
         text provider "linkedin"
         enum provider_api "SHARE_ON_LINKEDIN"
-        text target_resource_urn
-        enum kind "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY"
-        text commentary "nulled after publish"
+        text target_resource_urn "NULL for OWN_POST (the post is new)"
+        enum kind "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY OWN_POST"
+        text commentary "the own post's text for OWN_POST; nulled after publish"
         timestamptz requested_at
         timestamptz published_at
         timestamptz failed_at
@@ -370,7 +370,7 @@ erDiagram
         uuid campaign_id "nullable"
         text actor_member_urn
         text employee_id UK
-        enum action UK "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY (future: COMMENT REACTION MENTION)"
+        enum action UK "REPOST REPOST_COMMENTARY SHARE SHARE_COMMENTARY OWN_POST REACTION COMMENT"
         text activity_urn "provider id of the repost or comment"
         timestamptz occurred_at
         timestamptz observed_at
@@ -414,8 +414,8 @@ erDiagram
 | --- | --- | --- | --- |
 | campaign | `campaign.id` | sharing | `share_request.campaign_id` |
 | campaign | `campaign.id` | sharing | `engagement.campaign_id` |
-| campaign | `campaign.(provider, resource_urn)` | sharing | `share_request.(provider, target_resource_urn)` |
-| campaign | `campaign.(provider, resource_urn)` | sharing | `engagement.(provider, target_resource_urn)` |
+| campaign | `campaign.(provider, resource_urn)` | sharing | `share_request.(provider, target_resource_urn)` (not for `OWN_POST`: no campaign, no target) |
+| campaign | `campaign.(provider, resource_urn)` | sharing | `engagement.(provider, target_resource_urn)` (an `OWN_POST` engagement targets the employee's published post, `= activity_urn`, not a campaign) |
 | identity | `employee.employee_id` | sharing | `share_request.employee_id` |
 | identity | `employee.employee_id` | sharing | `engagement.employee_id` |
 | connection | `member_connection.(provider, member_urn)` | sharing | `engagement.(provider, actor_member_urn)` |
@@ -763,7 +763,7 @@ mechanisms remove rows, both in the one `amplify-jobs POST /maintenance/partitio
 | `sharing_native_intent` | V025 | "Repost on LinkedIn" clicks, 1 row per employee per campaign | up to employees × open campaigns | V029: `COALESCE(detected_at, opened_at)` older than `housekeeping.native_intent_days` | **7 days** after detection, or after the click when never found (the screen says NOT_FOUND after 24 h). A new click after pruning is DETECTED again from the kept repost in `sharing_engagement` |
 | `sharing_api_usage` | V025 | 1 row per UTC day | 365 rows a year | V029: days older than `housekeeping.api_usage_days` | **90 days** (today's row is the call budget) |
 | `sharing_sync_cursor` | V025 | 2 rows per synced post (REACTIONS, COMMENTS) + 1 per page (SHARE_NOTIFICATIONS) | 2 × campaigns | V029: post cursors not moved for `housekeeping.sync_cursor_days`; the page cursor is never pruned | **180 days** without movement. A pruned cursor of a post still open only means a re-read from the start (the engagement unique keys make it harmless) |
-| `external_sharing_external_share` | V005, V024 | own-post claims | tens a month | none (erasure clears the note) | kept: business data (PO decisions) |
+| `external_sharing_external_share` | V005, V024 | own-post claims (no new ones since V033, ADR-051: own posts are written in Amplify and stored as `OWN_POST` share requests) | none new | none (erasure clears the note) | kept: business data (PO decisions) |
 | `scoring_point_rule` | V006 | rule versions | a handful | none | kept: awards reference them |
 | `scoring_points_ledger` | V006 | awards, adjustments, reversals | thousands a month in phase 4 | **never** (V021 guard: append-only) | kept: the source of truth, needed for reconciliation and the Coins conversion |
 | `scoring_coin_wallet` | V026 | captured wallets | ~1 row per person | erasure deletes it | while employed |

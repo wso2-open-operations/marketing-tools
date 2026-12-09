@@ -50,10 +50,11 @@ Enforced twice: API proxy scopes per resource, then the Ballerina request interc
 | S2 | `DELETE /me/connections/reach` | `EMPLOYEE` | D own | D own | D own | D own | D own | Revokes at LinkedIn (kept and 503 if LinkedIn is down), deletes the row and its tokens; audited |
 | C1 Sharing | `POST /campaigns/{id}/shares` | `EMPLOYEE` | C own | C own | C own | C own | C own | Campaign `open`; connection active (not `NEEDS_RECONNECT`); one per campaign per employee. After `FAILED` the same row is retried (ADR-015). `sharing.enabled` kill switch |
 | C1 | `GET /me/shares` | `EMPLOYEE` | R own | R own | R own | R own | R own | |
+| C1 | `POST /own-posts` | `EMPLOYEE` | C own | C own | C own | C own | C own | Posted on LinkedIn as the caller (ADR-051); connection usable; `own_post.min_length`, `own_post.required_text`; at most `own_post.weekly_limit` in any 7 days (429); the same text still queued → `DUPLICATE_ACTION`; `sharing.enabled` kill switch |
+| C1 | `GET /me/own-posts` | `EMPLOYEE` | R own | R own | R own | R own | R own | |
 | C1 | `POST /campaigns/{id}/native-intent` | `EMPLOYEE` | X own | X own | X own | X own | X own | Campaign OPEN, else 404; a later click restarts the 24 h look unless detected |
 | C1 | `GET /me/native-intents` | `EMPLOYEE` | R own | R own | R own | R own | R own | `nativeStatus` LOOKING (under 24 h) / DETECTED / NOT_FOUND |
-| S3 External Sharing | `POST /external-shares` | `EMPLOYEE` | C own | C own | C own | C own | C own | Normalized `(evidence_url, action)` unique across everyone → `EVIDENCE_ALREADY_CLAIMED` (ADR-017); URL host allow-list |
-| S3 | `GET /me/external-shares` | `EMPLOYEE` | R own | R own | R own | R own | R own | |
+| S3 External Sharing | `GET /me/external-shares` | `EMPLOYEE` | R own | R own | R own | R own | R own | Claims submitted before ADR-051; `POST /external-shares` is retired (own posts are written in Amplify) |
 | S3 | `GET /po/external-shares?status=PENDING` | `CAN_REVIEW_SHARES` | — | R | — | — | — | |
 | S3 | `POST /po/external-shares/{id}/approve` | `CAN_REVIEW_SHARES` | — | X | — | — | — | Only while `PENDING`. Recommended: PO can't decide own claim |
 | S3 | `POST /po/external-shares/{id}/reject` | `CAN_REVIEW_SHARES` | — | X | — | — | — | Only while `PENDING`; reason required. Recommended: PO can't decide own claim |

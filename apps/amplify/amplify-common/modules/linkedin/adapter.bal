@@ -232,29 +232,57 @@ isolated function presenceOf(http:Client api, string apiVersion, string accessTo
 # `REPOST*` reshares the campaign post through `reshareContext.parent`. `SHARE*` creates a new post with
 # an article link to the campaign post (D5 fallback). The Posts API doesn't scrape article links and
 # requires `content.article.title`, so the article always carries one (`targetTitle`, else the default).
+# `OWN_POST` is the employee's own text alone, with its `#hashtags` as LinkedIn hashtags (`ownPostText`).
 #
 # + command - What to share
 # + return - Request body
 public isolated function buildPostPayload(ShareCommand command) returns json {
     map<json> body = {
         author: command.authorUrn,
-        commentary: escapeLittleText(command.commentary ?: ""),
+        commentary: command.kind == types:OWN_POST ? ownPostText(command.commentary ?: "")
+            : escapeLittleText(command.commentary ?: ""),
         visibility: "PUBLIC",
         distribution: {feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: []},
         lifecycleState: "PUBLISHED",
         isReshareDisabledByAuthor: false
     };
+    types:PostUrn? target = command.targetUrn;
+    if command.kind == types:OWN_POST || target is () {
+        return body;
+    }
     if command.kind == types:REPOST || command.kind == types:REPOST_COMMENTARY {
-        body["reshareContext"] = {parent: command.targetUrn};
+        body["reshareContext"] = {parent: target};
     } else {
         string title = types:trimToNil(command.targetTitle) ?: DEFAULT_ARTICLE_TITLE;
         if title.length() > ARTICLE_TITLE_MAX_LENGTH {
             title = title.substring(0, ARTICLE_TITLE_MAX_LENGTH - 1).trim() + "…";
         }
-        body["content"] = {article: {'source: command.targetUrl ?: postUrl(command.targetUrn), title}};
+        body["content"] = {article: {'source: command.targetUrl ?: postUrl(target), title}};
     }
     return body;
 }
+
+# An own post's text in LinkedIn's little text format: a `#tag` at the start or after a space becomes a LinkedIn
+# hashtag (`{hashtag|\#|tag}`), and everything else is escaped as typed (`escapeLittleText`), so an `@`, a bracket or
+# a `#` inside a word (`C#`) is shown as written.
+#
+# + text - The employee's plain text
+# + return - Little text
+public isolated function ownPostText(string text) returns string {
+    string out = "";
+    int done = 0;
+    foreach regexp:Span span in HASHTAG.findAll(text) {
+        // The match may start with the space before the `#`; that space is kept as plain text.
+        int hash = span.startIndex + (span.substring().indexOf("#") ?: 0);
+        out += escapeLittleText(text.substring(done, hash));
+        out += string `{hashtag|\#|${text.substring(hash + 1, span.endIndex)}}`;
+        done = span.endIndex;
+    }
+    return out + escapeLittleText(text.substring(done));
+}
+
+# A hashtag in an own post: `#` then letters or digits, at the start of the text or after whitespace.
+final regexp:RegExp HASHTAG = re `(?:^|\s)#[\p{L}\p{N}]+`;
 
 # Escapes text for LinkedIn's little text format, so an employee's `@`, `#` or brackets are shown as
 # typed instead of being read as mentions, hashtags or templates.

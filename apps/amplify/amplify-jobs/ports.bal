@@ -135,6 +135,8 @@ type Store isolated object {
     isolated function saveAnnouncement(announcements:Announcement announcement, events:OutboxEvent[] outbox)
         returns error?;
     isolated function share(string campaignId, types:EmployeeId employeeId) returns sharing:ShareRequest|error?;
+    # A share request by id (an own post, which has no campaign).
+    isolated function shareById(string id) returns sharing:ShareRequest|error?;
     # When the employee's latest share was published, `()` if none was (pacing).
     isolated function lastPublishedAt(types:EmployeeId employeeId) returns time:Utc|error?;
     isolated function recordPublish(sharing:PublishResult result, int expectedVersion) returns error?;
@@ -262,6 +264,9 @@ isolated class PgStore {
 
     isolated function share(string campaignId, types:EmployeeId employeeId) returns sharing:ShareRequest|error? =>
         (new sharing:PgShareRepository(self.db, self.actor)).findByCampaignAndEmployee(campaignId, employeeId);
+
+    isolated function shareById(string id) returns sharing:ShareRequest|error? =>
+        (new sharing:PgShareRepository(self.db, self.actor)).findById(id);
 
     isolated function lastPublishedAt(types:EmployeeId employeeId) returns time:Utc|error? =>
         sharing:lastPublishedAt(self.db, employeeId);

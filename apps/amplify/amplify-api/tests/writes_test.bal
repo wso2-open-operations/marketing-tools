@@ -196,50 +196,118 @@ function testScoringValidation() returns error? {
 @test:Config {groups: ["writes"]}
 function testSelfReviewIsForbidden() returns error? {
     string token = check po();
-    http:Response claimed = check send("POST", "/external-shares",
-            {evidenceUrl: "https://dev.to/po/own-claim", certified: true}, token);
-    test:assertEquals(claimed.statusCode, 201);
-    string id = (check (check claimed.getJsonPayload()).id).toString();
+    string id = check seedClaim("po-0001", "https://dev.to/po/own-claim");
     http:Response self = check send("POST", string `/po/external-shares/${id}/approve`, (), token);
     test:assertEquals(self.statusCode, 403);
     test:assertEquals(check codeIn(self), "SELF_REVIEW");
 }
 
+// ---- Own posts written in Amplify (ADR-051) -----------------------------------------------------------
+
 @test:Config {groups: ["writes"]}
-function testOwnPostNoteAndDailyLimit() returns error? {
-    string token = check employee("note-poster");
-    http:Response first = check send("POST", "/external-shares",
-            {evidenceUrl: "https://dev.to/note-poster/one", certified: true, note: "  About our agent platform  "}, token);
-    test:assertEquals(first.statusCode, 201);
-    json claim = check first.getJsonPayload();
-    test:assertEquals(check claim.note, "About our agent platform", "trimmed and returned");
-    check assertShape(first, "ExternalShare");
+function testWriteOwnPost() returns error? {
+    string token = check employee("own-poster");
+    string text = "Our team just shipped the new low-code designer for integrations #ChoreoLabs";
+    http:Response notConnected = check send("POST", "/own-posts", {text}, token);
+    test:assertEquals(notConnected.statusCode, 409);
+    test:assertEquals(check codeIn(notConnected), "LINKEDIN_NOT_CONNECTED");
 
-    string long = "";
-    foreach int i in 0 ..< 501 {
-        long += "x";
+    connect("own-poster");
+    // The default minimum is 50 characters.
+    http:Response short = check send("POST", "/own-posts", {text: "Too short #ChoreoLabs"}, token);
+    test:assertEquals(short.statusCode, 422);
+    test:assertEquals(check codeIn(short), "POST_TEXT_TOO_SHORT");
+    http:Response blank = check send("POST", "/own-posts", {text: "   "}, token);
+    test:assertEquals(check codeIn(blank), "POST_TEXT_REQUIRED");
+
+    // Queued for amplify-jobs to publish; no review, so the text never comes back.
+    http:Response queued = check send("POST", "/own-posts", {text}, token);
+    test:assertEquals(queued.statusCode, 202);
+    check assertShape(queued, "OwnPost");
+    json post = check queued.getJsonPayload();
+    test:assertEquals(check post.status, "QUEUED");
+    test:assertTrue(post is map<json> && !post.hasKey("text"));
+
+    // The same text while it still waits to be posted: a double click, refused.
+    http:Response again = check send("POST", "/own-posts", {text}, token);
+    test:assertEquals(again.statusCode, 409);
+    test:assertEquals(check codeIn(again), "DUPLICATE_ACTION");
+
+    // The default weekly limit is 3: two more go in, the fourth is refused with 429.
+    foreach int i in 0 ..< 2 {
+        http:Response ok = check send("POST", "/own-posts", {text: text + " Part " + i.toString()}, token);
+        test:assertEquals(ok.statusCode, 202);
     }
-    http:Response tooLong = check send("POST", "/external-shares",
-            {evidenceUrl: "https://dev.to/note-poster/long", certified: true, note: long}, token);
-    test:assertEquals(tooLong.statusCode, 422, "a domain input error, like INVALID_EVIDENCE_URL");
-    test:assertEquals(check codeIn(tooLong), "NOTE_TOO_LONG", "the code the spec documents");
-
-    // 500 characters with padding around them: the length counts after trimming, so it goes in.
-    http:Response padded = check send("POST", "/external-shares",
-            {evidenceUrl: "https://dev.to/note-poster/two", certified: true, note: "  " + long.substring(1) + "  "}, token);
-    test:assertEquals(padded.statusCode, 201, "500 characters once trimmed");
-
-    // The default daily limit is 3: one more goes in, the fourth today is refused with 429.
-    foreach string slug in ["three"] {
-        http:Response ok = check send("POST", "/external-shares",
-                {evidenceUrl: "https://dev.to/note-poster/" + slug, certified: true}, token);
-        test:assertEquals(ok.statusCode, 201, slug);
-    }
-    http:Response fourth = check send("POST", "/external-shares",
-            {evidenceUrl: "https://dev.to/note-poster/four", certified: true}, token);
+    http:Response fourth = check send("POST", "/own-posts", {text: text + " Part 3"}, token);
     test:assertEquals(fourth.statusCode, 429);
-    test:assertEquals(check codeIn(fourth), "DAILY_LIMIT_REACHED");
-    test:assertEquals(fourth.getContentType(), "application/problem+json", "a problem body, like every other error");
+    test:assertEquals(check codeIn(fourth), "WEEKLY_LIMIT_REACHED");
+    test:assertEquals(fourth.getContentType(), "application/problem+json");
+
+    http:Response mine = check send("GET", "/me/own-posts", (), token);
+    test:assertEquals(mine.statusCode, 200);
+    check assertShape(mine, "OwnPostList");
+    json list = check mine.getJsonPayload();
+    json[] items = check list.items.ensureType();
+    test:assertEquals(items.length(), 3);
+    test:assertEquals(check list.rules, {weeklyLimit: 3, usedThisWeek: 3, minLength: 50, maxLength: 3000,
+        requiredText: ()});
+}
+
+@test:Config {groups: ["writes"]}
+function testOwnPostRulesComeFromSettings() returns error? {
+    time:Utc now = time:utcNow();
+    setSettingRows([
+        {key: "own_post.weekly_limit", value: 0, updatedBy: "po-0001", updatedAt: now, version: 1},
+        {key: "own_post.min_length", value: 0, updatedBy: "po-0001", updatedAt: now, version: 1},
+        {key: "own_post.required_text", value: " #ChoreoLabs ", updatedBy: "po-0001", updatedAt: now, version: 1}
+    ]);
+    do {
+        string token = check employee("own-rules");
+        connect("own-rules");
+        http:Response missing = check send("POST", "/own-posts", {text: "Hi all"}, token);
+        test:assertEquals(missing.statusCode, 422);
+        test:assertEquals(check codeIn(missing), "POST_TEXT_MISSING_REQUIRED");
+        http:Response ok = check send("POST", "/own-posts", {text: "Hi all #choreolabs"}, token);
+        test:assertEquals(ok.statusCode, 202, "the required text matches without case; no minimum");
+        json list = check (check send("GET", "/me/own-posts", (), token)).getJsonPayload();
+        test:assertEquals(check list.rules.requiredText, "#ChoreoLabs");
+        test:assertEquals(check list.rules.weeklyLimit, 0);
+    } on fail error e {
+        setSettingRows([]);
+        return e;
+    }
+    setSettingRows([]);
+}
+
+@test:Config {groups: ["writes"]}
+function testOwnPostRequestIdReplaysInsteadOfPostingTwice() returns error? {
+    string token = check employee("own-retry");
+    connect("own-retry");
+    json body = {text: "A retry after a lost answer must not post this twice #ChoreoLabs", requestId: "draft-1"};
+    http:Response first = check send("POST", "/own-posts", body, token);
+    test:assertEquals(first.statusCode, 202);
+    // The answer was lost and the portal sends the same post again: the first answer comes back, nothing new queues.
+    http:Response resent = check send("POST", "/own-posts", body, token);
+    test:assertEquals(resent.statusCode, 202);
+    test:assertEquals(resent.getHeader("Idempotent-Replayed"), "true");
+    test:assertEquals(check resent.getTextPayload(), check first.getTextPayload());
+    json list = check (check send("GET", "/me/own-posts", (), token)).getJsonPayload();
+    json[] items = check list.items.ensureType();
+    test:assertEquals(items.length(), 1);
+    // A different post under the same id is a client bug, refused.
+    http:Response reused = check send("POST", "/own-posts", {text: "Something else entirely, long enough to pass",
+        requestId: "draft-1"}, token);
+    test:assertEquals(reused.statusCode, 422);
+    test:assertEquals(check codeIn(reused), "IDEMPOTENCY_KEY_REUSED");
+}
+
+@test:Config {groups: ["writes"]}
+function testPastingAPostLinkIsRetired() returns error? {
+    http:Response res = check send("POST", "/external-shares",
+            {evidenceUrl: "https://dev.to/someone/post", certified: true}, check employee("paster"));
+    // No route any more: the API refuses a route outside its access list, as for any unknown route.
+    test:assertEquals(res.statusCode, 403);
+    test:assertEquals(check codeIn(res), "ROUTE_NOT_PERMITTED");
 }
 
 @test:Config {groups: ["writes"]}
@@ -270,7 +338,11 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
             {key: "coin.block_points", value: 100, updatedBy: "seed", updatedAt: at, version: 1},
             {key: "coin.block_coins", value: 10, updatedBy: "seed", updatedAt: at, version: 1},
             {key: "coin.schedule", value: "MONTHLY", updatedBy: "seed", updatedAt: at, version: 1},
+            // Retired with pasting post links (ADR-051): still seeded, never listed.
             {key: "external_share.daily_limit", value: 3, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "own_post.weekly_limit", value: 3, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "own_post.min_length", value: 50, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "own_post.required_text", value: "", updatedBy: "seed", updatedAt: at, version: 1},
             {key: "run.schedule", value: "*/5 * * * *", updatedBy: "seed", updatedAt: at, version: 1},
             {key: "sharing.enabled", value: true, updatedBy: "seed", updatedAt: at, version: 1}
         ];

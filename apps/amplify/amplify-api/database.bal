@@ -307,6 +307,18 @@ isolated function sharesOf(types:EmployeeId employeeId) returns sharing:ShareVie
     }
 }
 
+isolated function ownPostsOf(types:EmployeeId employeeId) returns sharing:OwnPostView[]|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check sharing:ownPostsOf(check db(), employeeId);
+    }
+}
+
+isolated function ownPostsSince(types:EmployeeId employeeId, time:Utc since) returns int|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check sharing:ownPostsSince(check db(), employeeId, since);
+    }
+}
+
 isolated function claimsOf(types:EmployeeId employeeId) returns external_sharing:ExternalShare[]|error {
     retry<resilience:TransientDbRetry> (dbReadRetries) {
         return check external_sharing:claimsOf(check db(), employeeId);

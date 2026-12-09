@@ -61,7 +61,7 @@ function duplicatePublishSettlesOnTheExistingEngagement() returns error? {
         provider: types:LINKEDIN,
         providerApi: types:SHARE_ON_LINKEDIN,
         origin: types:IN_APP,
-        targetResourceUrn: share.targetResourceUrn,
+        targetResourceUrn: share.targetResourceUrn ?: "",
         campaignId: types:newUuidV7(),
         actorMemberUrn: "urn:li:person:emp-dup",
         employeeId: "emp-dup",

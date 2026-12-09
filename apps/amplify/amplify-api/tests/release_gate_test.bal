@@ -90,7 +90,7 @@ function testPhase3RoutesPassWhenTheSwitchIsOn() returns error? {
 @test:Config
 function testPhase3SettingsAreRefusedWhileTheSwitchIsOff() {
     foreach string key in ["coin.wallets_enabled", "engagement.sync_enabled", "reach.enabled",
-            "sharing.native_repost_default", "sharing.max_posts_per_hour", "external_share.daily_limit"] {
+            "sharing.native_repost_default", "sharing.max_posts_per_hour", "own_post.weekly_limit", "own_post.required_text"] {
         test:assertTrue(isSwitchedOffSetting(key, false), key + " is refused while the switch is off");
         test:assertFalse(isSwitchedOffSetting(key, true), key + " is not refused for the switch once it is on");
     }

@@ -420,6 +420,18 @@ isolated function mockSharesOf(types:EmployeeId employeeId) returns sharing:Shar
     return [];
 }
 
+@test:Mock {functionName: "ownPostsOf"}
+isolated function mockOwnPostsOf(types:EmployeeId employeeId) returns sharing:OwnPostView[]|error {
+    check dbGate();
+    return fakeShares.ownPostsOf(employeeId);
+}
+
+@test:Mock {functionName: "ownPostsSince"}
+isolated function mockOwnPostsSince(types:EmployeeId employeeId, time:Utc since) returns int|error {
+    check dbGate();
+    return fakeShares.ownPostsSince(employeeId, since);
+}
+
 @test:Mock {functionName: "claimsOf"}
 isolated function mockClaimsOf(types:EmployeeId employeeId) returns external_sharing:ExternalShare[]|error {
     check dbGate();

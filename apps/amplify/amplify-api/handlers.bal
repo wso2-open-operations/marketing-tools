@@ -471,48 +471,55 @@ isolated function requestShare(auth:Principal p, string? correlationId, string i
     }
 }
 
-// ---- S3 External Sharing ------------------------------------------------------------------------------
-
-# The evidence URL a claim body names: the URL as sent, or the canonical LinkedIn post URL built from a post
-# number. Exactly one of the two.
+# Writes the caller's own post (`POST /own-posts`, ADR-051): queued for amplify-jobs to publish on LinkedIn as the
+# caller, under the PO team's `own_post.*` rules. Points come when LinkedIn accepts it, with no review.
 #
-# + body - Claim body
-# + return - The URL to validate and store, or a domain error
-isolated function evidenceUrlOf(ExternalShareBody body) returns string|types:DomainError {
-    string? url = body.evidenceUrl;
-    string? number = body.activityId;
-    if url is string && number is string {
-        return types:domainError(VALIDATION_FAILED, "Send evidenceUrl or activityId, not both");
-    }
-    if number is string {
-        return types:linkedInPostEvidenceUrl(number);
-    }
-    if url is string {
-        return url;
-    }
-    return types:domainError(VALIDATION_FAILED, "Send evidenceUrl or activityId");
-}
-
-isolated function claimExternalShare(auth:Principal p, string? correlationId, ExternalShareBody body)
+# + p - Caller
+# + correlationId - Correlation id
+# + body - The text
+# + return - 202 with the queued post, or problem details
+isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPostBody body)
         returns http:StatusCodeResponse {
     do {
-        string? campaignId = body.campaignId;
-        // The note's length is checked by the domain after trimming, as 422 `NOTE_TOO_LONG` (a domain input error).
-        string evidenceUrl = check evidenceUrlOf(body);
         Settings settings = check loadSettings();
-        external_sharing:ExternalShare claim = check external_sharing:submitExternalShare(
-                check externalShareRepository(actorOf(p, correlationId), 3), {
-            employeeId: p.employeeId,
-            evidenceUrl,
-            certified: body.certified,
-            campaignId: campaignId is string ? check uuidOf(campaignId, "campaignId") : (),
-            note: body.note
-        }, time:utcNow(), settings.externalShareDailyLimit);
-        return <http:Created>{body: externalShareDto(claim)};
+        if !settings.sharingEnabled {
+            return conflicted(FEATURE_DISABLED, "Posting is paused right now", correlationId);
+        }
+        time:Utc now = time:utcNow();
+        store:Actor actor = actorOf(p, correlationId);
+        connection:LinkedInConnection? linked = check (check connectionRepository(actor)).findByEmployee(p.employeeId,
+                types:LINKEDIN);
+        if linked is () || linked.removedAt !is () {
+            return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
+        }
+        sharing:ShareRequest request = check sharing:requestOwnPost(check shareRepository(actor),
+                {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
+                {employeeId: p.employeeId, text: body.text}, ownPostRules(settings), now);
+        return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
-        return failure(e, correlationId, "Claim external share");
+        if e is sharing:OwnPostLockBusy {
+            // Another replica is saving one of this employee's posts: retryable, not a server fault.
+            log:printWarn("Own post lock busy", correlationId = correlationId);
+            return unavailable(DEPENDENCY_UNAVAILABLE, correlationId);
+        }
+        return failure(e, correlationId, "Write own post");
     }
 }
+
+# The `own_post.*` settings as the domain's rules.
+#
+# + settings - Settings
+# + return - The rules
+isolated function ownPostRules(Settings settings) returns sharing:OwnPostRules => {
+    weeklyLimit: settings.ownPostWeeklyLimit,
+    minLength: settings.ownPostMinLength,
+    requiredText: types:trimToNil(settings.ownPostRequiredText)
+};
+
+// ---- S3 External Sharing ------------------------------------------------------------------------------
+
+// Pasting a link to a post written elsewhere is retired (ADR-051): employees write their own post in Amplify
+// (`requestOwnPost`). Claims already submitted keep their review below.
 
 # PO decisions on a claim.
 enum Decision {

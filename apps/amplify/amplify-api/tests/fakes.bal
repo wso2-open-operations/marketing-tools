@@ -48,6 +48,16 @@ isolated function mockDbReachable() returns boolean {
 // Settings rows; empty = defaults. scheduler_sync_test.bal fills them through the saveSettings fake.
 isolated store:Setting[] fakeSettingRows = [];
 
+# Replaces the settings rows and drops the settings cache, so the next request reads them.
+#
+# + rows - Rows; empty = defaults
+function setSettingRows(store:Setting[] rows) {
+    lock {
+        fakeSettingRows = rows.clone();
+    }
+    forgetSettings();
+}
+
 @test:Mock {functionName: "settingRows"}
 isolated function mockSettingRows() returns store:Setting[]|error {
     lock {
@@ -227,16 +237,92 @@ isolated class FakeShares {
     }
 
     public isolated function insert(sharing:ShareRequest r, events:OutboxEvent[] outbox) returns error? {
+        string key = shareKey(r);
         lock {
-            self.rows[r.campaignId + "|" + r.employeeId] = r.clone();
+            self.rows[key] = r.clone();
+        }
+    }
+
+    public isolated function insertOwnPost(sharing:ShareRequest r, events:OutboxEvent[] outbox, int weeklyLimit)
+            returns error? {
+        string key = shareKey(r);
+        if self.ownPostWaiting(r.employeeId, r.commentary) {
+            return sharing:ownPostAlreadyQueued();
+        }
+        int posted = self.ownPostsSince(r.employeeId, time:utcAddSeconds(r.requestedAt, -604800));
+        if weeklyLimit > 0 && posted >= weeklyLimit {
+            return sharing:weeklyLimitReached(weeklyLimit);
+        }
+        lock {
+            self.rows[key] = r.clone();
         }
     }
 
     public isolated function update(sharing:ShareRequest r, int expectedVersion, events:OutboxEvent[] outbox) returns error? {
+        string key = shareKey(r);
         lock {
-            self.rows[r.campaignId + "|" + r.employeeId] = r.clone();
+            self.rows[key] = r.clone();
         }
     }
+
+    # Whether the same own post text is still waiting to be posted.
+    #
+    # + employeeId - Employee
+    # + text - The text
+    # + return - True when one is queued
+    isolated function ownPostWaiting(types:EmployeeId employeeId, string? text) returns boolean {
+        lock {
+            foreach sharing:ShareRequest r in self.rows {
+                if r.employeeId == employeeId && r.kind == types:OWN_POST && r.publishedAt is () && r.failedAt is ()
+                        && r.commentary == text {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    # Own posts that didn't fail, written after `since`.
+    #
+    # + employeeId - Employee
+    # + since - Window start
+    # + return - The count
+    isolated function ownPostsSince(types:EmployeeId employeeId, time:Utc since) returns int {
+        lock {
+            int n = 0;
+            foreach sharing:ShareRequest r in self.rows {
+                if r.employeeId == employeeId && r.kind == types:OWN_POST && r.failedAt is ()
+                        && types:isBefore(since, r.requestedAt) {
+                    n += 1;
+                }
+            }
+            return n;
+        }
+    }
+
+    # The employee's own posts, as `GET /me/own-posts` lists them.
+    #
+    # + employeeId - Employee
+    # + return - Views
+    isolated function ownPostsOf(types:EmployeeId employeeId) returns sharing:OwnPostView[] {
+        sharing:ShareRequest[] rows;
+        lock {
+            rows = self.rows.toArray().clone();
+        }
+        return from sharing:ShareRequest r in rows
+            where r.employeeId == employeeId && r.kind == types:OWN_POST
+            select {id: r.id, status: sharing:shareStatus(r), failureReason: r.failureReason,
+                requestedAt: r.requestedAt, publishedAt: r.publishedAt, failedAt: r.failedAt, postUrn: ()};
+    }
+}
+
+# A campaign share is keyed by campaign and employee (its unique key); an own post (ADR-051) by its id.
+#
+# + r - Share request
+# + return - The key
+isolated function shareKey(sharing:ShareRequest r) returns string {
+    string? campaignId = r.campaignId;
+    return campaignId is string ? campaignId + "|" + r.employeeId : "own|" + r.id;
 }
 
 isolated class FakeExternalShares {

@@ -238,6 +238,10 @@ isolated function handleCampaignRegistered(HandlerContext ctx, events:CampaignRe
 }
 
 // ---- RepostRequested → LinkedIn (C1, B9, B14) ------------------------------------------------------
+//
+// A campaign share, or an employee's own post (kind `OWN_POST`, ADR-051): no campaign, so it is found by its id, is
+// re-checked on its own (`ownPostMismatch`), has no campaign spread, and its post is the employee's text alone.
+// Pacing, the ceilings, the in-flight marker and the failure handling are the same.
 
 isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequested event) returns Outcome|error {
     if !ctx.settings.sharingEnabled {
@@ -248,7 +252,9 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
     if linkedIn is () || cipher is () {
         return deferFor(ctx.config.deferSeconds, "LinkedIn or token keys not configured");
     }
-    sharing:ShareRequest? share = check ctx.store.share(event.campaignId, event.employeeId);
+    string? campaignId = event.campaignId;
+    sharing:ShareRequest? share = campaignId is string ? check ctx.store.share(campaignId, event.employeeId)
+        : check ctx.store.shareById(event.shareRequestId);
     if share is () {
         return done("share request not found");
     }
@@ -267,26 +273,41 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
     // The row is all the worker gets, so it re-checks it against its campaign before anything else (security
     // review: a database writer, or a compromised amplify-api, could otherwise queue a share of any post with any
     // text under an employee's name). amplify-api checked the same when the employee asked.
-    if !isOrganizationUrn(ctx.config.organizationUrn) {
-        // A configuration gap, not the employee's fault: wait for it to be fixed, as an empty client id does.
-        log:printWarn("wso2OrganizationUrn is not set to a company page URN; shares wait",
-                correlationId = ctx.correlationId);
-        return deferFor(ctx.config.deferSeconds, "company page not configured (wso2OrganizationUrn)");
+    campaign:Campaign? c = ();
+    string? commentary;
+    if campaignId is string {
+        if !isOrganizationUrn(ctx.config.organizationUrn) {
+            // A configuration gap, not the employee's fault: wait for it to be fixed, as an empty client id does.
+            log:printWarn("wso2OrganizationUrn is not set to a company page URN; shares wait",
+                    correlationId = ctx.correlationId);
+            return deferFor(ctx.config.deferSeconds, "company page not configured (wso2OrganizationUrn)");
+        }
+        campaign:Campaign? found = check ctx.store.campaign(campaignId);
+        string? mismatch = shareMismatch(share, found, ctx.config.organizationUrn);
+        if mismatch is string || found is () {
+            string reason = mismatch ?: "campaign not found";
+            log:printWarn("Share request does not match its campaign; not posting", reason = reason,
+                    shareId = share.id, campaignId = campaignId, correlationId = ctx.correlationId);
+            return failShare(ctx, share, types:PROVIDER_REJECTED, SHARE_CHECK_FAILED, reason);
+        }
+        c = found;
+        // The same value the check passed: the posted text is the trimmed commentary (amplify-api stores it trimmed).
+        commentary = types:hasCommentary(share.kind) ? types:trimToNil(share.commentary) : ();
+    } else {
+        // An own post has no campaign to check against: its row must be an own post with its text, as amplify-api
+        // stores it. Its words are the employee's own (ADR-051), so there is nothing else to compare.
+        string? mismatch = ownPostMismatch(share, event.employeeId);
+        if mismatch is string {
+            log:printWarn("Own post request is malformed; not posting", reason = mismatch, shareId = share.id,
+                    correlationId = ctx.correlationId);
+            return failShare(ctx, share, types:PROVIDER_REJECTED, SHARE_CHECK_FAILED, mismatch);
+        }
+        commentary = types:trimToNil(share.commentary);
     }
-    campaign:Campaign? found = check ctx.store.campaign(event.campaignId);
-    string? mismatch = shareMismatch(share, found, ctx.config.organizationUrn);
-    if mismatch is string || found is () {
-        string reason = mismatch ?: "campaign not found";
-        log:printWarn("Share request does not match its campaign; not posting", reason = reason,
-                shareId = share.id, campaignId = event.campaignId, correlationId = ctx.correlationId);
-        return failShare(ctx, share, types:PROVIDER_REJECTED, SHARE_CHECK_FAILED, reason);
-    }
-    campaign:Campaign c = found;
-    // The same value the check passed: the posted text is the trimmed commentary (amplify-api stores it trimmed).
-    string? commentary = types:hasCommentary(share.kind) ? types:trimToNil(share.commentary) : ();
     // Spread (pacing.bal): each share waits for its own point in the campaign's spread window, so a burst of shares
-    // right after an announcement reaches LinkedIn as a trickle. Waiting doesn't use up an attempt.
-    decimal spreadDelay = spreadDelaySeconds(c.opensAt, ctx.now, ctx.config.spreadSeconds, share.id);
+    // right after an announcement reaches LinkedIn as a trickle. Waiting doesn't use up an attempt. An own post has
+    // no campaign and no spread.
+    decimal spreadDelay = spreadDelaySeconds(c is () ? () : c.opensAt, ctx.now, ctx.config.spreadSeconds, share.id);
     if spreadDelay > 0d {
         return deferFor(spreadDelay, store:PACED_NOTE_PREFIX + "waiting for this share's turn in the campaign's spread");
     }
@@ -328,10 +349,10 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         authorUrn: conn.memberUrn,
         kind: share.kind,
         targetUrn: share.targetResourceUrn,
-        targetUrl: c.resourceUrl,
+        targetUrl: c is () ? () : c.resourceUrl,
         // LinkedIn requires `content.article.title` on SHARE* posts (RC-03): the campaign's own title, not the
         // generic default.
-        targetTitle: c.title,
+        targetTitle: c is () ? () : c.title,
         commentary,
         correlationId: ctx.correlationId
     });
@@ -488,6 +509,33 @@ isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c
         }
     } else if commentary !is () {
         return "commentary on a plain repost";
+    }
+    return ();
+}
+
+# Why an own post's row can't be posted as it is (the worker's re-check, ADR-051): it must be the event's employee's
+# own post (it is found by id alone, and the connection used is the event's employee's), with no campaign and no
+# target, and carry its text within LinkedIn's limit.
+#
+# + share - The row
+# + employeeId - The event's employee
+# + return - The reason, or `()` when it can be posted
+isolated function ownPostMismatch(sharing:ShareRequest share, types:EmployeeId employeeId) returns string? {
+    if share.employeeId != employeeId {
+        return "own post belongs to another employee";
+    }
+    if share.kind != types:OWN_POST {
+        return "not an own post";
+    }
+    if share.campaignId !is () || share.targetResourceUrn !is () {
+        return "own post with a campaign or target";
+    }
+    string? text = types:trimToNil(share.commentary);
+    if text is () {
+        return "own post text missing";
+    }
+    if text.length() > sharing:COMMENTARY_MAX_LENGTH {
+        return "own post text too long";
     }
     return ();
 }

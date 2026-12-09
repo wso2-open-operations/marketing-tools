@@ -36,6 +36,8 @@ final readonly & string[][] PHASE3_ROUTES = [
     ["po", "points", "*", "remove"], // remove invalid activity (phase 4)
     ["po", "points", "*", "settlement"], // clear "action required" (phase 3)
     ["po", "settings"], // PO business settings (phase 3)
+    ["own-posts"], // write your own post (phase 3, ADR-051)
+    ["me", "own-posts"], // your own posts (phase 3, ADR-051)
     ["point-values"] // point values for employees (phase 3)
 ];
 
@@ -43,7 +45,7 @@ final readonly & string[][] PHASE3_ROUTES = [
 # a change to any of them while the switch is off (`isSwitchedOffSetting`).
 final readonly & string[] PHASE3_SETTINGS = [
     "coin.", "engagement.", "reach.", "housekeeping.",
-    "external_share.daily_limit", "dashboards.min_group_size",
+    "own_post.", "dashboards.min_group_size",
     "sharing.native_repost_default", "sharing.max_posts_per_day", "sharing.max_posts_per_hour",
     "sharing.spread_minutes", "sharing.publish_gap_minutes"
 ];

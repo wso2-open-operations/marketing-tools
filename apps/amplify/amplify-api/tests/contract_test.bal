@@ -195,7 +195,7 @@ function testSpecAccessMatchesTheActivityMatrix() returns error? {
 
 @test:Config
 function testProblemShapeOnErrors() returns error? {
-    http:Response res = check api->execute("POST", "/external-shares", "{not json", {
+    http:Response res = check api->execute("POST", "/own-posts", "{not json", {
         "x-jwt-assertion": check mint(),
         "Content-Type": "application/json"
     });
