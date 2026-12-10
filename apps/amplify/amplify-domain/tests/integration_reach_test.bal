@@ -126,6 +126,36 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(mine[0].membersReached, 140);
     test:assertEquals(mine[0].measuredReposts, 1);
 
+    // The Post detail table: one row per person, the reposter first, then the fan who reacted and commented. No
+    // per-person reach (Reach consent covers totals only) and no email for someone who didn't repost.
+    reporting:CampaignMembers found = check reporting:campaignMembers(apiDb, c.id);
+    reporting:CampaignMember[] members = found.members;
+    test:assertFalse(found.truncated);
+    test:assertEquals(members.map(m => m.employeeId), [emp, fan]);
+    test:assertEquals(members[0].action, "REPOST");
+    test:assertEquals(members[0].postUrn, postUrn);
+    test:assertFalse(members[0].reacted || members[0].commented);
+    test:assertEquals(members[1].action, (), "a reaction and a comment are not a repost");
+    test:assertTrue(members[1].reacted && members[1].commented);
+    test:assertEquals(members[1].email, (), "no email for someone who only reacted or commented");
+
+    // A second, commented repost by the same person: still one row; the commented one names the action and the post.
+    string secondUrn = "urn:li:share:" + uniq();
+    _ = check jobsDb->execute(`INSERT INTO sharing_engagement (provider, provider_api, origin, target_resource_urn,
+            campaign_id, actor_member_urn, employee_id, action, activity_urn, occurred_at)
+        VALUES ('linkedin', 'COMMUNITY_MANAGEMENT', 'API_SYNC', ${c.resourceUrn}, CAST(${c.id} AS uuid),
+            ${conn.memberUrn}, ${emp}, 'REPOST_COMMENTARY', ${secondUrn}, now())`);
+    // A withdrawn reaction by someone else is left out.
+    string gone = "gone-" + uniq();
+    _ = check jobsDb->execute(`INSERT INTO sharing_engagement (provider, provider_api, origin, target_resource_urn,
+            campaign_id, actor_member_urn, employee_id, action, activity_urn, occurred_at, deleted_at)
+        VALUES ('linkedin', 'COMMUNITY_MANAGEMENT', 'API_SYNC', ${c.resourceUrn}, CAST(${c.id} AS uuid),
+            ${"urn:li:person:" + uniq()}, ${gone}, 'REACTION', NULL, now(), now())`);
+    reporting:CampaignMember[] again = (check reporting:campaignMembers(apiDb, c.id)).members;
+    test:assertEquals(again.map(m => m.employeeId), [emp, fan], "one row per person; the withdrawn reaction is out");
+    test:assertEquals(again[0].action, "REPOST_COMMENTARY", "the commented repost wins");
+    test:assertEquals(again[0].postUrn, secondUrn, "and supplies the link");
+
     reporting:EngagementTotals totals = check reporting:engagementTotalsBetween(apiDb, monthStart,
             time:utcAddSeconds(t0, 3600));
     test:assertEquals(totals.reactions, totalsBefore.reactions + 1);

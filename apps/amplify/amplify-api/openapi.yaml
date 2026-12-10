@@ -2387,6 +2387,19 @@ components:
         employeeId: {type: string}
         displayName: {type: string, description: "The id when Amplify never recorded a name"}
         email: {type: string, nullable: true, description: "Work email, the key to the people directory"}
+    DashboardCampaignMember:
+      type: object
+      description: "One person's part in a campaign (Post detail). No per-person reach: Reach consent covers reach counted in team totals only, so reach stays in the campaign figures"
+      required: [employeeId, displayName, email, action, withComments, reacted, commented, linkedinUrl]
+      properties:
+        employeeId: {type: string}
+        displayName: {type: string, description: "The id when Amplify never recorded a name"}
+        email: {type: string, nullable: true, description: "Work email, the key to the people directory; only for people who reposted, null for someone who only reacted or commented"}
+        action: {type: string, nullable: true, enum: [REPOST, REPOST_COMMENTARY, SHARE, SHARE_COMMENTARY, null], description: "The person's repost (the one with comments when there are both); null when they only reacted or commented"}
+        withComments: {type: boolean, description: "The repost carries the person's own comment"}
+        reacted: {type: boolean, description: "Reacted to the campaign post"}
+        commented: {type: boolean, description: "Commented on the campaign post"}
+        linkedinUrl: {type: string, nullable: true, description: "The person's repost on LinkedIn"}
     DashboardPersonBoard:
       type: object
       required: [employeeId, displayName, reposts, repostsWithCommentary, pointsThisMonth, campaigns, byCategory]
@@ -2446,15 +2459,21 @@ components:
         selected:
           type: object
           nullable: true
-          required: [campaignId, title, categoryCode, categoryLabel, isPriority, opensAt, closesAt, reposts, repostsWithCommentary, first24Hours, announcement, byDay, people]
+          required: [campaignId, title, categoryCode, categoryLabel, isPriority, opensAt, closesAt, reposts, repostsWithCommentary, first24Hours, announcement, byDay, people, members]
           properties:
             summary: {type: string, nullable: true}
             imageUrl: {type: string, nullable: true}
             resourceUrl: {type: string, nullable: true}
             resourceUrn: {type: string}
+            members:
+              type: array
+              maxItems: 2000
+              description: "Everyone with an active repost of, reaction to or comment on the campaign, one row each: everyone who reposted first, then those who only reacted or commented, each by name. At most 2000; membersTruncated says when more engaged"
+              items: {$ref: "#/components/schemas/DashboardCampaignMember"}
+            membersTruncated: {type: boolean, description: "More than 2000 people engaged, so members was cut (reposters are kept first)"}
             people:
               type: object
-              description: "Everyone with an active repost of the campaign, by name"
+              description: "Everyone with an active repost of the campaign, by name. Superseded by members; kept while clients move"
               required: [reposts, withComments]
               properties:
                 reposts: {type: array, items: {$ref: "#/components/schemas/DashboardPerson"}}

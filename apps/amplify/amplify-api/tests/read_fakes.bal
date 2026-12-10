@@ -788,13 +788,19 @@ isolated function mockPostByDay(string campaignId) returns int[]|error {
     return campaignId == "p-launch" ? [30, 5, 3, 1, 1, 0, 0] : [1, 0, 0, 0, 0, 0, 0];
 }
 
-@test:Mock {functionName: "campaignPeople"}
-isolated function mockCampaignPeople(string campaignId) returns [reporting:CampaignCard, reporting:Reposter[]]|error {
+@test:Mock {functionName: "campaignMembersOf"}
+isolated function mockCampaignMembersOf(string campaignId) returns [reporting:CampaignCard, reporting:CampaignMembers]|error {
     check dbGate();
+    // In the query's order: everyone who reposted by name, then those who only reacted or commented.
     return [{summary: "Launch day", imageUrl: "https://example.com/launch.png", resourceUrl: "https://www.linkedin.com/feed/update/urn:li:share:1", resourceUrn: "urn:li:share:1"},
-        [{employeeId: "e1", displayName: "Ada Lovelace", email: "ada@example.com", withCommentary: false},
-        {employeeId: "e2", displayName: "Grace Hopper", email: (), withCommentary: true},
-        {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", withCommentary: false}]];
+        {members: [{employeeId: "e1", displayName: "Ada Lovelace", email: "ada@example.com", action: "REPOST", postUrn: (),
+            reacted: false, commented: false},
+        {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST", postUrn: "urn:li:share:3",
+            reacted: true, commented: false},
+        {employeeId: "e2", displayName: "Grace Hopper", email: (), action: "REPOST_COMMENTARY", postUrn: "urn:li:ugcPost:2",
+            reacted: false, commented: true},
+        {employeeId: "e4", displayName: "Edsger Dijkstra", email: (), action: (), postUrn: "urn:li:person:4",
+            reacted: true, commented: true}], truncated: false}];
 }
 
 @test:Mock {functionName: "exportRows"}

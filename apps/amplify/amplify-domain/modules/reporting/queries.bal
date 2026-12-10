@@ -504,6 +504,76 @@ public isolated function campaignReposters(postgresql:Client db, string campaign
         select {employeeId: r.employee_id, displayName: r.display_name, email: r.email, withCommentary: r.commented};
 }
 
+# One person's part in a campaign, for the Post detail table: their repost and whether they reacted to or commented
+# on the campaign post (the sync records at most one of each per person). No per-person reach: Reach consent covers
+# reach counted in team totals only, so it stays in the aggregates (`campaignRows`, `engagementTotalsBetween`).
+public type CampaignMember record {|
+    # Employee id
+    string employeeId;
+    # Name as Amplify recorded it (the id when it never did; the UI looks the person up in the directory)
+    string displayName;
+    # Work email, the people directory key; only for people who reposted (the population the board already listed),
+    # `()` for someone who only reacted or commented
+    string? email;
+    # REPOST, REPOST_COMMENTARY, SHARE or SHARE_COMMENTARY (the one with comments when there are both); `()` when the
+    # person only reacted or commented
+    string? action;
+    # The person's own post (the activity URN of the repost `action` names), `()` when not known
+    string? postUrn;
+    # Reacted to the campaign post
+    boolean reacted;
+    # Commented on the campaign post
+    boolean commented;
+|};
+
+# Most people `campaignMembers` returns.
+public const int CAMPAIGN_MEMBERS_CAP = 2000;
+
+# The people with an active engagement on a campaign, and whether the list was cut at the cap.
+public type CampaignMembers record {|
+    # One row per person: everyone who reposted first, then those who only reacted or commented, each by name
+    CampaignMember[] members;
+    # More people engaged than `CAMPAIGN_MEMBERS_CAP`
+    boolean truncated;
+|};
+
+# Everyone with an active engagement on a campaign (a repost, a reaction or a comment), one row each. Reposters come
+# first, so the cap never drops a reposter for someone who only reacted; then by name. Capped at
+# `CAMPAIGN_MEMBERS_CAP`.
+#
+# + db - Client
+# + campaignId - Campaign
+# + return - The rows and whether they were cut, or an error
+public isolated function campaignMembers(postgresql:Client db, string campaignId) returns CampaignMembers|error {
+    stream<record {|string employee_id; string display_name; string? email; string? action; string? post_urn;
+            boolean reacted; boolean commented;|}, error?> rows = db->query(`
+        WITH per AS (
+            SELECT e.employee_id,
+                   (array_agg(e.action ORDER BY e.action IN ('REPOST_COMMENTARY', 'SHARE_COMMENTARY') DESC, e.occurred_at)
+                        FILTER (WHERE e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')))[1] AS action,
+                   (array_agg(e.activity_urn ORDER BY e.action IN ('REPOST_COMMENTARY', 'SHARE_COMMENTARY') DESC, e.occurred_at)
+                        FILTER (WHERE e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')))[1] AS post_urn,
+                   bool_or(e.action = 'REACTION') AS reacted,
+                   bool_or(e.action = 'COMMENT') AS commented
+            FROM sharing_engagement_v e
+            WHERE e.status = 'ACTIVE' AND e.campaign_id = CAST(${campaignId} AS uuid)
+              AND e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY', 'REACTION', 'COMMENT')
+            GROUP BY e.employee_id)
+        SELECT per.employee_id, COALESCE(p.display_name, st.display_name, per.employee_id) AS display_name,
+               CASE WHEN per.action IS NOT NULL THEN COALESCE(p.email::text, st.email::text) END AS email,
+               per.action, per.post_urn, per.reacted, per.commented
+        FROM per
+        LEFT JOIN identity_employee p ON p.employee_id = per.employee_id
+        LEFT JOIN recognition_standing st ON st.employee_id = per.employee_id AND st.period_key = 'ALL'
+        ORDER BY per.action IS NULL, lower(COALESCE(p.display_name, st.display_name, per.employee_id)), per.employee_id
+        LIMIT ${CAMPAIGN_MEMBERS_CAP + 1}`);
+    CampaignMember[] members = check from var r in rows
+        select {employeeId: r.employee_id, displayName: r.display_name, email: r.email, action: r.action,
+            postUrn: r.post_urn, reacted: r.reacted, commented: r.commented};
+    boolean truncated = members.length() > CAMPAIGN_MEMBERS_CAP;
+    return {members: truncated ? members.slice(0, CAMPAIGN_MEMBERS_CAP) : members, truncated};
+}
+
 # One line of the raw-data export: a fact the dashboards count, in a fixed set of columns.
 public type ExportRow record {|
     # `ENGAGEMENT`, `SHARE_REQUEST`, `POINTS`, `CAMPAIGN` or `CONNECTION`

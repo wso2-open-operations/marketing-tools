@@ -19,7 +19,7 @@ File: `modules/reporting/queries.bal`. Each function takes a `postgresql:Client`
 
 - Counts: `liveCounts`, `repostsBetween`, `commentaryRepostsBetween`, `connectionBreakdown`, `participationCounts`, `cardCounts`, `repostingPeople`, `pointsInMonth`, `pointsAwarded`.
 - Series: `repostsByDay`, `repostsByCategory`, `monthlyReposts`.
-- Campaigns: `campaignRows` (with reactions, comments, impressions, members reached and measured reposts per campaign), `deliveryOf`, `campaignCard`, `campaignReposters`.
+- Campaigns: `campaignRows` (with reactions, comments, impressions, members reached and measured reposts per campaign), `deliveryOf`, `campaignCard`, `campaignReposters`, `campaignMembers` (one row per person who reposted, reacted or commented: their repost and whether they reacted and commented; reposters first, capped at 2000 with a `truncated` flag; no per-person reach, since Reach consent covers totals only; email only for reposters).
 - Reach and reactions: `engagementTotalsBetween`, `reachConsenting`.
 - People and export: `personIdentity`, `personPosts`, `personPointsThisMonth`, `participationByPerson` (per employee email, for the API's location breakdown), `exportRows` (with `reactions`, `comments`, `reach`).
 
