@@ -52,6 +52,7 @@ type ErrorBody record {
 public isolated class LinkedInAdapter {
     *ProviderAdapter;
     *PostPresencePort;
+    *PhotoUploadPort;
 
     private final http:Client api;
     private final http:Client auth;
@@ -60,6 +61,9 @@ public isolated class LinkedInAdapter {
     private final string clientSecret;
     private final string redirectUri;
     private final string apiVersion;
+    private final string apiBaseUrl;
+    private final string wwwBaseUrl;
+    private final decimal timeoutSeconds;
 
     # Creates the adapter.
     #
@@ -74,7 +78,22 @@ public isolated class LinkedInAdapter {
         self.clientSecret = config.clientSecret;
         self.redirectUri = config.redirectUri;
         self.apiVersion = config.apiVersion;
+        self.apiBaseUrl = config.apiBaseUrl;
+        self.wwwBaseUrl = config.authBaseUrl;
+        self.timeoutSeconds = config.timeoutSeconds;
     }
+
+    # Uploads the member's photo for an own post (`PhotoUploadPort`).
+    #
+    # + accessToken - Member token
+    # + ownerUrn - Member URN
+    # + bytes - The photo, already checked
+    # + correlationId - Correlation id
+    # + return - The image URN, or a provider error
+    public isolated function uploadPhoto(string accessToken, types:MemberUrn ownerUrn, byte[] bytes,
+            string? correlationId = ()) returns string|ProviderError =>
+        uploadPhotoWith(self.api, self.apiBaseUrl, self.wwwBaseUrl, self.apiVersion, self.timeoutSeconds, accessToken,
+                ownerUrn, bytes, correlationId);
 
     public isolated function authorizationUrl(string state) returns string|ProviderError =>
         self.authorizationUrlWithNonce(state, ());
@@ -247,7 +266,15 @@ public isolated function buildPostPayload(ShareCommand command) returns json {
         isReshareDisabledByAuthor: false
     };
     types:PostUrn? target = command.targetUrn;
-    if command.kind == types:OWN_POST || target is () {
+    if command.kind == types:OWN_POST {
+        string? image = command.imageUrn;
+        if image is string {
+            string? alt = types:trimToNil(command.imageAltText);
+            body["content"] = {media: alt is string ? {id: image, altText: alt} : {id: image}};
+        }
+        return body;
+    }
+    if target is () {
         return body;
     }
     if command.kind == types:REPOST || command.kind == types:REPOST_COMMENTARY {

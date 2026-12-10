@@ -66,6 +66,9 @@ public const ERR_POST_TEXT_TOO_LONG = "POST_TEXT_TOO_LONG";
 public const ERR_POST_TEXT_TOO_SHORT = "POST_TEXT_TOO_SHORT";
 # An own post without the text `own_post.required_text` asks for (for example a hashtag).
 public const ERR_POST_TEXT_MISSING_REQUIRED = "POST_TEXT_MISSING_REQUIRED";
+# An own post's photo that can't be used: not a JPEG or PNG, too large, unreadable, an id Amplify didn't upload,
+# or alt text without a photo or too long.
+public const ERR_INVALID_PHOTO = "INVALID_PHOTO";
 # One employee's own posts for the last 7 days are used up (`own_post.weekly_limit`); the API answers 429.
 public const ERR_WEEKLY_LIMIT_REACHED = "WEEKLY_LIMIT_REACHED";
 

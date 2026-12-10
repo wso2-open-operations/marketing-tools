@@ -50,3 +50,25 @@ when, without a reviewer.
 - The hashtag template is not covered by the D5 spike: check one own post with a hashtag on staging against real
   LinkedIn before go-live.
 - No images or link cards in this version; a link in the text shows as a link.
+
+## Amendment 2026-12-09: one photo per own post (V035)
+
+Marketing asked for a composer closer to LinkedIn's, with a photo. Decision: **upload on submit, keep only the id.**
+
+- `POST /own-posts/photos` takes the photo itself (`image/jpeg` or `image/png`, at most 5 MB, the type checked from
+  the magic bytes and the dimensions read from the header, at most LinkedIn's 36,152,320 pixels). amplify-api opens
+  the caller's member token and calls LinkedIn's Images API: `POST /rest/images?action=initializeUpload` with the
+  member as owner, then a `PUT` of the bytes to the returned upload URL (only an https `linkedin.com` host, or the
+  configured LinkedIn bases for the local mock). It answers the `urn:li:image:` id. The bytes are never stored or
+  logged.
+- `POST /own-posts` takes `photo: {linkedinImageUrn, altText}`. V035 keeps `image_urn` and `image_alt_text` on the
+  share request; the alt text is the employee's words, so it is cleared on publish like the text, and by erasure.
+- amplify-jobs posts it with `content.media {id, altText}`. LinkedIn refusing a post that has a photo fails it with
+  `last_error_code = PHOTO_REFUSED` (the image may have expired: LinkedIn drops images that aren't used), and the
+  portal asks the employee to post it again.
+- Why a separate upload call: the API's 64 KB JSON limit and the idempotency hash stay as they are for every other
+  route. The transport limit rises to the photo size; every route but the photo one still measures a chunked body
+  against 64 KB.
+- Rejected: keeping the bytes in the database until amplify-jobs posts. It would make retries simpler but means
+  storing employees' photos.
+- An image id is bound to its owner at LinkedIn, so sending someone else's id makes LinkedIn refuse the post.

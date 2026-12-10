@@ -112,6 +112,10 @@ public type ShareCommand record {|
     string? targetTitle = ();
     # Employee's own words, plain text. Escaped to LinkedIn little text format here.
     string? commentary = ();
+    # `OWN_POST` only: the photo uploaded at submit (`urn:li:image:...`), sent as the post's media
+    string? imageUrn = ();
+    # `OWN_POST` only: the photo's alt text
+    string? imageAltText = ();
     # Correlation id, sent as `X-Correlation-ID` (never part of the post)
     string? correlationId = ();
 |};

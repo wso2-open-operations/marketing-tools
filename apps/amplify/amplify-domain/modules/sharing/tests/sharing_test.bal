@@ -339,6 +339,38 @@ function ownPostIsQueuedWithoutCampaign() returns error? {
 }
 
 @test:Config
+function ownPostCarriesItsPhotoUntilPublishedThenDropsTheAltText() returns error? {
+    ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1",
+        text: "We shipped the new designer #ChoreoLabs", imageUrn: " urn:li:image:C4E10AQF_1 ", imageAltText: " Team "},
+            OWN_RULES, "o1", T0);
+    test:assertEquals([r.imageUrn, r.imageAltText], ["urn:li:image:C4E10AQF_1", "Team"]);
+    PublishResult p = check markPublished(r, "urn:li:share:9", "urn:li:person:abc", "eng-1", T0);
+    test:assertEquals([p.request.imageUrn, p.request.imageAltText], ["urn:li:image:C4E10AQF_1", ()],
+            "the image id stays; the alt text is cleared like the text");
+}
+
+@test:Config
+function ownPostPhotoRules() {
+    string text = "We shipped the new designer #ChoreoLabs";
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "urn:li:share:1"},
+            OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "only an image id");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageAltText: "Team"},
+            OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "alt text needs a photo");
+    string longAlt = "";
+    foreach int i in 0 ... 300 {
+        longAlt += "x";
+    }
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "urn:li:image:A",
+        imageAltText: longAlt}, OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO);
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "urn:li:image:A"},
+            OWN_RULES, "o1", T0)), "OK", "a photo without alt text is fine");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "  "},
+            OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "a blank photo id is refused, not dropped");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text}, OWN_RULES, "o1", T0)), "OK",
+            "no photo at all is fine");
+}
+
+@test:Config
 function ownPostTextRules() {
     test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, ownPost("   "), OWN_RULES, "o1", T0)),
             types:ERR_POST_TEXT_REQUIRED);

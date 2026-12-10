@@ -166,7 +166,8 @@ configurable string linkedinJwksUrl = linkedin:LINKEDIN_JWKS_URL;
 # Expected ID-token issuer.
 configurable string linkedinOidcIssuer = linkedin:LINKEDIN_OIDC_ISSUER;
 
-final linkedin:ProviderAdapter? linkedInAdapter = check newLinkedInAdapter();
+// The concrete class, so the same client serves the provider port and the photo upload.
+final linkedin:LinkedInAdapter? linkedInAdapter = check newLinkedInAdapter();
 final linkedin:CommunityPort? communityAdapter = check newCommunityAdapter();
 final linkedin:MemberAnalyticsPort? reachAdapter = check newReachAdapter();
 final crypto:TokenCipher? tokenCipher = check newTokenCipher();
@@ -210,7 +211,7 @@ isolated function hrEntityAuth() returns http:OAuth2ClientCredentialsGrantConfig
     return {tokenUrl: hrEntityTokenUrl, clientId: hrEntityClientId, clientSecret: hrEntityClientSecret};
 }
 
-isolated function newLinkedInAdapter() returns linkedin:ProviderAdapter?|error {
+isolated function newLinkedInAdapter() returns linkedin:LinkedInAdapter?|error {
     if linkedinClientId == "" {
         return ();
     }
@@ -349,6 +350,11 @@ isolated function redirectUri() returns string => linkedinRedirectUri;
 #
 # + return - The adapter, or `()` when not configured
 isolated function linkedInProvider() returns linkedin:ProviderAdapter? => linkedInAdapter;
+
+# Test seam: the own-post photo upload (the same LinkedIn adapter).
+#
+# + return - The uploader, or `()` when LinkedIn isn't configured
+isolated function photoUploader() returns linkedin:PhotoUploadPort? => linkedInAdapter;
 
 # Test seam: the ID-token validator.
 #
