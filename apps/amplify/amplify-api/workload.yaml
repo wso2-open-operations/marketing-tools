@@ -107,7 +107,9 @@ configurations:
           name: amplify-api-secrets
           key: BAL_CONFIG_VAR_HRENTITYCLIENTSECRET
     - name: BAL_CONFIG_VAR_HRENTITYLOCATIONFIELD
-      value: "workLocation"
+      value: "location"
+    - name: BAL_CONFIG_VAR_HRENTITYLOCATIONFALLBACKFIELD
+      value: "company"
     - name: BAL_CONFIG_VAR_LINKEDINCLIENTID
       value: ""
     - name: BAL_CONFIG_VAR_LINKEDINCLIENTSECRET

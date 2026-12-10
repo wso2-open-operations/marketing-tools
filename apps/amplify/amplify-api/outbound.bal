@@ -104,11 +104,14 @@ configurable float hrEntityRetryBackOffFactor = 2.0;
 configurable decimal hrEntityRetryMaxWaitInterval = 20.0;
 # Rows asked for per page. The service answers a page at a time, so the whole company takes several calls.
 configurable int hrEntityPageSize = 1000;
-# The HR Entity employee field that holds the work location (the SLT reports' location breakdown). The people-app
-# directory query names it `workLocation` (`e.work_location AS workLocation`); the HR Entity GraphQL schema is not in
-# this repo, so it is configurable. Empty = no location (everyone lands in "Other"). A field the service refuses is
-# dropped for the rest of the read, like house.
-configurable string hrEntityLocationField = "workLocation";
+# The HR Entity employee fields that hold the work location (the SLT reports' location breakdown). The HR Entity
+# `Employee` type (digiops-hr `entity/modules/types`) has `location` ("Work location") and `company`; there is no
+# `workLocation`. The first non-empty one wins, so a person whose `location` is blank is grouped by `company`. Empty
+# both = no location (everyone lands in "Other"). A field the service refuses is dropped for the rest of the read,
+# like house.
+configurable string hrEntityLocationField = "location";
+# Read when `hrEntityLocationField` is empty for a person. Empty = no fallback.
+configurable string hrEntityLocationFallbackField = "company";
 # Employee statuses the directory lists. `Marked leaver` stays in until the person is `Left`: they still work here.
 configurable string[] hrEntityStatuses = ["Active", "Marked leaver"];
 # How long the directory results (teams, names) are reused, seconds (default 24 hours). Memory
@@ -489,9 +492,10 @@ type DirectoryRecord record {
     string? house = ();
     # House id (the HR Entity's `houseId`, an integer), `()` when the employee has no house
     int? houseId = ();
-    # Work location, under the configured `hrEntityLocationField` name (`workLocation` by default). Any JSON: only a
-    # string counts, so a service that answers it in another shape costs the location, never the whole directory.
-    anydata workLocation = ();
+    # Work location (the HR Entity's `location`). Any JSON: only a string counts, so a service that answers it in
+    # another shape costs the location, never the whole directory. The configured fields are read by name
+    # (`locationIn`); the record is open, so `company` or any other configured field arrives too.
+    anydata location = ();
 };
 
 # Everyone's team, built from one directory response.
@@ -715,31 +719,54 @@ const string HOUSE_FIELDS = "houseId house";
 # + includeLocation - Also ask for the location field (`hrEntityLocationField`), when one is configured
 # + return - The GraphQL document
 isolated function employeesQuery(boolean includeHouse = true, boolean includeLocation = false) returns string {
-    string? location = includeLocation ? locationField() : ();
+    string[] location = includeLocation ? locationFields() : [];
     return "query getEmployees($filter: EmployeeFilter!, $limit: Int, $offset: Int) { "
         + "employees(filter: $filter, limit: $limit, offset: $offset) { " + EMPLOYEE_FIELDS
-        + (includeHouse ? " " + HOUSE_FIELDS : "") + (location is string ? " " + location : "") + " } }";
+        + (includeHouse ? " " + HOUSE_FIELDS : "")
+        + (location.length() > 0 ? " " + string:'join(" ", ...location) : "") + " } }";
 }
 
 # The configured location field when it is a plain GraphQL name, else `()` (a bad value never reaches the query).
 #
 # + return - The field name, or `()`
-isolated function locationField() returns string? {
-    string f = hrEntityLocationField.trim();
+isolated function locationField() returns string? => graphQlName(hrEntityLocationField);
+
+# The location fields to ask for, in order: the configured field, then the fallback (each only when it is a plain
+# GraphQL name, and no name twice).
+#
+# + return - The field names, possibly empty
+isolated function locationFields() returns string[] {
+    string[] names = [];
+    foreach string? f in [graphQlName(hrEntityLocationField), graphQlName(hrEntityLocationFallbackField)] {
+        if f is string && names.indexOf(f) is () {
+            names.push(f);
+        }
+    }
+    return names;
+}
+
+# `name` trimmed when it is a plain GraphQL field name, else `()`.
+#
+# + name - Configured value
+# + return - The name, or `()`
+isolated function graphQlName(string name) returns string? {
+    string f = name.trim();
     return f != "" && re `[A-Za-z_][A-Za-z0-9_]{0,63}`.isFullMatch(f) ? f : ();
 }
 
-# A record's work location, read under the configured field name.
+# A record's work location: the first configured field that holds non-blank text.
 #
 # + r - Directory row
-# + f - The field name (the configured one by default)
-# + return - The location, trimmed, or "" when it has none or it isn't text
-isolated function locationIn(DirectoryRecord r, string? f = locationField()) returns string {
-    if f is () {
-        return "";
+# + fields - The field names, in order (the configured ones by default)
+# + return - The location, trimmed, or "" when none of them has text
+isolated function locationIn(DirectoryRecord r, string[] fields = locationFields()) returns string {
+    foreach string f in fields {
+        anydata v = f == "location" ? r.location : r[f];
+        if v is string && v.trim() != "" {
+            return v.trim();
+        }
     }
-    anydata v = f == "workLocation" ? r.workLocation : r[f];
-    return v is string ? v.trim() : "";
+    return "";
 }
 
 # The HR Entity refused the query itself: HTTP 400, or a GraphQL `errors` answer. A service older than
@@ -763,7 +790,7 @@ isolated function fetchDirectory(string? correlationId) returns (DirectoryIndex 
     // employee count unavailable, so a refused first page is asked again without the field that caused it, and only
     // that one is dropped for the read: a refusal over house never costs the location, nor the other way round.
     boolean withHouse = true;
-    boolean withLocation = locationField() is string;
+    boolean withLocation = locationFields().length() > 0;
     foreach int _ in 0 ..< MAX_DIRECTORY_PAGES {
         DirectoryRecord[]|error asked = fetchDirectoryPage(c, headers, pageSize, offset, withHouse, withLocation);
         if asked is DirectoryQueryRefused && offset == 0 {
@@ -780,7 +807,7 @@ isolated function fetchDirectory(string? correlationId) returns (DirectoryIndex 
             DirectoryIndex & readonly index = indexDirectory(records);
             // Counts only, never names or emails: tells an empty field apart from a refused one on the dashboards.
             log:printInfo("People directory read", employees = index.total, withLocation = index.locationOf.length(),
-                    locationField = withLocation ? hrEntityLocationField : "", houseIncluded = withHouse,
+                    locationFields = withLocation ? string:'join(",", ...locationFields()) : "", houseIncluded = withHouse,
                     correlationId = correlationId);
             return index;
         }

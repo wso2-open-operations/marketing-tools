@@ -74,9 +74,10 @@ function testAnEntityEmployeeWithAHouseFeedsTheIndex() returns error? {
 
 @test:Config {groups: ["reads"]}
 function testTheQueryAsksForTheConfiguredLocationField() {
-    test:assertTrue(employeesQuery(true, true).includes("houseId house workLocation"));
-    test:assertFalse(employeesQuery(true, false).includes("workLocation"));
-    test:assertEquals(locationField(), "workLocation", "the default, as the people-app directory names it");
+    test:assertTrue(employeesQuery(true, true).includes("houseId house location company"));
+    test:assertFalse(employeesQuery(true, false).includes("location"));
+    test:assertEquals(locationField(), "location", "the HR Entity's work location");
+    test:assertEquals(locationFields(), ["location", "company"], "company is the fallback");
 }
 
 @test:Config {groups: ["reads"]}
@@ -84,7 +85,7 @@ function testTheDirectoryCarriesLocationsAndSurvivesAServiceWithoutTheField() re
     setDirectory("ok");
     DirectoryIndex index = check fetchDirectory(());
     test:assertEquals(index.locationOf["rv-a@wso2.com"], "Colombo");
-    test:assertEquals(index.locationOf["rv-noteam@wso2.com"], (), "no location is left out");
+    test:assertEquals(index.locationOf["rv-noteam@wso2.com"], "WSO2 Inc", "a blank location falls back to company");
 
     setDirectory("nolocation");
     _ = takeDirectoryFetches();
@@ -109,15 +110,18 @@ function testAServiceWithNeitherFieldGivesTheDirectoryWithoutBoth() returns erro
 @test:Config {groups: ["reads"]}
 function testALocationIsReadUnderAnyFieldNameAndOnlyAsText() returns error? {
     json rows = [
-        {workEmail: "a@wso2.com", officeLocation: " Colombo ", workLocation: "ignored"},
-        {workEmail: "b@wso2.com", officeLocation: "   "},
+        {workEmail: "a@wso2.com", officeLocation: " Colombo ", location: "ignored"},
+        {workEmail: "b@wso2.com", officeLocation: "   ", company: " WSO2 Lanka "},
         {workEmail: "c@wso2.com", officeLocation: {name: "Remote"}},
-        {workEmail: "d@wso2.com", workLocation: {city: "Kandy"}}
+        {workEmail: "d@wso2.com", location: {city: "Kandy"}, company: "WSO2 Inc"},
+        {workEmail: "e@wso2.com", location: "Colombo", company: "WSO2 Lanka"}
     ];
     DirectoryRecord[] records = check rows.cloneWithType();
-    test:assertEquals(locationIn(records[0], "officeLocation"), "Colombo", "a configured name other than workLocation");
-    test:assertEquals(locationIn(records[1], "officeLocation"), "", "blank is no location");
-    test:assertEquals(locationIn(records[2], "officeLocation"), "", "not text is no location");
-    test:assertEquals(locationIn(records[3]), "", "a workLocation that isn't text costs the location, not the row");
-    test:assertEquals(locationIn(records[0], ()), "", "no field configured");
+    test:assertEquals(locationIn(records[0], ["officeLocation"]), "Colombo", "a configured name other than location");
+    test:assertEquals(locationIn(records[1], ["officeLocation"]), "", "blank is no location");
+    test:assertEquals(locationIn(records[1], ["officeLocation", "company"]), "WSO2 Lanka", "blank falls back");
+    test:assertEquals(locationIn(records[2], ["officeLocation"]), "", "not text is no location");
+    test:assertEquals(locationIn(records[3]), "WSO2 Inc", "a location that isn't text falls back to company");
+    test:assertEquals(locationIn(records[4]), "Colombo", "location wins over company");
+    test:assertEquals(locationIn(records[0], []), "", "no field configured");
 }

@@ -242,11 +242,17 @@ configurations:
           displayName: HR Entity client secret
           type: secret
           required: false
-    # The HR Entity employee field holding the work location (SLT reports by location). Default workLocation.
+    # The HR Entity employee fields for the work location (SLT reports by location): `location`, else `company`.
     - name: BAL_CONFIG_VAR_HRENTITYLOCATIONFIELD
       valueFrom:
         configForm:
-          displayName: HR Entity work location field (GraphQL name, default workLocation)
+          displayName: HR Entity work location field (GraphQL name, default location)
+          type: string
+          required: false
+    - name: BAL_CONFIG_VAR_HRENTITYLOCATIONFALLBACKFIELD
+      valueFrom:
+        configForm:
+          displayName: HR Entity field used when the location is blank (GraphQL name, default company)
           type: string
           required: false
     - name: BAL_CONFIG_VAR_LINKEDINCLIENTID
