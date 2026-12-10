@@ -33,7 +33,7 @@ type IssueRow record {|
     string employee_id;
     int points_in;
     int carry_in;
-    int coins;
+    decimal coins;
     int carry_out;
     string? wallet_address;
     string reference;
@@ -146,9 +146,9 @@ public isolated class PgCoinRepository {
         return from string id in [...carryOnly, ...arrival] select <CoinCandidate>byEmployee[id];
     }
 
-    public isolated function committedCoins(string runId) returns int|error {
-        int coins = check self.db->queryRow(`
-            SELECT coalesce(sum(coins), 0)::int FROM scoring_coin_issue
+    public isolated function committedCoins(string runId) returns decimal|error {
+        decimal coins = check self.db->queryRow(`
+            SELECT coalesce(sum(coins), 0)::numeric FROM scoring_coin_issue
             WHERE run_id = CAST(${runId} AS uuid) AND status IN ('SENT', 'PENDING', 'UNKNOWN')`);
         return coins;
     }
@@ -313,13 +313,13 @@ public isolated class PgCoinRepository {
                    issues_sent = t.sent, coins_sent = t.coins, issues_failed = t.failed, issues_unknown = t.unknown,
                    issues_skipped = t.skipped
               FROM (SELECT (count(*) FILTER (WHERE status = 'SENT'))::int AS sent,
-                           coalesce(sum(coins) FILTER (WHERE status = 'SENT'), 0)::int AS coins,
+                           coalesce(sum(coins) FILTER (WHERE status = 'SENT'), 0)::numeric AS coins,
                            (count(*) FILTER (WHERE status = 'FAILED'))::int AS failed,
                            (count(*) FILTER (WHERE status IN ('PENDING', 'UNKNOWN')))::int AS unknown,
                            (count(*) FILTER (WHERE status = 'SKIPPED_NO_WALLET'))::int AS skipped
                       FROM scoring_coin_issue WHERE run_id = CAST(${runId} AS uuid)) t
              WHERE r.id = CAST(${runId} AS uuid)
-            RETURNING r.issues_sent AS "issuesSent", r.coins_sent::int AS "coinsSent", r.issues_failed AS "issuesFailed",
+            RETURNING r.issues_sent AS "issuesSent", r.coins_sent AS "coinsSent", r.issues_failed AS "issuesFailed",
                       r.issues_unknown AS "issuesUnknown", r.issues_skipped AS "issuesSkipped"`);
         return totals;
     }

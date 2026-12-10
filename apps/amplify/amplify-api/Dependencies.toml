@@ -495,7 +495,7 @@ modules = [
 [[package]]
 org = "wso2"
 name = "amplify_common"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
 	{org = "ballerina", name = "crypto"},
 	{org = "ballerina", name = "file"},
@@ -530,7 +530,7 @@ modules = [
 [[package]]
 org = "wso2"
 name = "amplify_domain"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
 	{org = "ballerina", name = "file"},
 	{org = "ballerina", name = "io"},

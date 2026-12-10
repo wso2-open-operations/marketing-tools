@@ -60,7 +60,7 @@ isolated class OneEmployeeRepo {
         [{employeeId: "e1", carryIn: 0, rows: [{reference: "ADJ-1", points: 150}, {reference: "ADJ-2", points: 80}],
             walletAddress: "0xe1"}];
 
-    public isolated function committedCoins(string runId) returns int|error => 0;
+    public isolated function committedCoins(string runId) returns decimal|error => 0;
 
     public isolated function transferTaken(string transferReference) returns boolean|error => false;
 
@@ -123,7 +123,7 @@ isolated class FakeCoinsService {
         }
     }
 
-    public isolated function transfer(string toAddress, int amount, string? correlationId = ())
+    public isolated function transfer(string toAddress, decimal amount, string? correlationId = ())
             returns coins:Transfer|coins:CoinsError {
         lock {
             self.calls.push(string `transfer ${toAddress} ${amount} ${correlationId ?: ""}`);
@@ -157,8 +157,15 @@ function testCoinSettingsFromRowsKeepDefaultsForBadValues() {
         {key: "coin.schedule", value: "WEEKLY", updatedBy: "system", updatedAt: COINS_T0, version: 1},
         {key: "other.key", value: 1, updatedBy: "system", updatedAt: COINS_T0, version: 1}
     ]);
-    test:assertEquals(s, {walletsEnabled: true, blockPoints: 50, blockCoins: 10, maxCoinsPerPerson: 200,
-        maxCoinsPerRun: 50000, schedule: "WEEKLY", verifyMaxAgeHours: 48});
+    scoring:CoinSettings expected = {walletsEnabled: true, blockPoints: 50, blockCoins: 10, maxCoinsPerPerson: 200,
+        maxCoinsPerRun: 50000, schedule: "WEEKLY", verifyMaxAgeHours: 48};
+    test:assertEquals(s, expected);
+    scoring:CoinSettings cents = toCoinSettings([
+        {key: "coin.block_points", value: 1, updatedBy: "system", updatedAt: COINS_T0, version: 1},
+        {key: "coin.block_coins", value: 0.01d, updatedBy: "system", updatedAt: COINS_T0, version: 1}]);
+    test:assertEquals([cents.blockPoints, cents.blockCoins], [1, 0.01d], "1 point = 0.01 Coins");
+    test:assertEquals(toCoinSettings([{key: "coin.block_coins", value: 0.005d, updatedBy: "system",
+        updatedAt: COINS_T0, version: 1}]).blockCoins, 10d, "finer than a cent keeps the default");
     scoring:CoinSettings defaults = {};
     test:assertEquals(toCoinSettings([]), defaults, "off by default");
     test:assertEquals(toCoinSettings([{key: "coin.wallets_enabled", value: "true", updatedBy: "system", updatedAt: COINS_T0, version: 1},
@@ -188,9 +195,9 @@ function testOneEmployeeIsPaidThroughTheDomainConversion() returns error? {
     if result is CoinsSkipped {
         test:assertFail("expected a run");
     }
-    test:assertEquals([result.status, result.period, result.sent, result.coinsSent], ["DONE", "2026-12", 1, 20]);
-    test:assertEquals(repo.log(), ["open 2026-12", "begin e1 20 30", "sent tx-1", "finish DONE"]);
-    test:assertEquals(svc.log(), ["transfer 0xe1 20 corr-coins"], "the correlation id goes to the Coins service");
+    test:assertEquals([result.status, result.period, result.sent, result.coinsSent], ["DONE", "2026-12", 1, 20d]);
+    test:assertEquals(repo.log(), ["open 2026-12", "begin e1 20.0 30", "sent tx-1", "finish DONE"]);
+    test:assertEquals(svc.log(), ["transfer 0xe1 20.0 corr-coins"], "the correlation id goes to the Coins service");
     logCoinConversion(result, "corr-coins");
     logCoinConversion(<CoinsSkipped>{reason: "WALLETS_OFF"}, ());
 }

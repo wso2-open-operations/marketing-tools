@@ -783,15 +783,15 @@ isolated function withCoinRateChecked(store:SettingChange[] changes, store:Setti
         return changes;
     }
     Settings defaults = {};
-    map<int> rate = {[SETTING_COIN_BLOCK_POINTS]: defaults.coinBlockPoints,
+    map<decimal> rate = {[SETTING_COIN_BLOCK_POINTS]: <decimal>defaults.coinBlockPoints,
         [SETTING_COIN_BLOCK_COINS]: defaults.coinBlockCoins};
     store:SettingChange[] pins = [];
     foreach store:Setting r in rows {
         if pair.indexOf(r.key) is () {
             continue;
         }
-        json v = r.value;
-        if v is int {
+        decimal? v = coinAmountOf(r.value);
+        if v is decimal {
             rate[r.key] = v;
         }
         if touched.indexOf(r.key) is () {
@@ -799,13 +799,13 @@ isolated function withCoinRateChecked(store:SettingChange[] changes, store:Setti
         }
     }
     foreach store:SettingChange c in changes {
-        json v = c.value;
-        if pair.indexOf(c.key) !is () && v is int {
+        decimal? v = coinAmountOf(c.value);
+        if pair.indexOf(c.key) !is () && v is decimal {
             rate[c.key] = v;
         }
     }
-    int points = rate.get(SETTING_COIN_BLOCK_POINTS);
-    int coins = rate.get(SETTING_COIN_BLOCK_COINS);
+    decimal points = rate.get(SETTING_COIN_BLOCK_POINTS);
+    decimal coins = rate.get(SETTING_COIN_BLOCK_COINS);
     if coins > points {
         return string `A block of ${points} points can't become ${coins} Coins (at most 1 Coin per point)`;
     }

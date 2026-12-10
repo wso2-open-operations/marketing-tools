@@ -309,3 +309,15 @@ function testFailedBeforeSendingReadsTheCauseChain() {
     test:assertTrue(failedBeforeSending(error("outer", error("Connection refused: localhost"))));
     test:assertFalse(failedBeforeSending(error("Idle timeout triggered")));
 }
+
+@test:Config
+function amountsGoOutAsPlainDecimalText() {
+    test:assertEquals(amountText(30), "30");
+    test:assertEquals(amountText(0.37), "0.37");
+    test:assertEquals(amountText(2.50), "2.5", "no trailing zeros");
+    test:assertEquals(amountText(10.00), "10");
+    test:assertEquals(amountText(0.000000001), "0.000000001", "9 decimal places, no exponent");
+    test:assertEquals(amountText(0.0000000001), (), "more than 9 places is refused");
+    test:assertEquals(amountText(0), ());
+    test:assertEquals(amountText(-1), ());
+}

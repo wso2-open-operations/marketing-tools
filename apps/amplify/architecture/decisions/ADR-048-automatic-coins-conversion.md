@@ -1,6 +1,6 @@
 # ADR-048: Automatic Coins conversion via the WSO2 Coins transaction service
 
-Status: Proposed (2026-11-26); amended 2026-11-26 (pre-coin verification, below)
+Status: Proposed (2026-11-26); amended 2026-11-26 (pre-coin verification) and 2026-12-09 (fractional Coins), below
 
 ## Context
 
@@ -111,3 +111,19 @@ again.
 
 Consequence: until the page connection or an employee's own connection can read a member's post (LinkedIn may answer
 403 for both), such rows land with the PO team as `NOT_PERMITTED`, which is the designed fallback, not an outage.
+
+## Amendment 2026-12-09: fractional Coins (V034)
+
+The PO team wants rates such as 1 point = 0.01 Coins. Coins are now amounts with 2 decimal places; points stay whole.
+
+- `coin.block_coins` takes 0.01 to 1000 with at most 2 decimal places; `coin.block_points` goes down to 1. 1 point =
+  0.01 Coins is `block_points = 1`, `block_coins = 0.01`, so every point converts and nothing carries. The pair check
+  (at most 1 Coin per point) still applies.
+- The conversion is unchanged in shape: whole blocks, the rest carries, caps in whole blocks. A block's Coins may now
+  be a fraction, so a run can send 0.37 Coins. A cap that isn't a whole number of blocks rounds down to whole blocks.
+- V034: `scoring_coin_issue.coins` and `block_coins` are `numeric(14,2)`, `scoring_coin_run.coins_sent`
+  `numeric(16,2)`; `coin_issue_blocks_ck` no longer uses integer division.
+- The transfer amount goes to the Coins service as plain decimal text (`0.37`, `10`), within its 9 decimal places.
+  The reconcile compares amounts as decimals.
+- `GET /me/points` (`coins.blockCoins`, `coins.coinsReceived`) and history (`coins`) are numbers, not integers.
+- Open ask to the Coins team: confirm wallets show and spend fractional Coins.

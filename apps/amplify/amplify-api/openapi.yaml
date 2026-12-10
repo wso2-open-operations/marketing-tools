@@ -1348,7 +1348,7 @@ paths:
       tags: [S5 Admin]
       operationId: listPoSettings
       x-access: CAN_POINT_RULES
-      description: The business settings the PO team changes on Amplify Admin, `coin.block_points`, `coin.block_coins`, `coin.schedule`, and the own-post rules `own_post.weekly_limit`, `own_post.min_length` and `own_post.required_text`.
+      description: The business settings the PO team changes on Amplify Admin, `coin.block_points` (whole points, 1 to 10000), `coin.block_coins` (Coins, 0.01 to 1000, at most 2 decimal places), `coin.schedule`, and the own-post rules `own_post.weekly_limit`, `own_post.min_length` and `own_post.required_text`.
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       responses:
         "200":
@@ -2038,7 +2038,7 @@ components:
         campaignTitle: {type: string, nullable: true}
         reversedBy: {type: string, nullable: true}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED]}
-        coins: {type: integer, description: "COIN_CONVERSION only: Coins sent"}
+        coins: {type: number, description: "COIN_CONVERSION only: Coins sent (at most 2 decimal places, e.g. 0.37)"}
         conversionStatus: {type: string, enum: [SENT, IN_PROGRESS], description: "COIN_CONVERSION only: SENT, or IN_PROGRESS while the transfer is not confirmed"}
         transferReference: {type: string, nullable: true, description: "COIN_CONVERSION only: the WSO2 Coins transfer reference (SENT); null for teammates"}
 
@@ -2155,12 +2155,12 @@ components:
           properties:
             walletsEnabled: {type: boolean, description: "The automatic conversion sends Coins to captured wallets (false: points keep counting)"}
             blockPoints: {type: integer}
-            blockCoins: {type: integer}
+            blockCoins: {type: number, description: "Coins one block of blockPoints becomes, at most 2 decimal places (1 point = 0.01 Coins is blockPoints 1, blockCoins 0.01)"}
             schedule: {type: string, enum: [MONTHLY, WEEKLY, DAILY]}
             heldPoints: {type: integer, description: "Points not yet paid out"}
             carryPoints: {type: integer, description: "What the last conversion carried over; counts toward the next block"}
             pointsTowardNext: {type: integer, description: "Progress to the next block (held plus carry)"}
-            coinsReceived: {type: integer, description: "Coins the conversion has sent to the caller"}
+            coinsReceived: {type: number, description: "Coins the conversion has sent to the caller (at most 2 decimal places)"}
             wallet:
               allOf: [{$ref: "#/components/schemas/CoinWallet"}]
               nullable: true

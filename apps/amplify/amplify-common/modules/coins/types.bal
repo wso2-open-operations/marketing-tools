@@ -152,16 +152,21 @@ public type CoinsErrorDetail record {|
 # A failed Coins call.
 public type CoinsError distinct error<CoinsErrorDetail>;
 
+# Most decimal places the Coins service takes in an amount.
+public const int AMOUNT_PLACES = 9;
+const int AMOUNT_SCALE_INT = 1000000000;
+const decimal AMOUNT_SCALE = 1000000000;
+
 # Port to the Coins transaction service, so the conversion and the wallet capture run on fakes in tests.
 public type CoinsPort isolated object {
     # Moves Coins from Amplify's master wallet (`POST /wallets/master/transfer`). Not idempotent: on an error with
     # `delivered = UNKNOWN` reconcile (`searchTransfers`) before sending again.
     #
     # + toAddress - Recipient wallet
-    # + amount - Whole Coins, more than 0
+    # + amount - Coins, more than 0, at most 9 decimal places
     # + correlationId - Sent as `X-Correlation-ID`
     # + return - The recorded transfer, or an error
-    public isolated function transfer(string toAddress, int amount, string? correlationId = ()) returns Transfer|CoinsError;
+    public isolated function transfer(string toAddress, decimal amount, string? correlationId = ()) returns Transfer|CoinsError;
 
     # The signed-in user's wallets, default first (`GET /wallets/me`).
     #
