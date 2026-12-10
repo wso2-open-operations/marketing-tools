@@ -297,7 +297,8 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
                 s.ownPostRequiredText = v is string ? v.trim() : s.ownPostRequiredText;
             }
             SETTING_OWN_POST_MAX_PHOTOS => {
-                s.ownPostMaxPhotos = v is int && v >= 0 && v <= linkedin:PHOTOS_MAX ? v : s.ownPostMaxPhotos;
+                // One rule for a stored value outside 0 to 20 (set in the database; PUT refuses it): clamp it.
+                s.ownPostMaxPhotos = v is int ? int:max(0, int:min(v, linkedin:PHOTOS_MAX)) : s.ownPostMaxPhotos;
             }
             SETTING_COIN_BLOCK_POINTS => {
                 s.coinBlockPoints = v is int && v > 0 ? v : s.coinBlockPoints;

@@ -17,7 +17,12 @@
 -- V036: an own post can carry up to 20 photos, not one (ADR-051 amendment 2026-12-10). The PO team sets how many with
 -- `own_post.max_photos` (S021, default 5); LinkedIn takes 2 to 20 in one multi-image post. V035's `image_urn` and
 -- `image_alt_text` become one ordered list, `images` = `[{"imageUrn": "urn:li:image:...", "altText": "..."}]`; a photo
--- already queued is copied across as the first item. Still only LinkedIn's ids: the bytes are never stored. The alt
+-- already queued is copied across as the first item.
+--
+-- Expand/contract: this migration only adds. `image_urn` and `image_alt_text` stay (nullable, no longer written or
+-- read by the new code), so an amplify-api or amplify-jobs instance still on V035 code keeps working during a rolling
+-- deploy, and an app rollback after V036 loses nothing. A later migration drops them once this code is live
+-- everywhere. Until then erasure clears the old alt text too. Still only LinkedIn's ids: the bytes are never stored. The alt
 -- text is the employee's words, so it is cleared on publish (amplify-jobs) and by erasure, like the commentary.
 
 -- Whether a value is a list of 1 to 20 photos, each a LinkedIn image id (used once) with optional alt text of 1 to 300
@@ -31,7 +36,8 @@ AS $fn$
        AND jsonb_array_length(p_images) BETWEEN 1 AND 20
        AND (SELECT bool_and(jsonb_typeof(i) = 'object'
                     AND coalesce(i ->> 'imageUrn', '') ~ '^urn:li:image:[A-Za-z0-9_-]{1,128}$'
-                    AND (NOT i ? 'altText' OR length(i ->> 'altText') BETWEEN 1 AND 300)
+                    AND (NOT i ? 'altText'
+                         OR (jsonb_typeof(i -> 'altText') = 'string' AND length(i ->> 'altText') BETWEEN 1 AND 300))
                     AND (SELECT count(*) FROM jsonb_object_keys(i) k WHERE k NOT IN ('imageUrn', 'altText')) = 0)
               FROM jsonb_array_elements(p_images) i)
        AND (SELECT count(DISTINCT i ->> 'imageUrn') FROM jsonb_array_elements(p_images) i) = jsonb_array_length(p_images)
@@ -45,8 +51,6 @@ UPDATE sharing_share_request
                                        ELSE jsonb_build_object('imageUrn', image_urn, 'altText', image_alt_text) END)
  WHERE image_urn IS NOT NULL;
 
-ALTER TABLE sharing_share_request DROP CONSTRAINT share_request_image_ck;
-ALTER TABLE sharing_share_request DROP COLUMN image_alt_text, DROP COLUMN image_urn;
 -- Only an own post has photos.
 ALTER TABLE sharing_share_request ADD CONSTRAINT share_request_images_ck CHECK (images IS NULL OR kind = 'OWN_POST');
 
@@ -61,7 +65,8 @@ AS $fn$
            END
 $fn$;
 
--- V035's erasure, unchanged except that it clears the alt text of every photo (counted with the commentary).
+-- V035's erasure, unchanged except that it also clears the alt text of every photo in `images` (counted with the
+-- commentary).
 CREATE OR REPLACE FUNCTION identity_erase_employee(p_employee_id text, p_actor text, p_reason text)
     RETURNS jsonb
     LANGUAGE plpgsql
@@ -106,9 +111,12 @@ BEGIN
     DELETE FROM scoring_coin_wallet WHERE employee_id = p_employee_id;
     GET DIAGNOSTICS v_wallets = ROW_COUNT;
 
-    UPDATE sharing_share_request SET commentary = NULL, images = sharing_images_without_alt(images)
+    -- image_alt_text is V035's column, kept until the contract migration drops it.
+    UPDATE sharing_share_request
+       SET commentary = NULL, images = sharing_images_without_alt(images), image_alt_text = NULL
      WHERE employee_id = p_employee_id
-       AND (commentary IS NOT NULL OR jsonb_path_exists(images, '$[*] ? (exists(@.altText))'));
+       AND (commentary IS NOT NULL OR image_alt_text IS NOT NULL
+            OR jsonb_path_exists(images, '$[*] ? (exists(@.altText))'));
     GET DIAGNOSTICS v_commentary = ROW_COUNT;
     UPDATE sharing_engagement SET actor_member_urn = 'urn:li:person:erased'
         WHERE employee_id = p_employee_id AND actor_member_urn <> 'urn:li:person:erased';

@@ -520,6 +520,9 @@ paths:
         caller as owner, then the upload) and keeps nothing: the bytes are never stored or logged. Send the id with
         `POST /own-posts` in `photos[].linkedinImageUrn`, one upload per photo. An image LinkedIn doesn't see used expires, so upload right
         before posting. Not idempotent: a retry uploads again, which only leaves an unused image at LinkedIn.
+        With `own_post.max_photos` at 0 (photos off) the upload is refused with 422 `INVALID_PHOTO` before anything
+        goes to LinkedIn. One employee can upload at most 3 posts' worth of photos an hour (`own_post.max_photos` x 3,
+        counted per amplify-api replica); past it, 429 `PHOTO_UPLOAD_LIMIT_REACHED`.
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       requestBody:
         required: true
@@ -538,6 +541,7 @@ paths:
         "409": {$ref: "#/components/responses/Problem"}
         "413": {$ref: "#/components/responses/Problem"}
         "422": {$ref: "#/components/responses/Problem"}
+        "429": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
   /me/own-posts:
     get:
@@ -1595,7 +1599,7 @@ components:
             NOT_FOUND, METHOD_NOT_ALLOWED, PAYLOAD_TOO_LARGE, VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR,
             CAMPAIGN_ALREADY_REGISTERED, NOT_WSO2_RESOURCE, INVALID_CAMPAIGN, INVALID_WINDOW, CAMPAIGN_ARCHIVED,
             POST_HAS_ACTIVITY, CAMPAIGN_CLOSED, OAUTH_STATE_INVALID, OAUTH_REDIRECT_MISMATCH, MISSING_SCOPE, MEMBER_ALREADY_LINKED, CONNECTION_REMOVED,
-            LINKEDIN_NOT_CONNECTED, NEEDS_RECONNECT, DUPLICATE_ACTION, COMMENTARY_REQUIRED, COMMENTARY_NOT_ALLOWED,
+            LINKEDIN_NOT_CONNECTED, PHOTO_UPLOAD_LIMIT_REACHED, NEEDS_RECONNECT, DUPLICATE_ACTION, COMMENTARY_REQUIRED, COMMENTARY_NOT_ALLOWED,
             COMMENTARY_TOO_LONG, FEATURE_DISABLED, CERTIFICATION_REQUIRED, EVIDENCE_ALREADY_CLAIMED,
             INVALID_EVIDENCE_URL, EVIDENCE_URL_NOT_HTTPS, EVIDENCE_URL_TOO_LONG, EVIDENCE_URL_CREDENTIALS,
             EVIDENCE_URL_IP_HOST, NOT_PENDING, SELF_REVIEW, REASON_REQUIRED, NOT_APPROVED, ALREADY_AMPLIFIED,

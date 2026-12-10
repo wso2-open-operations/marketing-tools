@@ -174,7 +174,8 @@ public isolated function validOwnPostText(string raw, OwnPostRules rules) return
 # + return - The photos, or `INVALID_PHOTO`
 public isolated function validOwnPostPhotos(linkedin:PostPhoto[] raw, OwnPostRules rules)
         returns linkedin:PostPhoto[]|types:DomainError {
-    int max = int:min(rules.maxPhotos, linkedin:PHOTOS_MAX);
+    // `rules.maxPhotos` is already 0 to `linkedin:PHOTOS_MAX`: amplify-api clamps the setting (one rule).
+    int max = rules.maxPhotos;
     if raw.length() > 0 && max <= 0 {
         return types:domainError(types:ERR_INVALID_PHOTO, "Photos can't be added to posts right now");
     }
@@ -302,6 +303,12 @@ public isolated function markFailed(ShareRequest request, types:FailureReason re
     failed.failureReason = reason;
     failed.lastErrorCode = errorCode;
     failed.version = request.version + 1;
+    if request.kind == types:OWN_POST {
+        // A failed own post is final: the employee writes it again from scratch (the portal never shows the old
+        // text), so its words go now, as on publish and erasure. The image ids stay for "Your posts".
+        failed.commentary = ();
+        failed.photos = from linkedin:PostPhoto photo in request.photos select {imageUrn: photo.imageUrn};
+    }
     return failed;
 }
 

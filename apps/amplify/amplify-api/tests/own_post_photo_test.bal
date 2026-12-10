@@ -198,3 +198,62 @@ function testWriteOwnPostWithSeveralPhotos() returns error? {
     test:assertEquals(both.statusCode, 422, "photo or photos, not both");
     test:assertEquals(check codeIn(both), "INVALID_PHOTO");
 }
+
+@test:Config {groups: ["writes"]}
+function testPhotosOffRefusesTheUploadBeforeLinkedIn() returns error? {
+    string token = check employee("photo-off");
+    check connectWithToken("photo-off", "li-token-off");
+    fakePhotos.setMode("OK");
+    int before = fakePhotos.last()[2];
+    setSettingRows([{key: "own_post.max_photos", value: 0, updatedBy: "po", updatedAt: [1760000000, 0], version: 2}]);
+    http:Response off = check sendPhoto(pngBytes(10, 10), "image/png", token);
+    setSettingRows([]);
+    test:assertEquals(off.statusCode, 422);
+    test:assertEquals(check codeIn(off), "INVALID_PHOTO");
+    test:assertEquals(check (check off.getJsonPayload()).detail, "Photos can't be added to posts right now");
+    test:assertEquals(fakePhotos.last()[2], before, "nothing went to LinkedIn");
+}
+
+@test:Config {groups: ["writes"]}
+function testPhotoUploadsAreCappedPerHour() returns error? {
+    string token = check employee("photo-cap");
+    check connectWithToken("photo-cap", "li-token-cap");
+    fakePhotos.setMode("OK");
+    forgetPhotoUploads();
+    // One photo a post: three posts' worth is 3 uploads an hour.
+    setSettingRows([{key: "own_post.max_photos", value: 1, updatedBy: "po", updatedAt: [1760000000, 0], version: 2}]);
+    foreach int i in 1 ... 3 {
+        http:Response ok = check sendPhoto(pngBytes(10, 10), "image/png", token);
+        test:assertEquals(ok.statusCode, 201, string `upload ${i}`);
+    }
+    int before = fakePhotos.last()[2];
+    http:Response capped = check sendPhoto(pngBytes(10, 10), "image/png", token);
+    setSettingRows([]);
+    forgetPhotoUploads();
+    test:assertEquals(capped.statusCode, 429);
+    test:assertEquals(check codeIn(capped), "PHOTO_UPLOAD_LIMIT_REACHED");
+    test:assertEquals(check (check capped.getJsonPayload()).detail, "You can upload up to 3 photos an hour. Try again later.");
+    test:assertEquals(fakePhotos.last()[2], before, "the capped upload never reached LinkedIn");
+}
+
+@test:Config
+function testThePhotoUploadWindowRolls() {
+    forgetPhotoUploads();
+    test:assertTrue(photoUploadAllowed("roll", 2, 0));
+    test:assertTrue(photoUploadAllowed("roll", 2, 10));
+    test:assertFalse(photoUploadAllowed("roll", 2, 20), "two in the hour");
+    test:assertTrue(photoUploadAllowed("other", 2, 20), "per employee");
+    test:assertTrue(photoUploadAllowed("roll", 2, 3600), "the first one left the window");
+    test:assertFalse(photoUploadAllowed("roll", 2, 3605));
+    forgetPhotoUploads();
+}
+
+@test:Config
+function testAStoredMaxPhotosOutsideTheRangeIsClamped() {
+    test:assertEquals(settingsOf([{key: "own_post.max_photos", value: 25, updatedBy: "db", updatedAt: [0, 0], version: 1}])
+        .ownPostMaxPhotos, 20, "above LinkedIn's 20: 20, the same rule everywhere");
+    test:assertEquals(settingsOf([{key: "own_post.max_photos", value: -3, updatedBy: "db", updatedAt: [0, 0], version: 1}])
+        .ownPostMaxPhotos, 0, "below 0: photos off");
+    test:assertEquals(settingsOf([{key: "own_post.max_photos", value: "many", updatedBy: "db", updatedAt: [0, 0], version: 1}])
+        .ownPostMaxPhotos, 5, "not a number: the default");
+}

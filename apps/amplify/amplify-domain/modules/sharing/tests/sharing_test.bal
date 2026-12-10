@@ -351,6 +351,22 @@ function ownPostCarriesItsPhotosUntilPublishedThenDropsTheAltText() returns erro
 }
 
 @test:Config
+function aFailedOwnPostDropsItsTextAndAltText() returns error? {
+    ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1",
+        text: "We shipped the new designer #ChoreoLabs", photos: [{imageUrn: "urn:li:image:F1", altText: "Team"}]},
+        OWN_RULES, "o1", T0);
+    ShareRequest failed = check markFailed(r, types:PROVIDER_REJECTED, "PHOTO_REFUSED", T0);
+    test:assertEquals(shareStatus(failed), FAILED);
+    test:assertEquals(failed.commentary, (), "the employee writes a failed own post again from scratch");
+    test:assertEquals(failed.photos, [{imageUrn: "urn:li:image:F1", altText: ()}], "ids stay, alt text goes");
+    test:assertEquals(failed.lastErrorCode, "PHOTO_REFUSED", "\"post it again\" still shows");
+
+    ShareRequest share = check newShareRequest(OPEN_CAMPAIGN, ACTIVE_CONNECTION, repost(), "s1", T0);
+    ShareRequest failedShare = check markFailed(share, types:PROVIDER_REJECTED, "422", T0);
+    test:assertEquals(failedShare.commentary, share.commentary, "a campaign share keeps its words for the retry");
+}
+
+@test:Config
 function ownPostPhotoRules() {
     string text = "We shipped the new designer #ChoreoLabs";
     test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text,

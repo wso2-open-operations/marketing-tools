@@ -75,6 +75,8 @@ const string IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED";
 const string IDEMPOTENCY_IN_PROGRESS = "IDEMPOTENCY_IN_PROGRESS";
 # The employee never connected LinkedIn.
 const string LINKEDIN_NOT_CONNECTED = "LINKEDIN_NOT_CONNECTED";
+# The employee uploaded more own-post photos in the last hour than `PHOTO_UPLOADS_PER_POST` posts' worth.
+const string PHOTO_UPLOAD_LIMIT_REACHED = "PHOTO_UPLOAD_LIMIT_REACHED";
 # The connection expired, was revoked or removed.
 const string NEEDS_RECONNECT = "NEEDS_RECONNECT";
 # The campaign isn't open (scheduled, closed or archived).

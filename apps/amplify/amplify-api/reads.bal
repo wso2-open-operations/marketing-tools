@@ -917,7 +917,7 @@ isolated function myOwnPosts(types:EmployeeId employeeId, string? correlationId)
             minLength: settings.ownPostMinLength,
             maxLength: sharing:COMMENTARY_MAX_LENGTH,
             requiredText: types:trimToNil(settings.ownPostRequiredText),
-            maxPhotos: int:min(settings.ownPostMaxPhotos, linkedin:PHOTOS_MAX),
+            maxPhotos: settings.ownPostMaxPhotos,
             photoMaxBytes: linkedin:PHOTO_MAX_BYTES,
             photoTypes: [linkedin:PHOTO_JPEG, linkedin:PHOTO_PNG],
             altTextMaxLength: linkedin:PHOTO_ALT_TEXT_MAX_LENGTH
