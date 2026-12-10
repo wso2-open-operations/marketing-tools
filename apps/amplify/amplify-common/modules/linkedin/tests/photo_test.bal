@@ -19,7 +19,7 @@
 import ballerina/http;
 import ballerina/test;
 
-const int PHOTO_STUB_PORT = 18214;
+const int PHOTO_STUB_PORT = 18216;
 
 isolated int uploadedBytes = 0;
 isolated string uploadAuth = "";
@@ -94,6 +94,10 @@ function photosAreCheckedByTheirBytes() {
     test:assertEquals(checkPhoto("GIF89a-not-allowed-here".toBytes()), "The photo must be a JPEG or PNG");
     test:assertEquals(checkPhoto(png(0, 10)), "The photo's size isn't supported");
     test:assertEquals(checkPhoto(png(10000, 10000)), "The photo's size isn't supported", "over LinkedIn's pixel limit");
+    test:assertEquals(checkPhoto(png(0xFFFFFFFF, 0xFFFFFFFF)), "The photo's size isn't supported",
+            "a huge header value is refused, not an overflow");
+    test:assertEquals(checkPhoto(png(PHOTO_MAX_PIXELS, 1)), {contentType: PHOTO_PNG, width: PHOTO_MAX_PIXELS, height: 1},
+            "exactly the pixel limit is allowed");
     byte[] big = png(10, 10);
     big.setLength(PHOTO_MAX_BYTES + 1);
     test:assertEquals(checkPhoto(big), "The photo is larger than 5 MB");

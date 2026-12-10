@@ -107,6 +107,11 @@ function testUploadOwnPostPhoto() returns error? {
     test:assertEquals(check codeIn(gif), "INVALID_PHOTO");
     http:Response mislabelled = check sendPhoto(pngBytes(10, 10), "image/jpeg", token);
     test:assertEquals(check codeIn(mislabelled), "INVALID_PHOTO");
+    // The whole type/subtype is compared; parameters are allowed.
+    http:Response lookalike = check sendPhoto(pngBytes(10, 10), "image/png-evil", token);
+    test:assertEquals(check codeIn(lookalike), "INVALID_PHOTO");
+    http:Response withParam = check sendPhoto(pngBytes(10, 10), "image/png; charset=binary", token);
+    test:assertEquals(withParam.statusCode, 201);
 
     // LinkedIn says the token is gone: reconnect. LinkedIn down: retry later.
     fakePhotos.setMode("401");
@@ -125,6 +130,33 @@ function testAPhotoLargerThanTheLimitIsRefusedUnread() returns error? {
     big.setLength(linkedin:PHOTO_MAX_BYTES + 1);
     http:Response res = check sendPhoto(big, "image/png", token);
     test:assertEquals(res.statusCode, 413);
+}
+
+function chunkedClient() returns http:Client|error => new (string `http://localhost:${port}`,
+        {httpVersion: http:HTTP_1_1, http1Settings: {chunking: http:CHUNKING_ALWAYS}, cache: {enabled: false}});
+
+@test:Config {groups: ["writes"]}
+function testAChunkedPhotoPastTheLimitIs413() returns error? {
+    string token = check employee("photo-chunked");
+    byte[] big = pngBytes(10, 10);
+    big.setLength(linkedin:PHOTO_MAX_BYTES + 1);
+    http:Request req = new;
+    req.setByteStream([big].toStream(), "image/png");
+    req.setHeader("x-jwt-assertion", token);
+    http:Response res = check (check chunkedClient())->post("/own-posts/photos", req);
+    test:assertEquals(res.statusCode, 413, "a chunked photo past 5 MB is 413 like a declared one, not 422");
+}
+
+@test:Config {groups: ["writes"]}
+function testASmallChunkedBodyStillReachesTheResource() returns error? {
+    string token = check employee("chunked-writer");
+    http:Request req = new;
+    req.setByteStream(["{\"text\": ".toBytes(), "\"\"}".toBytes()].toStream(), "application/json");
+    req.setHeader("x-jwt-assertion", token);
+    http:Response res = check (check chunkedClient())->post("/own-posts", req);
+    test:assertNotEquals(res.statusCode, 413, "under the limit: read within the bound and passed on");
+    test:assertNotEquals(res.statusCode, 500);
+    test:assertTrue(res.statusCode >= 400 && res.statusCode < 500, "the resource read the body and validated it");
 }
 
 @test:Config {groups: ["writes"]}

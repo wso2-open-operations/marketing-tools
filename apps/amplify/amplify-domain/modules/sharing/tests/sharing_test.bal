@@ -364,6 +364,10 @@ function ownPostPhotoRules() {
         imageAltText: longAlt}, OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO);
     test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "urn:li:image:A"},
             OWN_RULES, "o1", T0)), "OK", "a photo without alt text is fine");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "  "},
+            OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "a blank photo id is refused, not dropped");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text}, OWN_RULES, "o1", T0)), "OK",
+            "no photo at all is fine");
 }
 
 @test:Config

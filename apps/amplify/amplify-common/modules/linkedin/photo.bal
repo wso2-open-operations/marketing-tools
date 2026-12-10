@@ -98,7 +98,9 @@ public isolated function checkPhoto(byte[] bytes) returns PhotoInfo|string {
         return "The photo can't be read";
     }
     var [width, height] = size;
-    if width < 1 || height < 1 || width * height > PHOTO_MAX_PIXELS {
+    // Each side is checked first, so a huge header value can't overflow the product.
+    if width < 1 || height < 1 || width > PHOTO_MAX_PIXELS || height > PHOTO_MAX_PIXELS
+            || width > PHOTO_MAX_PIXELS / height {
         return "The photo's size isn't supported";
     }
     return {contentType: kind, width, height};

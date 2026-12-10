@@ -533,8 +533,9 @@ isolated function uploadOwnPostPhoto(auth:Principal p, string? correlationId, st
         if photo is string {
             return unprocessable(types:ERR_INVALID_PHOTO, photo, correlationId);
         }
-        string declared = contentType.trim().toLowerAscii();
-        if !declared.startsWith(photo.contentType) {
+        // Compare the full type/subtype; parameters such as `; charset=binary` are allowed but not compared.
+        string declared = mediaTypeOf(contentType);
+        if declared != photo.contentType {
             return unprocessable(types:ERR_INVALID_PHOTO, "The photo's type doesn't match its contents", correlationId);
         }
         time:Utc now = time:utcNow();
@@ -794,4 +795,14 @@ isolated function retryAnnouncement(auth:Principal p, string? correlationId, str
     } on fail error e {
         return failure(e, correlationId, "Retry announcement");
     }
+}
+
+# A `Content-Type` value's type/subtype, lower case and without parameters (`image/png; x=y` → `image/png`).
+#
+# + contentType - The header value
+# + return - The media type
+isolated function mediaTypeOf(string contentType) returns string {
+    int? semi = contentType.indexOf(";");
+    string mediaType = semi is int ? contentType.substring(0, semi) : contentType;
+    return mediaType.trim().toLowerAscii();
 }

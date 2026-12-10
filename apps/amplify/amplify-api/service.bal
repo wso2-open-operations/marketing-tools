@@ -26,6 +26,7 @@ import amplify_domain.sharing;
 import amplify_domain.store;
 
 import ballerina/http;
+import ballerina/io;
 import ballerina/log;
 import ballerina/time;
 
@@ -126,9 +127,9 @@ isolated service class BodyLimitInterceptor {
         boolean photoRoute = req.rawPath.startsWith(PHOTO_ROUTE);
         if length is http:HeaderNotFoundError && !photoRoute && req.hasHeader("transfer-encoding") {
             // A chunked body declares no length. The transport bound is set for the photo route, so every other
-            // route measures it here: read (it stays available to the resource) and refuse past the API limit.
-            byte[]|http:ClientError read = req.getBinaryPayload();
-            if read is http:ClientError || read.length() > MAX_REQUEST_BODY_BYTES {
+            // route measures it here, reading no more than the API limit (it stays available to the resource).
+            byte[]|error? read = readBounded(req, MAX_REQUEST_BODY_BYTES);
+            if read !is byte[] {
                 return payloadTooLarge(cid(ctx));
             }
         }
@@ -141,6 +142,33 @@ isolated service class BodyLimitInterceptor {
         }
         return ctx.next();
     }
+}
+
+# Reads a body of at most `maxBytes`, stopping as soon as it goes past, and puts it back on the request so the
+# resource can read it again.
+#
+# + req - Request
+# + maxBytes - Most bytes allowed
+# + return - The body, `()` when it is larger, or an error when it can't be read
+isolated function readBounded(http:Request req, int maxBytes) returns byte[]|error? {
+    string contentType = req.getContentType();
+    stream<byte[], io:Error?> chunks = check req.getByteStream(8192);
+    byte[] body = [];
+    record {|byte[] value;|}|io:Error? next = chunks.next();
+    while next is record {|byte[] value;|} {
+        if body.length() + next.value.length() > maxBytes {
+            check chunks.close();
+            return ();
+        }
+        body.push(...next.value);
+        next = chunks.next();
+    }
+    check chunks.close();
+    if next is io:Error {
+        return next;
+    }
+    req.setBinaryPayload(body, contentType == "" ? "application/octet-stream" : contentType);
+    return body;
 }
 
 # 413 problem details for a request body past the limit.
@@ -472,6 +500,11 @@ service http:InterceptableService / on apiListener {
         byte[]|http:ClientError bytes = req.getBinaryPayload();
         if bytes is http:ClientError {
             return toResponse(unprocessable(types:ERR_INVALID_PHOTO, "The photo couldn't be read", id));
+        }
+        // A chunked body declares no length, so the interceptor can't refuse it up front: measure it here, so it is
+        // a 413 like a declared one (the transport bound lets it through to this point).
+        if bytes.length() > MAX_PHOTO_BODY_BYTES {
+            return payloadTooLarge(id, MAX_PHOTO_BODY_BYTES);
         }
         return toResponse(uploadOwnPostPhoto(p, id, req.getContentType(), bytes));
     }

@@ -120,7 +120,8 @@ public isolated function newOwnPost(ConnectionSnapshot? connection, OwnPostComma
     string text = check validOwnPostText(command.text, rules);
     string? imageUrn = types:trimToNil(command.imageUrn);
     string? alt = types:trimToNil(command.imageAltText);
-    if imageUrn is string && !linkedin:isImageUrn(imageUrn) {
+    // A photo id that was sent but is blank is refused, not dropped: the caller meant to attach a photo.
+    if (command.imageUrn is string && imageUrn is ()) || (imageUrn is string && !linkedin:isImageUrn(imageUrn)) {
         return types:domainError(types:ERR_INVALID_PHOTO, "The photo isn't one Amplify uploaded");
     }
     if alt is string && (imageUrn is () || alt.length() > linkedin:PHOTO_ALT_TEXT_MAX_LENGTH) {
