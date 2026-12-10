@@ -230,15 +230,16 @@ isolated function campaignsWithin(Snapshot s, int days) returns reporting:Campai
 #     on it, `()` when there are no campaigns
 # + return - Body
 isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[] categories,
-        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMember[]]? selected) returns json {
+        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMembers]? selected) returns json {
     reporting:CampaignRow[] campaigns = campaignsWithin(s, days);
     int connected = s.connections.active + s.connections.expiring + s.connections.expired + s.connections.revoked;
     json detail = ();
-    if selected is [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMember[]] {
+    if selected is [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMembers] {
         reporting:CampaignRow p = selected[0];
         int[] byDay = selected[1];
         reporting:CampaignCard card = selected[2];
-        reporting:CampaignMember[] members = selected[3];
+        reporting:CampaignMembers found = selected[3];
+        reporting:CampaignMember[] members = found.members;
         reporting:CampaignMember[] reposters = from reporting:CampaignMember m in members
             where m.action is string
             order by m.displayName.toLowerAscii() ascending, m.employeeId ascending
@@ -282,10 +283,9 @@ isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[]
                     withComments: isCommentary(m.action),
                     reacted: m.reacted,
                     commented: m.commented,
-                    impressions: m.impressions,
-                    membersReached: m.membersReached,
                     linkedinUrl: linkedInPostUrl(m.postUrn)
-                }
+                },
+            membersTruncated: found.truncated
         };
     }
     return {
@@ -309,10 +309,10 @@ isolated function isCommentary(string? action) returns boolean => action == "REP
 
 # The LinkedIn link to a post from its URN.
 #
-# + urn - Activity URN, `urn:li:<type>:<id>`
-# + return - The feed link, `()` when there is no URN or it is not a LinkedIn one
+# + urn - Post URN, `urn:li:activity|share|ugcPost:<number>`
+# + return - The feed link, `()` when there is no URN or it is not a LinkedIn post (a person or page URN has no feed link)
 isolated function linkedInPostUrl(string? urn) returns string? {
-    if urn is () || !urn.matches(re `urn:li:[A-Za-z]+:[A-Za-z0-9_\-]+`) {
+    if urn is () || !urn.matches(re `urn:li:(activity|share|ugcPost):[0-9]+`) {
         return ();
     }
     return string `https://www.linkedin.com/feed/update/${urn}`;
@@ -571,10 +571,10 @@ isolated function dashboardCampaigns(string? correlationId, int days, string? ca
         } else if campaigns.length() > 0 {
             pick = campaigns[0];
         }
-        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMember[]]? selected = ();
+        [reporting:CampaignRow, int[], reporting:CampaignCard, reporting:CampaignMembers]? selected = ();
         if pick is reporting:CampaignRow {
-            var [card, people] = check campaignPeople(pick.campaignId);
-            selected = [pick, check campaignByDay(pick.campaignId), card, people];
+            var [card, members] = check campaignMembersOf(pick.campaignId);
+            selected = [pick, check campaignByDay(pick.campaignId), card, members];
         }
         reporting:CategoryCount[] categories = check categoryCounts(time:utcAddSeconds(s.asOf, -86400d * <decimal>days));
         return boardResponse(campaignsBoard(s, days, categories, selected));

@@ -99,8 +99,8 @@ isolated function campaignByDay(string campaignId) returns int[]|error {
 # One campaign's card and everyone who reposted, reacted to or commented on it, for the Post Performance popup.
 #
 # + campaignId - Campaign
-# + return - Card and people, or an error
-isolated function campaignPeople(string campaignId) returns [reporting:CampaignCard, reporting:CampaignMember[]]|error {
+# + return - Card and members, or an error
+isolated function campaignMembersOf(string campaignId) returns [reporting:CampaignCard, reporting:CampaignMembers]|error {
     retry<resilience:TransientDbRetry> (dbReadRetries) {
         postgresql:Client pg = check db();
         reporting:CampaignCard card = (check reporting:campaignCard(pg, campaignId)) ?: {summary: (), imageUrl: (), resourceUrl: (), resourceUrn: ""};

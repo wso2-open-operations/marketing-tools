@@ -127,15 +127,17 @@ function testPostPerformanceBoardSelectsAndFilters() returns error? {
     test:assertEquals(check body.selected.people.reposts, [{employeeId: "e1", displayName: "Ada Lovelace", email: "ada@example.com"}, {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com"}]);
     test:assertEquals(check body.selected.people.withComments, [{employeeId: "e2", displayName: "Grace Hopper", email: ()}]);
     json[] members = <json[]>check body.selected.members;
-    test:assertEquals(members.map(m => checkpanic m.employeeId), ["e3", "e2", "e1", "e4"], "in the query's order, reach first");
-    test:assertEquals(members[0], {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST",
-        withComments: false, reacted: true, commented: false, impressions: 900, membersReached: 400,
-        linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:3"});
-    test:assertEquals(check members[1].withComments, true);
-    test:assertEquals(check members[1].linkedinUrl, "https://www.linkedin.com/feed/update/urn:li:ugcPost:2");
-    test:assertEquals(check members[2].membersReached, (), "not measured");
-    test:assertEquals(check members[2].linkedinUrl, ());
+    test:assertEquals(members.map(m => checkpanic m.employeeId), ["e1", "e3", "e2", "e4"],
+            "in the query's order: reposters by name, then reaction or comment only");
+    test:assertEquals(members[1], {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST",
+        withComments: false, reacted: true, commented: false,
+        linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:3"}, "no per-person reach (Reach consent is for totals)");
+    test:assertEquals(check members[2].withComments, true);
+    test:assertEquals(check members[2].linkedinUrl, "https://www.linkedin.com/feed/update/urn:li:ugcPost:2");
+    test:assertEquals(check members[0].linkedinUrl, ());
     test:assertEquals(check members[3].action, (), "only reacted and commented: in the table, not in the repost lists");
+    test:assertEquals(check members[3].linkedinUrl, (), "a person URN gets no feed link");
+    test:assertEquals(check body.selected.membersTruncated, false);
     test:assertEquals(check body.selected.resourceUrn, "urn:li:share:1");
     test:assertEquals(check body.byCategory, [{code: "PRODUCT", label: "Product", reposts: 45, repostsWithCommentary: 12},
         {code: "EVENT", label: "Event", reposts: 10, repostsWithCommentary: 0}]);
@@ -362,4 +364,8 @@ function testLinkedInPostUrlOnlyFromAUrn() {
     test:assertEquals(linkedInPostUrl(()), ());
     test:assertEquals(linkedInPostUrl("javascript:alert(1)"), ());
     test:assertEquals(linkedInPostUrl("urn:li:share:1/../x"), ());
+    test:assertEquals(linkedInPostUrl("urn:li:ugcPost:12"), "https://www.linkedin.com/feed/update/urn:li:ugcPost:12");
+    test:assertEquals(linkedInPostUrl("urn:li:person:abc"), (), "only post URNs have a feed link");
+    test:assertEquals(linkedInPostUrl("urn:li:organization:1477"), ());
+    test:assertEquals(linkedInPostUrl("urn:li:share:abc"), (), "post ids are numbers");
 }
