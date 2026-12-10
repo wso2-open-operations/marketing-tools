@@ -50,7 +50,7 @@ Enforced twice: API proxy scopes per resource, then the Ballerina request interc
 | S2 | `DELETE /me/connections/reach` | `EMPLOYEE` | D own | D own | D own | D own | D own | Revokes at LinkedIn (kept and 503 if LinkedIn is down), deletes the row and its tokens; audited |
 | C1 Sharing | `POST /campaigns/{id}/shares` | `EMPLOYEE` | C own | C own | C own | C own | C own | Campaign `open`; connection active (not `NEEDS_RECONNECT`); one per campaign per employee. After `FAILED` the same row is retried (ADR-015). `sharing.enabled` kill switch |
 | C1 | `GET /me/shares` | `EMPLOYEE` | R own | R own | R own | R own | R own | |
-| C1 | `POST /own-posts` | `EMPLOYEE` | C own | C own | C own | C own | C own | Posted on LinkedIn as the caller (ADR-051); connection usable; `own_post.min_length`, `own_post.required_text`; at most `own_post.weekly_limit` in any 7 days (429); the same text still queued → `DUPLICATE_ACTION`; `sharing.enabled` kill switch |
+| C1 | `POST /own-posts` | `EMPLOYEE` | C own | C own | C own | C own | C own | Posted on LinkedIn as the caller (ADR-051); connection usable; `own_post.min_length`, `own_post.required_text`, `own_post.max_photos` photos (V036); at most `own_post.weekly_limit` in any 7 days (429); the same text still queued → `DUPLICATE_ACTION`; `sharing.enabled` kill switch |
 | C1 | `GET /me/own-posts` | `EMPLOYEE` | R own | R own | R own | R own | R own | |
 | C1 | `POST /campaigns/{id}/native-intent` | `EMPLOYEE` | X own | X own | X own | X own | X own | Campaign OPEN, else 404; a later click restarts the 24 h look unless detected |
 | C1 | `GET /me/native-intents` | `EMPLOYEE` | R own | R own | R own | R own | R own | `nativeStatus` LOOKING (under 24 h) / DETECTED / NOT_FOUND |

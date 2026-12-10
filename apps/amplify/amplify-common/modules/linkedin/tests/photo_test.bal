@@ -162,12 +162,21 @@ function aPhotoUploadStopsOnARefusalOrAForeignUploadUrl() returns error? {
 @test:Config
 function anOwnPostWithAPhotoCarriesItAsMedia() {
     json withAlt = buildPostPayload({authorUrn: "urn:li:person:abc", kind: "OWN_POST", targetUrn: (),
-        commentary: "Shipped #ChoreoLabs", imageUrn: "urn:li:image:X1", imageAltText: " Team photo "});
+        commentary: "Shipped #ChoreoLabs", photos: [{imageUrn: "urn:li:image:X1", altText: " Team photo "}]});
     test:assertEquals(withAlt.content, {media: {id: "urn:li:image:X1", altText: "Team photo"}});
     json noAlt = buildPostPayload({authorUrn: "urn:li:person:abc", kind: "OWN_POST", targetUrn: (),
-        commentary: "Shipped", imageUrn: "urn:li:image:X1"});
+        commentary: "Shipped", photos: [{imageUrn: "urn:li:image:X1"}]});
     test:assertEquals(noAlt.content, {media: {id: "urn:li:image:X1"}});
     json textOnly = buildPostPayload({authorUrn: "urn:li:person:abc", kind: "OWN_POST", targetUrn: (),
         commentary: "Shipped"});
     test:assertTrue(textOnly.content is error, "no photo, no content");
+}
+
+@test:Config
+function anOwnPostWithSeveralPhotosIsAMultiImagePost() {
+    json body = buildPostPayload({authorUrn: "urn:li:person:abc", kind: "OWN_POST", targetUrn: (),
+        commentary: "Shipped", photos: [{imageUrn: "urn:li:image:X1", altText: "Stage"}, {imageUrn: "urn:li:image:X2"},
+            {imageUrn: "urn:li:image:X3", altText: "  "}]});
+    test:assertEquals(body.content, {multiImage: {images: [{id: "urn:li:image:X1", altText: "Stage"},
+        {id: "urn:li:image:X2"}, {id: "urn:li:image:X3"}]}}, "in the order added; blank alt text is left out");
 }

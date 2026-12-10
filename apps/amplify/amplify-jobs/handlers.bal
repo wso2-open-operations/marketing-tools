@@ -354,9 +354,8 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         // generic default.
         targetTitle: c is () ? () : c.title,
         commentary,
-        // An own post's photo, uploaded to LinkedIn by amplify-api when the employee submitted (ADR-051).
-        imageUrn: share.kind == types:OWN_POST ? share.imageUrn : (),
-        imageAltText: share.kind == types:OWN_POST ? share.imageAltText : (),
+        // An own post's photos, uploaded to LinkedIn by amplify-api when the employee submitted (ADR-051).
+        photos: share.kind == types:OWN_POST ? share.photos : [],
         correlationId: ctx.correlationId
     });
     if posted is linkedin:ProviderError {
@@ -433,7 +432,7 @@ isolated function handleLinkedInFailure(HandlerContext ctx, sharing:ShareRequest
         // 429, 5xx, timeout or open breaker: the share stays QUEUED (B14) and the outbox retries.
         return ctx.finalAttempt ? failShare(ctx, cleared, types:RETRIES_EXHAUSTED, d.code, note) : retryLater(note);
     }
-    if d.code == linkedin:REJECTED && share.imageUrn is string {
+    if d.code == linkedin:REJECTED && share.photos.length() > 0 {
         // LinkedIn refused a post with a photo: most likely the uploaded image is gone (it expires if it isn't used).
         // The employee posts it again, which uploads the photo again.
         return failShare(ctx, cleared, types:PROVIDER_REJECTED, sharing:PHOTO_REFUSED,
@@ -546,9 +545,13 @@ isolated function ownPostMismatch(sharing:ShareRequest share, types:EmployeeId e
     if text.length() > sharing:COMMENTARY_MAX_LENGTH {
         return "own post text too long";
     }
-    string? image = share.imageUrn;
-    if image is string && !linkedin:isImageUrn(image) {
-        return "own post photo is not a LinkedIn image";
+    if share.photos.length() > linkedin:PHOTOS_MAX {
+        return "own post has too many photos";
+    }
+    foreach linkedin:PostPhoto photo in share.photos {
+        if !linkedin:isImageUrn(photo.imageUrn) {
+            return "own post photo is not a LinkedIn image";
+        }
     }
     return ();
 }

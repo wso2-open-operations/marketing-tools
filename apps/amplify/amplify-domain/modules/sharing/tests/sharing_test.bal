@@ -339,35 +339,68 @@ function ownPostIsQueuedWithoutCampaign() returns error? {
 }
 
 @test:Config
-function ownPostCarriesItsPhotoUntilPublishedThenDropsTheAltText() returns error? {
+function ownPostCarriesItsPhotosUntilPublishedThenDropsTheAltText() returns error? {
     ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1",
-        text: "We shipped the new designer #ChoreoLabs", imageUrn: " urn:li:image:C4E10AQF_1 ", imageAltText: " Team "},
-            OWN_RULES, "o1", T0);
-    test:assertEquals([r.imageUrn, r.imageAltText], ["urn:li:image:C4E10AQF_1", "Team"]);
+        text: "We shipped the new designer #ChoreoLabs", photos: [{imageUrn: " urn:li:image:C4E10AQF_1 ",
+            altText: " Team "}, {imageUrn: "urn:li:image:C4E10AQF_2", altText: "  "}]}, OWN_RULES, "o1", T0);
+    test:assertEquals(r.photos, [{imageUrn: "urn:li:image:C4E10AQF_1", altText: "Team"},
+        {imageUrn: "urn:li:image:C4E10AQF_2", altText: ()}], "trimmed, in order");
     PublishResult p = check markPublished(r, "urn:li:share:9", "urn:li:person:abc", "eng-1", T0);
-    test:assertEquals([p.request.imageUrn, p.request.imageAltText], ["urn:li:image:C4E10AQF_1", ()],
-            "the image id stays; the alt text is cleared like the text");
+    test:assertEquals(p.request.photos, [{imageUrn: "urn:li:image:C4E10AQF_1", altText: ()},
+        {imageUrn: "urn:li:image:C4E10AQF_2", altText: ()}], "the image ids stay; the alt text is cleared like the text");
+}
+
+@test:Config
+function aFailedOwnPostDropsItsTextAndAltText() returns error? {
+    ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1",
+        text: "We shipped the new designer #ChoreoLabs", photos: [{imageUrn: "urn:li:image:F1", altText: "Team"}]},
+        OWN_RULES, "o1", T0);
+    ShareRequest failed = check markFailed(r, types:PROVIDER_REJECTED, "PHOTO_REFUSED", T0);
+    test:assertEquals(shareStatus(failed), FAILED);
+    test:assertEquals(failed.commentary, (), "the employee writes a failed own post again from scratch");
+    test:assertEquals(failed.photos, [{imageUrn: "urn:li:image:F1", altText: ()}], "ids stay, alt text goes");
+    test:assertEquals(failed.lastErrorCode, "PHOTO_REFUSED", "\"post it again\" still shows");
+
+    ShareRequest share = check newShareRequest(OPEN_CAMPAIGN, ACTIVE_CONNECTION, repost(), "s1", T0);
+    ShareRequest failedShare = check markFailed(share, types:PROVIDER_REJECTED, "422", T0);
+    test:assertEquals(failedShare.commentary, share.commentary, "a campaign share keeps its words for the retry");
 }
 
 @test:Config
 function ownPostPhotoRules() {
     string text = "We shipped the new designer #ChoreoLabs";
-    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "urn:li:share:1"},
-            OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "only an image id");
-    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageAltText: "Team"},
-            OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "alt text needs a photo");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text,
+        photos: [{imageUrn: "urn:li:share:1"}]}, OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "only an image id");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text,
+        photos: [{imageUrn: "urn:li:image:A"}, {imageUrn: "urn:li:image:A"}]}, OWN_RULES, "o1", T0)),
+            types:ERR_INVALID_PHOTO, "the same photo twice");
     string longAlt = "";
     foreach int i in 0 ... 300 {
         longAlt += "x";
     }
-    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "urn:li:image:A",
-        imageAltText: longAlt}, OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO);
-    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "urn:li:image:A"},
-            OWN_RULES, "o1", T0)), "OK", "a photo without alt text is fine");
-    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, imageUrn: "  "},
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text,
+        photos: [{imageUrn: "urn:li:image:A", altText: longAlt}]}, OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO);
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text,
+        photos: [{imageUrn: "urn:li:image:A"}]}, OWN_RULES, "o1", T0)), "OK", "a photo without alt text is fine");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, photos: [{imageUrn: "  "}]},
             OWN_RULES, "o1", T0)), types:ERR_INVALID_PHOTO, "a blank photo id is refused, not dropped");
     test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text}, OWN_RULES, "o1", T0)), "OK",
             "no photo at all is fine");
+}
+
+@test:Config
+function ownPostPhotoCountFollowsTheSetting() {
+    string text = "We shipped the new designer #ChoreoLabs";
+    OwnPostRules five = {weeklyLimit: 2, minLength: 20, requiredText: "#ChoreoLabs", maxPhotos: 5};
+    OwnPostRules off = {weeklyLimit: 2, minLength: 20, requiredText: "#ChoreoLabs", maxPhotos: 0};
+    OwnPostCommand six = {employeeId: "emp-1", text, photos: from int i in 1 ... 6 select {imageUrn: string `urn:li:image:P${i}`}};
+    OwnPostCommand fiveOf = {employeeId: "emp-1", text, photos: six.photos.slice(0, 5)};
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, fiveOf, five, "o1", T0)), "OK", "five photos");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, six, five, "o1", T0)), types:ERR_INVALID_PHOTO, "six is too many");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text, photos: [{imageUrn: "urn:li:image:P1"}]},
+            off, "o1", T0)), types:ERR_INVALID_PHOTO, "0 turns photos off");
+    test:assertEquals(code(newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1", text}, off,
+            "o1", T0)), "OK", "text only still works with photos off");
 }
 
 @test:Config

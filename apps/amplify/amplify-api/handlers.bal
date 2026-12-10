@@ -492,16 +492,22 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
-        OwnPostPhotoBody? photo = body.photo;
-        string? imageUrn = ();
-        string? imageAltText = ();
-        if photo is OwnPostPhotoBody {
-            imageUrn = photo.linkedinImageUrn;
-            imageAltText = photo.altText;
+        OwnPostPhotoBody[]? many = body.photos;
+        OwnPostPhotoBody? one = body.photo;
+        if many is OwnPostPhotoBody[] && one is OwnPostPhotoBody {
+            return unprocessable(types:ERR_INVALID_PHOTO, "Send the photos in `photos` only", correlationId);
         }
+        OwnPostPhotoBody[] sent = [];
+        if many is OwnPostPhotoBody[] {
+            sent = many;
+        } else if one is OwnPostPhotoBody {
+            sent.push(one);
+        }
+        linkedin:PostPhoto[] photos = from OwnPostPhotoBody ph in sent
+            select {imageUrn: ph.linkedinImageUrn, altText: ph.altText};
         sharing:ShareRequest request = check sharing:requestOwnPost(check shareRepository(actor),
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, text: body.text, imageUrn, imageAltText}, ownPostRules(settings), now);
+                {employeeId: p.employeeId, text: body.text, photos}, ownPostRules(settings), now);
         return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
         if e is sharing:OwnPostLockBusy {
@@ -526,6 +532,10 @@ isolated function uploadOwnPostPhoto(auth:Principal p, string? correlationId, st
         returns http:StatusCodeResponse {
     do {
         Settings settings = check loadSettings();
+        // Photos off (`own_post.max_photos` = 0): refused before anything goes to LinkedIn, as `POST /own-posts` does.
+        if settings.ownPostMaxPhotos <= 0 {
+            return unprocessable(types:ERR_INVALID_PHOTO, "Photos can't be added to posts right now", correlationId);
+        }
         if !settings.sharingEnabled {
             return conflicted(FEATURE_DISABLED, "Posting is paused right now", correlationId);
         }
@@ -555,6 +565,12 @@ isolated function uploadOwnPostPhoto(auth:Principal p, string? correlationId, st
         connection:StoredToken? token = check (check tokenRepository()).find(ref);
         if token is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
+        }
+        // Counted before the call: every upload LinkedIn may receive counts, used in a post or not.
+        int hourly = settings.ownPostMaxPhotos * PHOTO_UPLOADS_PER_POST;
+        if !photoUploadAllowed(p.employeeId, hourly, time:monotonicNow()) {
+            return tooMany(PHOTO_UPLOAD_LIMIT_REACHED,
+                string `You can upload up to ${hourly} photos an hour. Try again later.`, correlationId);
         }
         // Plaintext lives only in this frame, only for the upload. Never logged.
         string|error bearer = connection:openToken(sealer, token);
@@ -589,7 +605,8 @@ isolated function uploadOwnPostPhoto(auth:Principal p, string? correlationId, st
 isolated function ownPostRules(Settings settings) returns sharing:OwnPostRules => {
     weeklyLimit: settings.ownPostWeeklyLimit,
     minLength: settings.ownPostMinLength,
-    requiredText: types:trimToNil(settings.ownPostRequiredText)
+    requiredText: types:trimToNil(settings.ownPostRequiredText),
+    maxPhotos: settings.ownPostMaxPhotos
 };
 
 // ---- S3 External Sharing ------------------------------------------------------------------------------
@@ -805,4 +822,50 @@ isolated function mediaTypeOf(string contentType) returns string {
     int? semi = contentType.indexOf(";");
     string mediaType = semi is int ? contentType.substring(0, semi) : contentType;
     return mediaType.trim().toLowerAscii();
+}
+
+# Own-post photo uploads one employee may make in an hour, as a number of full posts (`own_post.max_photos` each).
+const int PHOTO_UPLOADS_PER_POST = 3;
+# The photo upload window, seconds.
+const decimal PHOTO_UPLOAD_WINDOW_SECONDS = 3600;
+# Most employees the photo upload counter holds; past it, employees with no upload in the window are dropped.
+const int PHOTO_UPLOAD_KEYS_MAX = 4096;
+
+# Recent own-post photo uploads per employee (monotonic seconds), in memory: one replica's count, so with N replicas an
+# employee can reach N times the limit. It bounds what one person can make Amplify upload to LinkedIn for them.
+isolated map<decimal[]> photoUploads = {};
+
+# Records an own-post photo upload when the employee is under `limit` uploads in the last hour.
+#
+# + employeeId - Uploader
+# + cap - Uploads allowed in the window
+# + now - Monotonic seconds
+# + return - True when the upload may go ahead (and is counted), false when the cap is reached
+isolated function photoUploadAllowed(string employeeId, int cap, decimal now) returns boolean {
+    lock {
+        decimal[] seen = photoUploads[employeeId] ?: [];
+        decimal[] recent = from decimal t in seen where now - t < PHOTO_UPLOAD_WINDOW_SECONDS select t;
+        if recent.length() >= cap {
+            photoUploads[employeeId] = recent;
+            return false;
+        }
+        if !photoUploads.hasKey(employeeId) && photoUploads.length() >= PHOTO_UPLOAD_KEYS_MAX {
+            foreach string k in photoUploads.keys() {
+                decimal[] ts = photoUploads.get(k);
+                if ts.length() == 0 || now - ts[ts.length() - 1] >= PHOTO_UPLOAD_WINDOW_SECONDS {
+                    _ = photoUploads.remove(k);
+                }
+            }
+        }
+        recent.push(now);
+        photoUploads[employeeId] = recent;
+        return true;
+    }
+}
+
+# Clears the photo upload counter (tests).
+isolated function forgetPhotoUploads() {
+    lock {
+        photoUploads.removeAll();
+    }
 }

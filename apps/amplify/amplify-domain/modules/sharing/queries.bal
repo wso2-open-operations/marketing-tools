@@ -68,6 +68,8 @@ public type OwnPostView record {|
     types:PostUrn? postUrn;
     # Whether it has a photo
     boolean hasPhoto = false;
+    # How many photos it has
+    int photoCount = 0;
     # Whether LinkedIn refused it with its photo (the photo may have expired): post it again
     boolean photoRefused = false;
 |};
@@ -81,6 +83,7 @@ type OwnPostViewRow record {|
     time:Utc? failed_at;
     string? post_urn;
     boolean has_photo;
+    int photo_count;
     boolean photo_refused;
 |};
 
@@ -145,7 +148,8 @@ public isolated function ownPostsOf(postgresql:Client db, types:EmployeeId emplo
         returns OwnPostView[]|error {
     stream<OwnPostViewRow, error?> rows = db->query(`
         SELECT sr.id::text AS id, sr.status, sr.failure_reason, sr.requested_at, sr.published_at, sr.failed_at,
-               e.activity_urn AS post_urn, b.image_urn IS NOT NULL AS has_photo,
+               e.activity_urn AS post_urn, b.images IS NOT NULL AS has_photo,
+               coalesce(jsonb_array_length(b.images), 0) AS photo_count,
                coalesce(b.last_error_code = ${PHOTO_REFUSED}, false) AS photo_refused
         FROM sharing_share_request_v sr
         JOIN sharing_share_request b ON b.id = sr.id
@@ -162,6 +166,7 @@ public isolated function ownPostsOf(postgresql:Client db, types:EmployeeId emplo
             failedAt: r.failed_at,
             postUrn: r.post_urn,
             hasPhoto: r.has_photo,
+            photoCount: r.photo_count,
             photoRefused: r.photo_refused
         };
 }

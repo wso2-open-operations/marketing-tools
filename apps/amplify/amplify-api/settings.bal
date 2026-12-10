@@ -20,6 +20,7 @@
 // (`PO_SETTINGS`) through `PUT /po/settings`; admins change everything.
 
 import amplify_api.scheduler;
+import amplify_common.linkedin;
 import amplify_domain.scoring;
 import amplify_domain.store;
 
@@ -60,6 +61,8 @@ type Settings record {|
     int ownPostMinLength = 50;
     # `own_post.required_text`: text every own post must contain (for example `#ChoreoLabs`); empty = none
     string ownPostRequiredText = "";
+    # `own_post.max_photos`: most photos one own post may carry (LinkedIn takes up to 20); 0 = photos are off
+    int ownPostMaxPhotos = 5;
     # `coin.block_points`: points in one conversion block
     int coinBlockPoints = 100;
     # `coin.block_coins`: Coins one block becomes
@@ -134,6 +137,7 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_OWN_POST_WEEKLY_LIMIT]: {kind: "int", min: 0, max: 50},
     [SETTING_OWN_POST_MIN_LENGTH]: {kind: "int", min: 0, max: 1000},
     [SETTING_OWN_POST_REQUIRED_TEXT]: {kind: "text", max: 100},
+    [SETTING_OWN_POST_MAX_PHOTOS]: {kind: "int", min: 0, max: 20},
     // Tight on purpose: the PO team changes these without an admin, and one typo would mis-convert everyone's
     // held points at the next run. The ratio is checked too (`withCoinRateChecked`): at most 1 Coin per point.
     // 1 point = 0.01 Coins is block_points 1, block_coins 0.01.
@@ -168,7 +172,8 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
 # The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`). Switches and schedules stay
 # with admins (`PUT /admin/settings`, which can change these too).
 final readonly & string[] PO_SETTINGS = [SETTING_COIN_BLOCK_POINTS, SETTING_COIN_BLOCK_COINS, SETTING_COIN_SCHEDULE,
-    SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_OWN_POST_MIN_LENGTH, SETTING_OWN_POST_REQUIRED_TEXT];
+    SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_OWN_POST_MIN_LENGTH, SETTING_OWN_POST_REQUIRED_TEXT,
+    SETTING_OWN_POST_MAX_PHOTOS];
 
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,
@@ -290,6 +295,10 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
             }
             SETTING_OWN_POST_REQUIRED_TEXT => {
                 s.ownPostRequiredText = v is string ? v.trim() : s.ownPostRequiredText;
+            }
+            SETTING_OWN_POST_MAX_PHOTOS => {
+                // One rule for a stored value outside 0 to 20 (set in the database; PUT refuses it): clamp it.
+                s.ownPostMaxPhotos = v is int ? int:max(0, int:min(v, linkedin:PHOTOS_MAX)) : s.ownPostMaxPhotos;
             }
             SETTING_COIN_BLOCK_POINTS => {
                 s.coinBlockPoints = v is int && v > 0 ? v : s.coinBlockPoints;

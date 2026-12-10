@@ -29,6 +29,8 @@ import ballerina/lang.regexp;
 public const int PHOTO_MAX_BYTES = 5242880;
 # Most pixels LinkedIn takes in one image (Images API: 36,152,320).
 public const int PHOTO_MAX_PIXELS = 36152320;
+# Most photos one post can carry: LinkedIn's limit for a multi-image post (`own_post.max_photos` is capped here).
+public const int PHOTOS_MAX = 20;
 # Longest alt text Amplify takes, characters.
 public const int PHOTO_ALT_TEXT_MAX_LENGTH = 300;
 # JPEG.

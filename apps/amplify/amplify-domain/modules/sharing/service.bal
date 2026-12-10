@@ -118,17 +118,7 @@ public isolated function newOwnPost(ConnectionSnapshot? connection, OwnPostComma
         return types:domainError(types:ERR_CONNECTION_NEEDS_RECONNECT, "Connect your LinkedIn account first");
     }
     string text = check validOwnPostText(command.text, rules);
-    string? imageUrn = types:trimToNil(command.imageUrn);
-    string? alt = types:trimToNil(command.imageAltText);
-    // A photo id that was sent but is blank is refused, not dropped: the caller meant to attach a photo.
-    if (command.imageUrn is string && imageUrn is ()) || (imageUrn is string && !linkedin:isImageUrn(imageUrn)) {
-        return types:domainError(types:ERR_INVALID_PHOTO, "The photo isn't one Amplify uploaded");
-    }
-    if alt is string && (imageUrn is () || alt.length() > linkedin:PHOTO_ALT_TEXT_MAX_LENGTH) {
-        return types:domainError(types:ERR_INVALID_PHOTO, imageUrn is ()
-            ? "Alt text needs a photo"
-            : string `Alt text must be at most ${linkedin:PHOTO_ALT_TEXT_MAX_LENGTH} characters`);
-    }
+    linkedin:PostPhoto[] photos = check validOwnPostPhotos(command.photos, rules);
     return {
         id,
         campaignId: (),
@@ -138,8 +128,7 @@ public isolated function newOwnPost(ConnectionSnapshot? connection, OwnPostComma
         targetResourceUrn: (),
         kind: types:OWN_POST,
         commentary: text,
-        imageUrn,
-        imageAltText: alt,
+        photos,
         requestedAt: now,
         publishedAt: (),
         failedAt: (),
@@ -175,6 +164,44 @@ public isolated function validOwnPostText(string raw, OwnPostRules rules) return
         return types:domainError(types:ERR_POST_TEXT_MISSING_REQUIRED, string `Include ${required} in your post`);
     }
     return text;
+}
+
+# An own post's photos, trimmed, or why they can't be posted: at most `rules.maxPhotos` (and LinkedIn's 20), each an
+# image id Amplify uploaded, used once, with alt text of at most `linkedin:PHOTO_ALT_TEXT_MAX_LENGTH` characters.
+#
+# + raw - The photos as sent, in order
+# + rules - `own_post.*` settings
+# + return - The photos, or `INVALID_PHOTO`
+public isolated function validOwnPostPhotos(linkedin:PostPhoto[] raw, OwnPostRules rules)
+        returns linkedin:PostPhoto[]|types:DomainError {
+    // `rules.maxPhotos` is already 0 to `linkedin:PHOTOS_MAX`: amplify-api clamps the setting (one rule).
+    int max = rules.maxPhotos;
+    if raw.length() > 0 && max <= 0 {
+        return types:domainError(types:ERR_INVALID_PHOTO, "Photos can't be added to posts right now");
+    }
+    if raw.length() > max {
+        return types:domainError(types:ERR_INVALID_PHOTO, max == 1 ? "You can add 1 photo to a post"
+            : string `You can add up to ${max} photos to a post`);
+    }
+    linkedin:PostPhoto[] photos = [];
+    map<boolean> seen = {};
+    foreach linkedin:PostPhoto p in raw {
+        string urn = p.imageUrn.trim();
+        if !linkedin:isImageUrn(urn) {
+            return types:domainError(types:ERR_INVALID_PHOTO, "A photo isn't one Amplify uploaded");
+        }
+        if seen.hasKey(urn) {
+            return types:domainError(types:ERR_INVALID_PHOTO, "The same photo is added twice");
+        }
+        seen[urn] = true;
+        string? alt = types:trimToNil(p.altText);
+        if alt is string && alt.length() > linkedin:PHOTO_ALT_TEXT_MAX_LENGTH {
+            return types:domainError(types:ERR_INVALID_PHOTO,
+                    string `Alt text must be at most ${linkedin:PHOTO_ALT_TEXT_MAX_LENGTH} characters`);
+        }
+        photos.push({imageUrn: urn, altText: alt});
+    }
+    return photos;
 }
 
 # The refusal when the employee has used the week's own posts.
@@ -221,7 +248,7 @@ public isolated function markPublished(ShareRequest request, types:PostUrn activ
     ShareRequest published = request.clone();
     published.publishedAt = now;
     published.commentary = ();
-    published.imageAltText = ();
+    published.photos = from linkedin:PostPhoto photo in request.photos select {imageUrn: photo.imageUrn};
     published.engagementId = engagementId;
     published.version = request.version + 1;
     Engagement engagement = {
@@ -276,6 +303,12 @@ public isolated function markFailed(ShareRequest request, types:FailureReason re
     failed.failureReason = reason;
     failed.lastErrorCode = errorCode;
     failed.version = request.version + 1;
+    if request.kind == types:OWN_POST {
+        // A failed own post is final: the employee writes it again from scratch (the portal never shows the old
+        // text), so its words go now, as on publish and erasure. The image ids stay for "Your posts".
+        failed.commentary = ();
+        failed.photos = from linkedin:PostPhoto photo in request.photos select {imageUrn: photo.imageUrn};
+    }
     return failed;
 }
 

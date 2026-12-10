@@ -75,6 +75,8 @@ const string IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED";
 const string IDEMPOTENCY_IN_PROGRESS = "IDEMPOTENCY_IN_PROGRESS";
 # The employee never connected LinkedIn.
 const string LINKEDIN_NOT_CONNECTED = "LINKEDIN_NOT_CONNECTED";
+# The employee uploaded more own-post photos in the last hour than `PHOTO_UPLOADS_PER_POST` posts' worth.
+const string PHOTO_UPLOAD_LIMIT_REACHED = "PHOTO_UPLOAD_LIMIT_REACHED";
 # The connection expired, was revoked or removed.
 const string NEEDS_RECONNECT = "NEEDS_RECONNECT";
 # The campaign isn't open (scheduled, closed or archived).
@@ -121,6 +123,7 @@ const string SETTING_ANNOUNCEMENTS_ENABLED = "announcements.enabled";
 const string SETTING_OWN_POST_WEEKLY_LIMIT = "own_post.weekly_limit";
 const string SETTING_OWN_POST_MIN_LENGTH = "own_post.min_length";
 const string SETTING_OWN_POST_REQUIRED_TEXT = "own_post.required_text";
+const string SETTING_OWN_POST_MAX_PHOTOS = "own_post.max_photos";
 # Retired with pasting post links (ADR-051): still seeded, no longer read or listed
 const string SETTING_EXTERNAL_SHARE_DAILY_LIMIT = "external_share.daily_limit";
 # Coins (phase 2, ADR-048): points per block and Coins per block (only whole blocks convert), how often points convert,

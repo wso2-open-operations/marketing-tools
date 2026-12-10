@@ -72,3 +72,30 @@ Marketing asked for a composer closer to LinkedIn's, with a photo. Decision: **u
 - Rejected: keeping the bytes in the database until amplify-jobs posts. It would make retries simpler but means
   storing employees' photos.
 - An image id is bound to its owner at LinkedIn, so sending someone else's id makes LinkedIn refuse the post.
+
+## Amendment 2026-12-10: up to 5 photos per own post (V036)
+
+Marketing asked for several photos, like LinkedIn's composer. Decision: **a list of photos, the count a PO setting.**
+
+- `own_post.max_photos` (S021, default 5, 0 to 20; 0 turns photos off) is a PO setting on Amplify Admin. LinkedIn
+  takes 2 to 20 images in one multi-image post, so 20 is the ceiling.
+- The upload is unchanged: one `POST /own-posts/photos` per photo. `POST /own-posts` takes
+  `photos: [{linkedinImageUrn, altText}]` in the order they are shown. `photo` (one) is still accepted, not with
+  `photos`. Past the limit, an id that isn't an image, the same id twice or alt text over 300 characters is 422
+  `INVALID_PHOTO`.
+- V036 adds `images jsonb` (`[{imageUrn, altText?}]`, 1 to 20 items, checked by `sharing_valid_images`) and copies a
+  photo already queued under V035 across. Publish, a failed own post and erasure drop every alt text and keep the ids
+  (`sharing_images_without_alt`). Expand/contract: V035's `image_urn` and `image_alt_text` stay, unused by the new code,
+  so V035 code keeps working during a rolling deploy; a later migration drops them once this code is live everywhere.
+- A failed own post is final (the employee writes it again; the portal never shows the old text), so its commentary
+  and alt text are cleared when it fails, as on publish.
+- `own_post.max_photos` = 0 also refuses `POST /own-posts/photos` (422 `INVALID_PHOTO`) before anything goes to
+  LinkedIn. One employee can upload at most 3 posts' worth of photos an hour (`own_post.max_photos` x 3), counted in
+  memory per amplify-api replica; past it, 429 `PHOTO_UPLOAD_LIMIT_REACHED`. A stored `own_post.max_photos` outside 0
+  to 20 is clamped.
+- amplify-jobs sends one photo as `content.media {id, altText}` and two or more as
+  `content.multiImage {images: [{id, altText}]}`. A refused post with photos is still `PHOTO_REFUSED`.
+- `GET /me/own-posts` adds `photoCount` per post, and its `rules` carry `maxPhotos`, `photoMaxBytes`, `photoTypes` and
+  `altTextMaxLength`, so the portal shows what can be posted from the backend's own numbers.
+- Still not supported: video, documents, polls, @-mentions of people or pages (they need LinkedIn's person and
+  organization lookups), GIFs, drafts and scheduling.

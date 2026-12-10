@@ -93,7 +93,9 @@ type OwnPostBody record {|
     # The idempotency key when the client can't send the `Idempotency-Key` header (the portal, behind the
     # gateway's CORS list): one per post the employee writes, the same on every retry of it
     string? requestId = ();
-    # The photo uploaded with `POST /own-posts/photos`, `()` for text only
+    # The photos uploaded with `POST /own-posts/photos`, in the order they are shown; at most `own_post.max_photos`
+    OwnPostPhotoBody[]? photos = ();
+    # One photo, for clients that send a single one (the same as `photos` with one item); not with `photos`
     OwnPostPhotoBody? photo = ();
 |};
 
@@ -202,6 +204,8 @@ type OwnPostDto record {|
     string? linkedinUrl;
     # Whether it has a photo
     boolean hasPhoto = false;
+    # How many photos it has
+    int photoCount = 0;
     # Whether LinkedIn refused it with its photo (the photo may have expired): post it again
     boolean photoRefused = false;
 |};
@@ -218,6 +222,14 @@ type OwnPostRulesDto record {|
     int maxLength;
     # Text every post must contain; `()` = none
     string? requiredText;
+    # Most photos one post may carry; 0 = photos are off
+    int maxPhotos;
+    # Largest photo, bytes
+    int photoMaxBytes;
+    # Photo types accepted
+    string[] photoTypes;
+    # Longest alt text per photo, characters
+    int altTextMaxLength;
 |};
 
 type ExternalShareDto record {|
@@ -345,7 +357,8 @@ isolated function ownPostDto(sharing:ShareRequest r) returns OwnPostDto => {
     publishedAt: tsOpt(r.publishedAt),
     failedAt: tsOpt(r.failedAt),
     linkedinUrl: (),
-    hasPhoto: r.imageUrn !is ()
+    hasPhoto: r.photos.length() > 0,
+    photoCount: r.photos.length()
 };
 
 isolated function ownPostViewDto(sharing:OwnPostView v) returns OwnPostDto {
@@ -359,6 +372,7 @@ isolated function ownPostViewDto(sharing:OwnPostView v) returns OwnPostDto {
         failedAt: tsOpt(v.failedAt),
         linkedinUrl: urn is () ? () : linkedin:postUrl(urn),
         hasPhoto: v.hasPhoto,
+        photoCount: v.photoCount,
         photoRefused: v.photoRefused
     };
 }

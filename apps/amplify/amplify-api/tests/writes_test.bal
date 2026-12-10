@@ -250,7 +250,8 @@ function testWriteOwnPost() returns error? {
     json[] items = check list.items.ensureType();
     test:assertEquals(items.length(), 3);
     test:assertEquals(check list.rules, {weeklyLimit: 3, usedThisWeek: 3, minLength: 50, maxLength: 3000,
-        requiredText: ()});
+        requiredText: (), maxPhotos: 5, photoMaxBytes: 5242880, photoTypes: ["image/jpeg", "image/png"],
+        altTextMaxLength: 300});
 }
 
 @test:Config {groups: ["writes"]}
@@ -343,6 +344,7 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
             {key: "own_post.weekly_limit", value: 3, updatedBy: "seed", updatedAt: at, version: 1},
             {key: "own_post.min_length", value: 50, updatedBy: "seed", updatedAt: at, version: 1},
             {key: "own_post.required_text", value: "", updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "own_post.max_photos", value: 5, updatedBy: "seed", updatedAt: at, version: 1},
             {key: "run.schedule", value: "*/5 * * * *", updatedBy: "seed", updatedAt: at, version: 1},
             {key: "sharing.enabled", value: true, updatedBy: "seed", updatedAt: at, version: 1}
         ];

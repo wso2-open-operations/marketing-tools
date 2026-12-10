@@ -251,7 +251,8 @@ isolated function presenceOf(http:Client api, string apiVersion, string accessTo
 # `REPOST*` reshares the campaign post through `reshareContext.parent`. `SHARE*` creates a new post with
 # an article link to the campaign post (D5 fallback). The Posts API doesn't scrape article links and
 # requires `content.article.title`, so the article always carries one (`targetTitle`, else the default).
-# `OWN_POST` is the employee's own text alone, with its `#hashtags` as LinkedIn hashtags (`ownPostText`).
+# `OWN_POST` is the employee's own text, with its `#hashtags` as LinkedIn hashtags (`ownPostText`), and its photos:
+# one as `content.media`, two or more as `content.multiImage`.
 #
 # + command - What to share
 # + return - Request body
@@ -267,10 +268,12 @@ public isolated function buildPostPayload(ShareCommand command) returns json {
     };
     types:PostUrn? target = command.targetUrn;
     if command.kind == types:OWN_POST {
-        string? image = command.imageUrn;
-        if image is string {
-            string? alt = types:trimToNil(command.imageAltText);
-            body["content"] = {media: alt is string ? {id: image, altText: alt} : {id: image}};
+        json[] images = from PostPhoto photo in command.photos select photoContent(photo);
+        if images.length() == 1 {
+            body["content"] = {media: images[0]};
+        } else if images.length() > 1 {
+            // Two to twenty photos: a multi-image post, in the order the employee added them.
+            body["content"] = {multiImage: {images}};
         }
         return body;
     }
@@ -287,6 +290,15 @@ public isolated function buildPostPayload(ShareCommand command) returns json {
         body["content"] = {article: {'source: command.targetUrl ?: postUrl(target), title}};
     }
     return body;
+}
+
+# One photo as Posts API content: its image id, with its alt text when it has one.
+#
+# + photo - The photo
+# + return - `{id, altText?}`
+isolated function photoContent(PostPhoto photo) returns json {
+    string? alt = types:trimToNil(photo.altText);
+    return alt is string ? {id: photo.imageUrn, altText: alt} : {id: photo.imageUrn};
 }
 
 # An own post's text in LinkedIn's little text format: a `#tag` at the start or after a space becomes a LinkedIn
