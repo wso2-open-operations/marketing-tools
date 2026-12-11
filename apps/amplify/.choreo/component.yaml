@@ -242,6 +242,13 @@ configurations:
           displayName: HR Entity client secret
           type: secret
           required: false
+    # The company page's exact LinkedIn name, the text a tag of the page carries (ADR-052), same value as amplify-jobs. Empty = not offered.
+    - name: BAL_CONFIG_VAR_LINKEDINORGNAME
+      valueFrom:
+        configForm:
+          displayName: Company page's exact LinkedIn name, for tags (empty = the page can't be tagged)
+          type: string
+          required: false
     # The HR Entity employee fields for the work location (SLT reports by location): `location`, else `company`.
     - name: BAL_CONFIG_VAR_HRENTITYLOCATIONFIELD
       valueFrom:

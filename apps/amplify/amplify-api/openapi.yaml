@@ -322,7 +322,7 @@ paths:
       tags: [C1 Sharing]
       operationId: requestShare
       x-access: EMPLOYEE
-      description: Queues "Amplify, share this for me" (202). One per campaign per employee; asking again after FAILED retries the same row (ADR-015). An employee gets 404 for a campaign that is archived, scheduled or closed (same as `GET /campaigns/{id}`); an editor gets `CAMPAIGN_CLOSED` or `CAMPAIGN_ARCHIVED`. Errors - `LINKEDIN_NOT_CONNECTED`, `NEEDS_RECONNECT`, `CAMPAIGN_CLOSED` (editors), `DUPLICATE_ACTION`, `FEATURE_DISABLED`.
+      description: Queues "Amplify, share this for me" (202). One per campaign per employee; asking again after FAILED retries the same row (ADR-015). An employee gets 404 for a campaign that is archived, scheduled or closed (same as `GET /campaigns/{id}`); an editor gets `CAMPAIGN_CLOSED` or `CAMPAIGN_ARCHIVED`. Thoughts may tag colleagues who allow it (`GET /mentions`). Errors - `LINKEDIN_NOT_CONNECTED`, `NEEDS_RECONNECT`, `CAMPAIGN_CLOSED` (editors), `DUPLICATE_ACTION`, `FEATURE_DISABLED`, `TOO_MANY_MENTIONS`, `MENTION_NOT_ALLOWED`.
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {$ref: "#/components/parameters/IdempotencyKey"}
@@ -485,8 +485,10 @@ paths:
         with no review. The text must meet the PO team's rules (`own_post.min_length`, `own_post.required_text`,
         422 `POST_TEXT_*`), and at most `own_post.weekly_limit` own posts that didn't fail count in any 7 days
         (429 `WEEKLY_LIMIT_REACHED`). The same text while an earlier one still waits to be posted is a double click
-        (409 `DUPLICATE_ACTION`). A `#tag` becomes a LinkedIn hashtag. The text is kept only until it is
-        published. This replaces pasting a link to a post written elsewhere (`POST /external-shares`, retired).
+        (409 `DUPLICATE_ACTION`). A `#tag` becomes a LinkedIn hashtag. Tags (`@[name](amplify:person:<id>)`,
+        `@[name](amplify:org)`, see `GET /mentions`) count as their names toward the lengths; at most 5 (422
+        `TOO_MANY_MENTIONS`), each someone who allows tagging (422 `MENTION_NOT_ALLOWED`). The text is kept only
+        until it is published. This replaces pasting a link to a post written elsewhere (`POST /external-shares`, retired).
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {$ref: "#/components/parameters/IdempotencyKey"}
@@ -559,6 +561,76 @@ paths:
         "401": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
 
+  /me/mention-consent:
+    get:
+      tags: [C1 Sharing]
+      operationId: getMentionConsent
+      x-access: EMPLOYEE
+      description: "Whether colleagues may tag the caller in their Amplify posts (ADR-052). Opt-in, so `allowed` is false and `version` 0 until the caller decides."
+      parameters: [{$ref: "#/components/parameters/CorrelationId"}]
+      responses:
+        "200":
+          description: The caller's decision
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MentionConsent"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+    put:
+      tags: [C1 Sharing]
+      operationId: setMentionConsent
+      x-access: EMPLOYEE
+      description: "Records the caller's decision, audited (`MentionConsentChanged`). Turning it off takes effect at once, also for posts still queued (the tag is written as the plain name); posts already published stay as they are."
+      parameters: [{$ref: "#/components/parameters/CorrelationId"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [allowed]
+              additionalProperties: false
+              properties:
+                allowed: {type: boolean}
+                version: {type: integer, minimum: 0, description: "The version read (0 = never decided). A different stored version is 409 `VERSION_CONFLICT`. Omitted: the last decision wins."}
+      responses:
+        "200":
+          description: The stored decision
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MentionConsent"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "409": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+  /mentions:
+    get:
+      tags: [C1 Sharing]
+      operationId: listMentionSuggestions
+      x-access: EMPLOYEE
+      description: |
+        Who the caller can tag in a post or a repost's thoughts (ADR-052): colleagues who allow tagging and whose
+        LinkedIn link is good, never the caller, matched on the directory name; plus the company page first when its
+        LinkedIn name is configured and matches. Never returns a LinkedIn id or an email. The portal writes a tag as
+        `@[<displayName>](amplify:<ref>)`; amplify-api checks every tag on submit (`TOO_MANY_MENTIONS`,
+        `MENTION_NOT_ALLOWED`) and amplify-jobs resolves them again at publish (a tag that can no longer be made is
+        written as the plain name).
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 50}, description: "Text after `@`"}
+      responses:
+        "200":
+          description: Up to 8 suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/MentionSuggestion"}}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /me/external-shares:
     get:
       tags: [S3 External Sharing]
@@ -1609,7 +1681,8 @@ components:
             INVALID_EMAIL, INVALID_MEMBER_URN, INVALID_POST_URN, INVALID_UUID, SHARE_NOT_QUEUED, PAID_NOT_ALLOWED,
             ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS, DAILY_LIMIT_REACHED, NOTE_TOO_LONG,
             POST_TEXT_REQUIRED, POST_TEXT_TOO_LONG, POST_TEXT_TOO_SHORT, POST_TEXT_MISSING_REQUIRED, WEEKLY_LIMIT_REACHED,
-            NOT_PAGE_ADMIN, ALREADY_PAID, NO_WALLET, COINS_UNAVAILABLE, REACH_SCOPE_MISSING, INVALID_MONTH]
+            NOT_PAGE_ADMIN, ALREADY_PAID, NO_WALLET, COINS_UNAVAILABLE, REACH_SCOPE_MISSING, INVALID_MONTH,
+            TOO_MANY_MENTIONS, MENTION_NOT_ALLOWED]
         detail: {type: string, nullable: true}
         correlationId: {type: string, nullable: true}
     CoinWallet:
@@ -1943,6 +2016,21 @@ components:
         photoMaxBytes: {type: integer, description: "Largest photo, bytes (5 MB)"}
         photoTypes: {type: array, items: {type: string}, description: "Photo types accepted (`image/jpeg`, `image/png`)"}
         altTextMaxLength: {type: integer, description: "Longest alt text per photo, characters"}
+    MentionConsent:
+      type: object
+      required: [allowed, decidedAt, version]
+      properties:
+        allowed: {type: boolean, description: "Colleagues may tag the caller. False until the caller turns it on"}
+        decidedAt: {type: string, format: date-time, nullable: true}
+        version: {type: integer, description: "0 = never decided"}
+    MentionSuggestion:
+      type: object
+      required: [ref, kind, displayName]
+      properties:
+        ref: {type: string, description: "`person:<employeeId>` or `org`; the token is `@[<displayName>](amplify:<ref>)`"}
+        kind: {type: string, enum: [PERSON, ORGANIZATION]}
+        displayName: {type: string}
+        team: {type: string, nullable: true}
     OwnPostList:
       type: object
       required: [items, rules]

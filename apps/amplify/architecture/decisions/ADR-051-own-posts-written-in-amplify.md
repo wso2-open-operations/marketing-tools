@@ -97,5 +97,6 @@ Marketing asked for several photos, like LinkedIn's composer. Decision: **a list
   `content.multiImage {images: [{id, altText}]}`. A refused post with photos is still `PHOTO_REFUSED`.
 - `GET /me/own-posts` adds `photoCount` per post, and its `rules` carry `maxPhotos`, `photoMaxBytes`, `photoTypes` and
   `altTextMaxLength`, so the portal shows what can be posted from the backend's own numbers.
-- Still not supported: video, documents, polls, @-mentions of people or pages (they need LinkedIn's person and
+- Still not supported: video, documents, polls. (@-mentions of consenting colleagues and the company page: ADR-052.) Previously:
+  @-mentions of people or pages (they need LinkedIn's person and
   organization lookups), GIFs, drafts and scheduling.

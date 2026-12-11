@@ -264,6 +264,12 @@ isolated function completeConnect(auth:Principal p, string? correlationId, Conne
             token: connection:tokenRef(token),
             expiresInSeconds: grant.expiresInSeconds
         }, now, token);
+        // The LinkedIn name is what a tag of this person carries (ADR-052). Best effort, like the consent record.
+        error? named = saveMemberName(p.employeeId, profile.name);
+        if named is error {
+            log:printWarn("Could not keep the LinkedIn name for tags", errorKind = errorKind(named),
+                    correlationId = correlationId);
+        }
         // The consent record is best effort: the link itself is already stored, so a failure here must not
         // strand the person on an error page after LinkedIn.
         error? consentRecorded = recordConsent(p.employeeId, connection:CONSENTED, (), now);
@@ -454,6 +460,10 @@ isolated function requestShare(auth:Principal p, string? correlationId, string i
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
+        http:UnprocessableEntity? badTag = check checkMentions(p, body.commentary, correlationId);
+        if badTag is http:UnprocessableEntity {
+            return badTag;
+        }
         sharing:ShareRequest request = check sharing:requestShare(check shareRepository(actor),
                 {
                     id: c.id,
@@ -491,6 +501,10 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
                 types:LINKEDIN);
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
+        }
+        http:UnprocessableEntity? badTag = check checkMentions(p, body.text, correlationId);
+        if badTag is http:UnprocessableEntity {
+            return badTag;
         }
         OwnPostPhotoBody[]? many = body.photos;
         OwnPostPhotoBody? one = body.photo;

@@ -259,8 +259,7 @@ isolated function presenceOf(http:Client api, string apiVersion, string accessTo
 public isolated function buildPostPayload(ShareCommand command) returns json {
     map<json> body = {
         author: command.authorUrn,
-        commentary: command.kind == types:OWN_POST ? ownPostText(command.commentary ?: "")
-            : escapeLittleText(command.commentary ?: ""),
+        commentary: withMentions(command.commentary ?: "", command.mentions, command.kind == types:OWN_POST),
         visibility: "PUBLIC",
         distribution: {feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: []},
         lifecycleState: "PUBLISHED",
@@ -319,6 +318,37 @@ public isolated function ownPostText(string text) returns string {
     }
     return out + escapeLittleText(text.substring(done));
 }
+
+# Text in little text format with its mention tokens written as LinkedIn mentions. Each token whose ref is in
+# `targets` becomes `@[<name>](<urn>)`; any other token is its label, escaped. Everything between tokens goes through
+# `ownPostText` (own posts: hashtags) or `escapeLittleText` (repost thoughts), so a `@[..](urn:..)` the employee
+# typed is escaped and never becomes a mention.
+#
+# + text - Text with mention tokens
+# + targets - Resolved mentions by token ref
+# + hashtags - True for an own post (`#tags` become hashtags)
+# + return - Little text
+public isolated function withMentions(string text, map<MentionTarget> targets, boolean hashtags = false)
+        returns string {
+    string out = "";
+    int cursor = 0;
+    foreach types:MentionToken token in types:mentionTokens(text) {
+        string plain = text.substring(cursor, token.startIndex);
+        out += hashtags ? ownPostText(plain) : escapeLittleText(plain);
+        MentionTarget? target = targets[token.ref];
+        string? name = target is MentionTarget ? types:trimToNil(target.name) : ();
+        if target is MentionTarget && name is string && MENTION_URN.isFullMatch(target.urn) {
+            out += string `@[${escapeLittleText(name)}](${target.urn})`;
+        } else {
+            out += escapeLittleText(token.label);
+        }
+        cursor = token.endIndex;
+    }
+    string rest = text.substring(cursor);
+    return out + (hashtags ? ownPostText(rest) : escapeLittleText(rest));
+}
+
+final regexp:RegExp MENTION_URN = re `urn:li:(?:person|organization):[A-Za-z0-9_\-]{1,64}`;
 
 # A hashtag in an own post: `#` then letters or digits, at the start of the text or after whitespace.
 final regexp:RegExp HASHTAG = re `(?:^|\s)#[\p{L}\p{N}]+`;

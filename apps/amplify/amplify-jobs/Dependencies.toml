@@ -428,7 +428,7 @@ version = "1.7.0"
 [[package]]
 org = "wso2"
 name = "amplify_common"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
 	{org = "ballerina", name = "crypto"},
 	{org = "ballerina", name = "file"},

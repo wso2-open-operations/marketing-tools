@@ -245,6 +245,7 @@ isolated class MemStore {
     private final map<sharing:ShareRequest> shares = {};
     private final map<sharing:Engagement> engagements = {};
     private final map<connection:LinkedInConnection> connections = {};
+    private final map<connection:MentionableMember> taggable = {};
     private final map<connection:StoredToken> tokens = {};
     private final map<types:LedgerEntry> ledger = {};
     private final map<types:RemovalReason> invalidEngagements = {};
@@ -515,6 +516,26 @@ isolated class MemStore {
     isolated function connection(types:EmployeeId employeeId) returns connection:LinkedInConnection|error? {
         lock {
             return self.connections[employeeId].clone();
+        }
+    }
+
+    isolated function mentionables(types:EmployeeId[] employeeIds) returns connection:MentionableMember[]|error {
+        lock {
+            connection:MentionableMember[] found = [];
+            foreach string id in employeeIds.clone() {
+                connection:MentionableMember? m = self.taggable[id];
+                if m is connection:MentionableMember {
+                    found.push(m.clone());
+                }
+            }
+            return found.clone();
+        }
+    }
+
+    # A colleague who allows tagging and is linked.
+    isolated function putTaggable(connection:MentionableMember m) {
+        lock {
+            self.taggable[m.employeeId] = m.clone();
         }
     }
 

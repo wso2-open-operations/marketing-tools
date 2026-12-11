@@ -110,6 +110,8 @@ configurations:
       value: "location"
     - name: BAL_CONFIG_VAR_HRENTITYLOCATIONFALLBACKFIELD
       value: "company"
+    - name: BAL_CONFIG_VAR_LINKEDINORGNAME
+      value: ""
     - name: BAL_CONFIG_VAR_LINKEDINCLIENTID
       value: ""
     - name: BAL_CONFIG_VAR_LINKEDINCLIENTSECRET

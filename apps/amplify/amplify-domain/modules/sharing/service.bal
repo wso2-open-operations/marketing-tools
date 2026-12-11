@@ -151,16 +151,18 @@ public isolated function validOwnPostText(string raw, OwnPostRules rules) return
     if text is () {
         return types:domainError(types:ERR_POST_TEXT_REQUIRED, "Write your post first");
     }
-    if text.length() > COMMENTARY_MAX_LENGTH {
+    // Tags count as the names readers see, not the tokens behind them (ADR-052).
+    string shown = types:visibleText(text);
+    if shown.length() > COMMENTARY_MAX_LENGTH {
         return types:domainError(types:ERR_POST_TEXT_TOO_LONG,
                 string `Your post must be at most ${COMMENTARY_MAX_LENGTH} characters`);
     }
-    if rules.minLength > 0 && text.length() < rules.minLength {
+    if rules.minLength > 0 && shown.length() < rules.minLength {
         return types:domainError(types:ERR_POST_TEXT_TOO_SHORT,
                 string `Write at least ${rules.minLength} characters`);
     }
     string? required = types:trimToNil(rules.requiredText);
-    if required is string && !types:lowerCase(text).includes(types:lowerCase(required)) {
+    if required is string && !types:lowerCase(shown).includes(types:lowerCase(required)) {
         return types:domainError(types:ERR_POST_TEXT_MISSING_REQUIRED, string `Include ${required} in your post`);
     }
     return text;
@@ -384,7 +386,7 @@ isolated function validCommentary(types:ShareKind kind, string? raw, CampaignSna
         if commentary is () {
             return types:domainError(types:ERR_COMMENTARY_REQUIRED, "Add your thoughts, or choose a plain repost");
         }
-        if commentary.length() > COMMENTARY_MAX_LENGTH {
+        if types:visibleText(commentary).length() > COMMENTARY_MAX_LENGTH {
             return types:domainError(types:ERR_COMMENTARY_TOO_LONG,
                     string `Your thoughts must be at most ${COMMENTARY_MAX_LENGTH} characters`);
         }
@@ -417,7 +419,9 @@ public isolated function ownWordCount(string thoughts, CampaignSnapshot campaign
     int own = 0;
     // Whole `#tag` and `@name` tokens go first: their text isn't the employee's thoughts. In the post, a hashtag's
     // word still counts as the post's (wordsOf drops only the `#`), so `Choreo Labs` stays copied after `#ChoreoLabs`.
-    foreach string word in wordsOf(re `[#@]\S*`.replaceAll(thoughts, " ")).keys() {
+    // A tag is someone's name, not the employee's words: tokens go first, whole.
+    string untagged = re `@\[[^\[\]\r\n]{1,100}\]\(amplify:[^)\s]{1,300}\)`.replaceAll(thoughts, " ");
+    foreach string word in wordsOf(re `[#@]\S*`.replaceAll(untagged, " ")).keys() {
         if !post.hasKey(word) {
             own += 1;
         }

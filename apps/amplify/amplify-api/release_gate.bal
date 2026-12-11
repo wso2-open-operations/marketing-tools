@@ -38,6 +38,8 @@ final readonly & string[][] PHASE3_ROUTES = [
     ["po", "settings"], // PO business settings (phase 3)
     ["own-posts"], // write your own post (phase 3, ADR-051)
     ["me", "own-posts"], // your own posts (phase 3, ADR-051)
+    ["me", "mention-consent"], // tagging consent (ADR-052)
+    ["mentions"], // who can be tagged (ADR-052)
     ["point-values"] // point values for employees (phase 3)
 ];
 

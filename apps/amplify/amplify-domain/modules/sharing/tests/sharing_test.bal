@@ -464,3 +464,22 @@ function ownPostEngagementIsOnThePostItself() returns error? {
     test:assertEquals(result.engagement.campaignId, ());
     test:assertEquals(result.request.commentary, ());
 }
+
+@test:Config
+function tagsCountAsTheNamesReadersSee() {
+    // The token is long; the name is what counts toward the length and the minimum.
+    string tagged = "Great launch with @[Jane Perera](amplify:person:0192f0e0-0000-7000-8000-00000000abcd) #ChoreoLabs";
+    string|types:DomainError ok = validOwnPostText(tagged, OWN_RULES);
+    test:assertEquals(ok, tagged, "the token is kept for amplify-jobs");
+    OwnPostRules strict = {weeklyLimit: 2, minLength: 60, requiredText: ""};
+    test:assertTrue(validOwnPostText(tagged, strict) is types:DomainError,
+            "the visible text is under 60 characters even though the raw text is not");
+    OwnPostRules needsName = {weeklyLimit: 2, minLength: 0, requiredText: "jane perera"};
+    test:assertEquals(validOwnPostText(tagged, needsName), tagged, "required text matches the visible name");
+}
+
+@test:Config
+function aTagIsNotTheEmployeesOwnWords() {
+    test:assertEquals(ownWordCount("Proud of our team @[Jane Perera](amplify:person:x1)", INTEGRATOR), 4,
+            "the tagged name and the token add no words");
+}
