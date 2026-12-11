@@ -154,8 +154,12 @@ service /people/graphql on jwksListener {
             return ok({errors: [{message: "Cannot query field \"houseId\" on type \"Employee\"."}], data: ()});
         }
         // An HR Entity without the configured location field refuses a query that names it.
-        if mode == "nolocation" && query is string && query.includes("workLocation") {
-            return ok({errors: [{message: "Cannot query field \"workLocation\" on type \"Employee\"."}], data: ()});
+        if mode == "nolocation" && query is string && query.includes(" location") {
+            return ok({errors: [{message: "Cannot query field \"location\" on type \"Employee\"."}], data: ()});
+        }
+        // An old HR Entity with neither: refuses house and the location field alike.
+        if mode == "nohouse_nolocation" && (asksHouse || (query is string && query.includes(" location"))) {
+            return ok({errors: [{message: "Cannot query field on type \"Employee\"."}], data: ()});
         }
         if mode == "nohouse400" && asksHouse {
             http:Response res = new;
@@ -170,10 +174,15 @@ service /people/graphql on jwksListener {
             'limit = l is int ? l : 1000;
             offset = o is int ? o : 0;
         }
+        // Like a GraphQL service, a field comes back only when the query names it.
+        boolean asksLocation = query is string && query.includes(" location");
+        boolean asksCompany = query is string && query.includes(" company");
         json[] rows = from string m in RIVERS
             select {workEmail: m.toUpperAscii(), firstName: "R", lastName: m.substring(0, 4), department: "Rivers", subTeam: (), businessUnit: "Water",
-                workLocation: "Colombo"};
-        rows.push({workEmail: "rv-noteam@wso2.com", firstName: "N", department: (), subTeam: (), businessUnit: "Land"});
+                location: asksLocation ? "Colombo" : (), company: asksCompany ? "WSO2 Lanka" : ()};
+        // No work location: grouped by company instead.
+        rows.push({workEmail: "rv-noteam@wso2.com", firstName: "N", department: (), subTeam: (), businessUnit: "Land",
+            location: asksLocation ? "  " : (), company: asksCompany ? "WSO2 Inc" : ()});
         int end = int:min(offset + 'limit, rows.length());
         json[] page = offset >= rows.length() ? [] : rows.slice(offset, end);
         return ok({data: {employees: page}});

@@ -39,10 +39,12 @@ function testAnHrEntityWithoutHouseStillGivesTheDirectory() returns error? {
         _ = takeDirectoryFetches();
         DirectoryIndex index = check fetchDirectory(());
         test:assertEquals(takeDirectoryFetches(), 3,
-                mode + ": asked with house and location, then without location, then without house");
+                mode + ": asked with house and location, then without location, then with location but without house");
         test:assertEquals(index.total, 4, mode + ": every employee is read");
         test:assertTrue(index.teamOf["rv-a@wso2.com"] is string, mode + ": teams still come");
         test:assertEquals(index.houseMembers.length(), 0, mode + ": just no house");
+        test:assertEquals(index.locationOf["rv-a@wso2.com"], "Colombo",
+                mode + ": a refusal over house keeps the location (staging showed everyone under Other)");
     }
     setDirectory("ok");
 }
@@ -72,9 +74,10 @@ function testAnEntityEmployeeWithAHouseFeedsTheIndex() returns error? {
 
 @test:Config {groups: ["reads"]}
 function testTheQueryAsksForTheConfiguredLocationField() {
-    test:assertTrue(employeesQuery(true, true).includes("houseId house workLocation"));
-    test:assertFalse(employeesQuery(true, false).includes("workLocation"));
-    test:assertEquals(locationField(), "workLocation", "the default, as the people-app directory names it");
+    test:assertTrue(employeesQuery(true, true).includes("houseId house location company"));
+    test:assertFalse(employeesQuery(true, false).includes("location"));
+    test:assertEquals(locationField(), "location", "the HR Entity's work location");
+    test:assertEquals(locationFields(), ["location", "company"], "company is the fallback");
 }
 
 @test:Config {groups: ["reads"]}
@@ -82,7 +85,7 @@ function testTheDirectoryCarriesLocationsAndSurvivesAServiceWithoutTheField() re
     setDirectory("ok");
     DirectoryIndex index = check fetchDirectory(());
     test:assertEquals(index.locationOf["rv-a@wso2.com"], "Colombo");
-    test:assertEquals(index.locationOf["rv-noteam@wso2.com"], (), "no location is left out");
+    test:assertEquals(index.locationOf["rv-noteam@wso2.com"], "WSO2 Inc", "a blank location falls back to company");
 
     setDirectory("nolocation");
     _ = takeDirectoryFetches();
@@ -90,4 +93,35 @@ function testTheDirectoryCarriesLocationsAndSurvivesAServiceWithoutTheField() re
     test:assertEquals(takeDirectoryFetches(), 2, "asked with location, then once without");
     test:assertEquals(without.total, 4, "every employee is still read");
     setDirectory("ok");
+}
+
+@test:Config {groups: ["reads"]}
+function testAServiceWithNeitherFieldGivesTheDirectoryWithoutBoth() returns error? {
+    setDirectory("nohouse_nolocation");
+    _ = takeDirectoryFetches();
+    DirectoryIndex index = check fetchDirectory(());
+    test:assertEquals(takeDirectoryFetches(), 4, "both, without location, without house, then without either");
+    test:assertEquals(index.total, 4, "every employee is still read");
+    test:assertEquals(index.locationOf.length(), 0, "no location");
+    test:assertEquals(index.houseMembers.length(), 0, "no house");
+    setDirectory("ok");
+}
+
+@test:Config {groups: ["reads"]}
+function testALocationIsReadUnderAnyFieldNameAndOnlyAsText() returns error? {
+    json rows = [
+        {workEmail: "a@wso2.com", officeLocation: " Colombo ", location: "ignored"},
+        {workEmail: "b@wso2.com", officeLocation: "   ", company: " WSO2 Lanka "},
+        {workEmail: "c@wso2.com", officeLocation: {name: "Remote"}},
+        {workEmail: "d@wso2.com", location: {city: "Kandy"}, company: "WSO2 Inc"},
+        {workEmail: "e@wso2.com", location: "Colombo", company: "WSO2 Lanka"}
+    ];
+    DirectoryRecord[] records = check rows.cloneWithType();
+    test:assertEquals(locationIn(records[0], ["officeLocation"]), "Colombo", "a configured name other than location");
+    test:assertEquals(locationIn(records[1], ["officeLocation"]), "", "blank is no location");
+    test:assertEquals(locationIn(records[1], ["officeLocation", "company"]), "WSO2 Lanka", "blank falls back");
+    test:assertEquals(locationIn(records[2], ["officeLocation"]), "", "not text is no location");
+    test:assertEquals(locationIn(records[3]), "WSO2 Inc", "a location that isn't text falls back to company");
+    test:assertEquals(locationIn(records[4]), "Colombo", "location wins over company");
+    test:assertEquals(locationIn(records[0], []), "", "no field configured");
 }
