@@ -268,6 +268,27 @@ isolated function coinsVerifyDb() returns postgresql:Client|error {
     }
 }
 
+isolated postgresql:Client? deletionCheckClientDb = ();
+
+# Dedicated single-connection client for the deletion check (ADR-053). Its own session, so the Coins lock it takes
+# excludes the conversion and the pre-coin verification (a session advisory lock is re-entrant within one session).
+#
+# + return - The client, or an error when not configured
+isolated function deletionCheckDb() returns postgresql:Client|error {
+    lock {
+        postgresql:Client? existing = deletionCheckClientDb;
+        if existing is postgresql:Client {
+            return existing;
+        }
+        if dbHost == "" {
+            return error("Database is not configured");
+        }
+        postgresql:Client created = check store:newClient(dbConfig(maxOpenConnections = 1, maxConnectionLifeTime = 0));
+        deletionCheckClientDb = created;
+        return created;
+    }
+}
+
 # Writes a run-level audit row (an engagement sync, a Coins conversion) in its own transaction. A failed write is
 # logged, not returned: the run already happened.
 #
