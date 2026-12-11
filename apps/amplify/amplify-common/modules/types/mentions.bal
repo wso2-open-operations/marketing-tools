@@ -39,6 +39,9 @@ public type MentionToken record {|
     int endIndex;
 |};
 
+# Longest label a mention token carries (`MENTION_TOKEN`).
+public const int MENTION_LABEL_MAX_LENGTH = 100;
+
 final regexp:RegExp MENTION_TOKEN =
     re `@\[([^\[\]\r\n]{1,100})\]\(amplify:(person:[A-Za-z0-9._@+\-]{1,255}|org)\)`;
 
@@ -81,3 +84,36 @@ public isolated function visibleText(string text) returns string {
 # + return - The employee id, or `()` for the company page
 public isolated function mentionedEmployee(string ref) returns string? =>
     ref.startsWith(MENTION_PERSON + ":") ? ref.substring(MENTION_PERSON.length() + 1) : ();
+
+# A name as a mention token's label: brackets and line breaks (which a label can't hold) become spaces, runs of
+# spaces one, at most `MENTION_LABEL_MAX_LENGTH` characters.
+#
+# + name - Name
+# + return - The label, or `()` when nothing is left
+public isolated function mentionLabel(string name) returns string? {
+    string clean = re `\s+`.replaceAll(re `[\[\]\r\n]`.replaceAll(name, " "), " ").trim();
+    if clean.length() > MENTION_LABEL_MAX_LENGTH {
+        clean = clean.substring(0, MENTION_LABEL_MAX_LENGTH).trim();
+    }
+    return clean == "" ? () : clean;
+}
+
+# Text with each mention token's label replaced by the name it will be published with, so length and wording rules
+# check what readers will see. A token whose ref has no name in `names` keeps its label.
+#
+# + text - Text with mention tokens
+# + names - Published name by token ref
+# + return - The text with those labels
+public isolated function withMentionLabels(string text, map<string> names) returns string {
+    string out = "";
+    int cursor = 0;
+    foreach MentionToken token in mentionTokens(text) {
+        string? named = names[token.ref];
+        string? label = named is string ? mentionLabel(named) : ();
+        out += text.substring(cursor, token.startIndex);
+        out += label is string ? string `@[${label}](amplify:${token.ref})` : text.substring(token.startIndex,
+                token.endIndex);
+        cursor = token.endIndex;
+    }
+    return out + text.substring(cursor);
+}

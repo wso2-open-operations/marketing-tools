@@ -41,3 +41,25 @@ function visibleTextShowsTheLabels() {
             "Hi Jane Perera, see #ChoreoLabs");
     test:assertEquals(visibleText("no tags"), "no tags");
 }
+
+@test:Config
+function aNameBecomesAValidLabel() {
+    test:assertEquals(mentionLabel("  Jane [JP]\nPerera "), "Jane JP Perera");
+    test:assertEquals(mentionLabel(" [] "), ());
+    string long = "";
+    foreach int _ in 0 ..< 101 {
+        long += "a";
+    }
+    string? label = mentionLabel(long);
+    test:assertEquals(label is string ? label.length() : 0, MENTION_LABEL_MAX_LENGTH);
+    test:assertEquals(mentionTokens(string `@[${label ?: ""}](amplify:person:e)`).length(), 1,
+            "a 101-character name still makes a token");
+}
+
+@test:Config
+function labelsBecomeThePublishedNames() {
+    string text = "Hi @[Choreo](amplify:person:emp-1) and @[Sam](amplify:person:emp-2) @[x](amplify:org)";
+    test:assertEquals(withMentionLabels(text, {"person:emp-1": "Jane Perera", "org": "Choreo Labs"}),
+            "Hi @[Jane Perera](amplify:person:emp-1) and @[Sam](amplify:person:emp-2) @[Choreo Labs](amplify:org)");
+    test:assertEquals(visibleText(withMentionLabels(text, {"person:emp-1": "Jane Perera"})), "Hi Jane Perera and Sam x");
+}

@@ -42,3 +42,17 @@ function tagsResolveOnlyForColleaguesWhoStillAllowIt() returns error? {
     test:assertEquals((check mentionTargets(w.mem, (), "Choreo Labs", "urn:li:organization:1477")).length(), 0);
     test:assertEquals((check mentionTargets(w.mem, "no tags", "Choreo Labs", "urn:li:organization:1477")).length(), 0);
 }
+
+// A tag never fails the post: when the lookup fails, people are written as their names; the page is still linked.
+@test:Config
+function tagLookupFailurePostsPlainNames() returns error? {
+    World w = harness();
+    w.mem.putTaggable({employeeId: "emp-jane", memberUrn: "urn:li:person:jane1", displayName: "Jane Perera",
+        memberName: ()});
+    w.mem.failTaggable();
+    string text = "Thanks @[Jane Perera](amplify:person:emp-jane) and @[Choreo Labs](amplify:org)";
+    map<linkedin:MentionTarget> targets = check mentionTargets(w.mem, text, "Choreo Labs", "urn:li:organization:1477");
+    test:assertEquals(targets, {"org": {name: "Choreo Labs", urn: "urn:li:organization:1477"}});
+    test:assertEquals(linkedin:withMentions(text, targets, true),
+            "Thanks Jane Perera and @[Choreo Labs](urn:li:organization:1477)");
+}

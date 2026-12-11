@@ -26,8 +26,8 @@ final auth:Principal & readonly TAGGER = {employeeId: "e-tagger", email: "t@exam
 @test:Config
 function textWithoutTagsNeedsNoCheck() returns error? {
     test:assertEquals(check checkMentions(TAGGER, (), ()), ());
-    test:assertEquals(check checkMentions(TAGGER, "No tags, just #ChoreoLabs and @someone", ()), (),
-            "a bare @name is plain text, not a tag");
+    test:assertEquals(check checkMentions(TAGGER, "No tags, just #ChoreoLabs and @someone", ()),
+            "No tags, just #ChoreoLabs and @someone", "a bare @name is plain text, not a tag: the text as sent");
 }
 
 @test:Config
@@ -36,7 +36,7 @@ function moreThanFiveTagsIsRefusedBeforeAnyLookup() returns error? {
     foreach int i in 1 ... 6 {
         text += string `@[P${i}](amplify:person:emp-${i}) `;
     }
-    http:UnprocessableEntity? refused = check checkMentions(TAGGER, text, "corr-1");
+    string?|http:UnprocessableEntity refused = check checkMentions(TAGGER, text, "corr-1");
     test:assertTrue(refused is http:UnprocessableEntity);
     if refused is http:UnprocessableEntity {
         json body = refused?.body.toJson();

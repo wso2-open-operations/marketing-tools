@@ -48,3 +48,16 @@ function aRepostCarriesTheMentions() returns error? {
         targetUrn: "urn:li:share:1", commentary: "Great work @[Jane](amplify:person:emp-1) #team", mentions: JANE});
     test:assertEquals(check body.commentary, "Great work @[Jane Perera](urn:li:person:abc123) \\#team");
 }
+
+// Right after a tag, `#` follows the name (readers see `Jane Perera#Choreo`): not a hashtag. After a space it is.
+@test:Config
+function aHashRightAfterATagIsNotAHashtag() {
+    test:assertEquals(withMentions("@[Jane](amplify:person:emp-1)#Choreo", JANE, true),
+            "@[Jane Perera](urn:li:person:abc123)\\#Choreo");
+    test:assertEquals(withMentions("@[Jane](amplify:person:emp-1)##Choreo and #Labs", JANE, true),
+            "@[Jane Perera](urn:li:person:abc123)\\#\\#Choreo and {hashtag|\\#|Labs}");
+    test:assertEquals(withMentions("@[Jane](amplify:person:emp-1) #Choreo", JANE, true),
+            "@[Jane Perera](urn:li:person:abc123) {hashtag|\\#|Choreo}");
+    test:assertEquals(withMentions("#Team @[Jane](amplify:person:emp-1)", JANE, true),
+            "{hashtag|\\#|Team} @[Jane Perera](urn:li:person:abc123)", "a hashtag before any tag still works");
+}

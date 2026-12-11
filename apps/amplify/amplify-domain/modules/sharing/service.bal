@@ -153,7 +153,7 @@ public isolated function validOwnPostText(string raw, OwnPostRules rules) return
     }
     // Tags count as the names readers see, not the tokens behind them (ADR-052).
     string shown = types:visibleText(text);
-    if shown.length() > COMMENTARY_MAX_LENGTH {
+    if shown.length() > COMMENTARY_MAX_LENGTH || text.length() > STORED_TEXT_MAX_LENGTH {
         return types:domainError(types:ERR_POST_TEXT_TOO_LONG,
                 string `Your post must be at most ${COMMENTARY_MAX_LENGTH} characters`);
     }
@@ -386,7 +386,8 @@ isolated function validCommentary(types:ShareKind kind, string? raw, CampaignSna
         if commentary is () {
             return types:domainError(types:ERR_COMMENTARY_REQUIRED, "Add your thoughts, or choose a plain repost");
         }
-        if types:visibleText(commentary).length() > COMMENTARY_MAX_LENGTH {
+        if types:visibleText(commentary).length() > COMMENTARY_MAX_LENGTH
+                || commentary.length() > STORED_TEXT_MAX_LENGTH {
             return types:domainError(types:ERR_COMMENTARY_TOO_LONG,
                     string `Your thoughts must be at most ${COMMENTARY_MAX_LENGTH} characters`);
         }

@@ -246,6 +246,7 @@ isolated class MemStore {
     private final map<sharing:Engagement> engagements = {};
     private final map<connection:LinkedInConnection> connections = {};
     private final map<connection:MentionableMember> taggable = {};
+    private boolean taggableDown = false;
     private final map<connection:StoredToken> tokens = {};
     private final map<types:LedgerEntry> ledger = {};
     private final map<types:RemovalReason> invalidEngagements = {};
@@ -521,6 +522,9 @@ isolated class MemStore {
 
     isolated function mentionables(types:EmployeeId[] employeeIds) returns connection:MentionableMember[]|error {
         lock {
+            if self.taggableDown {
+                return error("tag lookup down");
+            }
             connection:MentionableMember[] found = [];
             foreach string id in employeeIds.clone() {
                 connection:MentionableMember? m = self.taggable[id];
@@ -533,6 +537,13 @@ isolated class MemStore {
     }
 
     # A colleague who allows tagging and is linked.
+    # Makes the tag lookup fail.
+    isolated function failTaggable() {
+        lock {
+            self.taggableDown = true;
+        }
+    }
+
     isolated function putTaggable(connection:MentionableMember m) {
         lock {
             self.taggable[m.employeeId] = m.clone();

@@ -460,9 +460,9 @@ isolated function requestShare(auth:Principal p, string? correlationId, string i
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
-        http:UnprocessableEntity? badTag = check checkMentions(p, body.commentary, correlationId);
-        if badTag is http:UnprocessableEntity {
-            return badTag;
+        string?|http:UnprocessableEntity commentary = check checkMentions(p, body.commentary, correlationId);
+        if commentary is http:UnprocessableEntity {
+            return commentary;
         }
         sharing:ShareRequest request = check sharing:requestShare(check shareRepository(actor),
                 {
@@ -474,7 +474,7 @@ isolated function requestShare(auth:Principal p, string? correlationId, string i
                     summary: c.summary
                 },
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, kind, commentary: body.commentary}, now, commentaryMinOwnWords);
+                {employeeId: p.employeeId, kind, commentary}, now, commentaryMinOwnWords);
         return <http:Accepted>{body: shareDto(request)};
     } on fail error e {
         return failure(e, correlationId, "Request share");
@@ -502,9 +502,9 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
-        http:UnprocessableEntity? badTag = check checkMentions(p, body.text, correlationId);
-        if badTag is http:UnprocessableEntity {
-            return badTag;
+        string?|http:UnprocessableEntity tagged = check checkMentions(p, body.text, correlationId);
+        if tagged is http:UnprocessableEntity {
+            return tagged;
         }
         OwnPostPhotoBody[]? many = body.photos;
         OwnPostPhotoBody? one = body.photo;
@@ -521,7 +521,7 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
             select {imageUrn: ph.linkedinImageUrn, altText: ph.altText};
         sharing:ShareRequest request = check sharing:requestOwnPost(check shareRepository(actor),
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, text: body.text, photos}, ownPostRules(settings), now);
+                {employeeId: p.employeeId, text: tagged ?: body.text, photos}, ownPostRules(settings), now);
         return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
         if e is sharing:OwnPostLockBusy {

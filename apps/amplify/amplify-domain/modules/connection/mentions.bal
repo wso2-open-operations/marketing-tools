@@ -29,6 +29,11 @@ import ballerinax/postgresql;
 # Most suggestions one search returns.
 public const int MENTION_SUGGESTION_LIMIT = 8;
 
+# Audit action for a tagging decision.
+public const string MENTION_CONSENT_CHANGED = "MentionConsentChanged";
+
+const string MENTION_CONSENT_TABLE = "connection.mention_consent";
+
 # An employee's tagging decision. `allowed` is false and `version` 0 when they never decided (opt-in).
 public type MentionConsent record {|
     # Lets colleagues tag them
@@ -85,16 +90,38 @@ public isolated function mentionConsentOf(postgresql:Client db, types:EmployeeId
     return row;
 }
 
-# Records an employee's tagging decision. `expectedVersion` is the version they read (0 = no row yet); a different
-# stored version is `VERSION_CONFLICT`. `()` skips the check (the last decision wins).
+# Records an employee's tagging decision and its audit row in one transaction. `expectedVersion` is the version they
+# read (0 = no row yet); a different stored version is `VERSION_CONFLICT`. `()` skips the check (the last decision
+# wins).
 #
 # + db - Client
 # + employeeId - Employee
 # + allowed - Lets colleagues tag them
 # + expectedVersion - Version read, or `()`
 # + now - Decision time
+# + actor - Who decided, for the audit row
 # + return - The stored decision, a `VERSION_CONFLICT` domain error, or an error
 public isolated function setMentionConsent(postgresql:Client db, types:EmployeeId employeeId, boolean allowed,
+        int? expectedVersion, time:Utc now, store:Actor actor = store:SYSTEM) returns MentionConsent|error {
+    final readonly & store:Actor who = actor.cloneReadOnly();
+    final time:Utc at = now;
+    return (check store:inTransactionValue(isolated function () returns MentionConsent|error =>
+            setMentionConsentTx(db, employeeId, allowed, expectedVersion, at, who))).ensureType();
+}
+
+isolated function setMentionConsentTx(postgresql:Client db, types:EmployeeId employeeId, boolean allowed,
+        int? expectedVersion, time:Utc now, store:Actor actor) returns MentionConsent|error {
+    MentionConsent stored;
+    transaction {
+        stored = check writeMentionConsent(db, employeeId, allowed, expectedVersion, now);
+        check store:writeAudit(db, store:auditOf(actor, MENTION_CONSENT_CHANGED, MENTION_CONSENT_TABLE, employeeId,
+                {allowed: stored.allowed, version: stored.version}));
+        check commit;
+    }
+    return stored;
+}
+
+isolated function writeMentionConsent(postgresql:Client db, types:EmployeeId employeeId, boolean allowed,
         int? expectedVersion, time:Utc now) returns MentionConsent|error {
     MentionConsentRow|error row;
     if expectedVersion is int && expectedVersion > 0 {

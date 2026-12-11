@@ -26,18 +26,23 @@ one-wso2 #574 (BechtelCanDoIt) informed this design; this is a separate, consent
    name). `GET /mentions?q=` returns names and teams only, never a LinkedIn id or an email.
 3. **Tokens, not URNs, in stored text.** The portal writes a tag as `@[<label>](amplify:person:<employeeId>)` or
    `@[<label>](amplify:org)`. amplify-api checks every tag on submit: at most 5 (`TOO_MANY_MENTIONS`), each allowed
-   (`MENTION_NOT_ALLOWED`, naming who). Lengths, the minimum and the required text count the visible names, not the
-   tokens; a tag is never counted as the employee's own words.
+   (`MENTION_NOT_ALLOWED`, naming who). Each tag's label is then replaced by the name it will be published with, so
+   lengths, the minimum and the required text count the names readers will see, not the tokens or a typed label; a
+   tag is never counted as the employee's own words. The 3000 limit is on that visible text; the stored text may be
+   longer by the tokens (V037 widens `sharing_share_request.commentary` to 5000).
 4. **Resolved again at publish.** amplify-jobs looks the tags up again right before the LinkedIn call. A tag that
    can no longer be made (consent withdrawn, link removed) is written as the plain name; the post never fails over a
-   tag. A member tag carries the LinkedIn name from connect (`connection_member_connection.member_name`, V037), which
+   tag, and a failed lookup writes every person tag as its name. Text right after a tag is not the start of a
+   hashtag (`Jane#Choreo` stays text). A member tag carries the LinkedIn name from connect (`connection_member_connection.member_name`, V037), which
    is what LinkedIn matches, else the directory name. Everything around the tags stays escaped, so a typed
    `@[x](urn:li:person:y)` is shown as text and can't forge a mention.
 
 ## Consequences
 
 - No mention without consent: the default is off, and the check runs at both submit and publish.
-- Queued text holds a tagged colleague's employee id and name until it is published or fails (both clear the text,
-  ADR-051); erasing the colleague deletes their consent, so a queued tag of them is then written as plain text.
+- Queued text holds a tagged colleague's employee id and name until it is published. An own post's text is also
+  cleared when it fails (ADR-051); a campaign repost's thoughts are kept after a failure, as before tagging, so they
+  keep the tagged colleague's id and name until the author is erased. Erasing the colleague deletes their consent,
+  so a queued tag of them is then written as plain text.
 - Erasure deletes the consent row; `member_name` goes with the connection row erasure already deletes.
 - Not supported: tagging people who never linked LinkedIn in Amplify, people outside WSO2, other companies' pages.

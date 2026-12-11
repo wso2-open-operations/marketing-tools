@@ -1906,7 +1906,7 @@ components:
       required: [kind]
       properties:
         kind: {$ref: "#/components/schemas/ShareKind"}
-        commentary: {type: string, maxLength: 3000, description: "Required for `*_COMMENTARY`, refused otherwise"}
+        commentary: {type: string, maxLength: 5000, description: "Required for `*_COMMENTARY`, refused otherwise. At most 3000 characters as readers see it (each tag counts as its name); the tag tokens may take the stored text past 3000"}
     Share:
       type: object
       required: [id, campaignId, kind, status, attempts, requestedAt]
@@ -1965,7 +1965,7 @@ components:
       additionalProperties: false
       required: [text]
       properties:
-        text: {type: string, description: "The post, plain text, at most 3000 characters once trimmed (counted in Unicode code points); `#tags` become LinkedIn hashtags"}
+        text: {type: string, description: "The post, plain text, at most 3000 characters as readers see it once trimmed (Unicode code points; each tag counts as its name); `#tags` become LinkedIn hashtags"}
         requestId: {type: string, minLength: 1, maxLength: 255, description: "Idempotency key for clients that can't send the `Idempotency-Key` header: one per post written, the same on every retry. The header wins when both are sent"}
         photos:
           type: array

@@ -517,7 +517,7 @@ isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c
         if commentary is () {
             return "commentary missing";
         }
-        if commentary.length() > sharing:COMMENTARY_MAX_LENGTH {
+        if tooLong(commentary) {
             return "commentary too long";
         }
     } else if commentary !is () {
@@ -525,6 +525,13 @@ isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c
     }
     return ();
 }
+
+# True when text is over LinkedIn's limit as readers see it (tags count as their names), or over what is stored.
+#
+# + text - Text with tag tokens
+# + return - True when too long
+isolated function tooLong(string text) returns boolean =>
+    types:visibleText(text).length() > sharing:COMMENTARY_MAX_LENGTH || text.length() > sharing:STORED_TEXT_MAX_LENGTH;
 
 # Why an own post's row can't be posted as it is (the worker's re-check, ADR-051): it must be the event's employee's
 # own post (it is found by id alone, and the connection used is the event's employee's), with no campaign and no
@@ -547,7 +554,7 @@ isolated function ownPostMismatch(sharing:ShareRequest share, types:EmployeeId e
     if text is () {
         return "own post text missing";
     }
-    if text.length() > sharing:COMMENTARY_MAX_LENGTH {
+    if tooLong(text) {
         return "own post text too long";
     }
     if share.photos.length() > linkedin:PHOTOS_MAX {
@@ -606,7 +613,7 @@ isolated function handleEngagementRecorded(HandlerContext ctx, events:Engagement
 
 # The LinkedIn mentions for the tags in a post's text: colleagues who can still be tagged, by their LinkedIn name and
 # member URN, and the company page when its LinkedIn name is configured. A tag missing from the result is written as
-# plain text.
+# plain text, and so is every person tag when the lookup fails.
 #
 # + st - Store
 # + text - The post's text or the repost's thoughts, with mention tokens
@@ -633,7 +640,16 @@ isolated function mentionTargets(Store st, string? text, string orgName, string 
             page = true;
         }
     }
-    foreach connection:MentionableMember m in check st.mentionables(ids) {
+    // A tag never fails the post (ADR-052): when the lookup fails, every person tag is written as their name.
+    connection:MentionableMember[] members = [];
+    connection:MentionableMember[]|error found = st.mentionables(ids);
+    if found is error {
+        log:printError("Could not look up who can be tagged; tags are posted as plain names", found,
+                tags = ids.length());
+    } else {
+        members = found;
+    }
+    foreach connection:MentionableMember m in members {
         string? name = connection:mentionName(m);
         if name is string {
             targets[types:MENTION_PERSON + ":" + m.employeeId] = {name, urn: m.memberUrn};

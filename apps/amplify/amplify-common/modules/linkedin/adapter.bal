@@ -334,7 +334,7 @@ public isolated function withMentions(string text, map<MentionTarget> targets, b
     int cursor = 0;
     foreach types:MentionToken token in types:mentionTokens(text) {
         string plain = text.substring(cursor, token.startIndex);
-        out += hashtags ? ownPostText(plain) : escapeLittleText(plain);
+        out += hashtags ? ownPostFragment(plain, cursor > 0) : escapeLittleText(plain);
         MentionTarget? target = targets[token.ref];
         string? name = target is MentionTarget ? types:trimToNil(target.name) : ();
         if target is MentionTarget && name is string && MENTION_URN.isFullMatch(target.urn) {
@@ -345,7 +345,28 @@ public isolated function withMentions(string text, map<MentionTarget> targets, b
         cursor = token.endIndex;
     }
     string rest = text.substring(cursor);
-    return out + (hashtags ? ownPostText(rest) : escapeLittleText(rest));
+    return out + (hashtags ? ownPostFragment(rest, cursor > 0) : escapeLittleText(rest));
+}
+
+# `ownPostText` for the text between tags. Right after a tag, a `#` follows the name (`Jane#Choreo`), not a space,
+# so it is not a hashtag: the leading `#`s are escaped and the rest is formatted as usual.
+#
+# + plain - Text between tags
+# + afterTag - True when a tag comes right before it
+# + return - Little text
+isolated function ownPostFragment(string plain, boolean afterTag) returns string {
+    if !afterTag {
+        return ownPostText(plain);
+    }
+    int hashes = 0;
+    while hashes < plain.length() && plain.substring(hashes, hashes + 1) == "#" {
+        hashes += 1;
+    }
+    string escaped = "";
+    foreach int _ in 0 ..< hashes {
+        escaped += "\\#";
+    }
+    return escaped + ownPostText(plain.substring(hashes));
 }
 
 final regexp:RegExp MENTION_URN = re `urn:li:(?:person|organization):[A-Za-z0-9_\-]{1,64}`;

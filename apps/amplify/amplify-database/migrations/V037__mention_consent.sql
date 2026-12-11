@@ -19,6 +19,8 @@
 --                               tagging is opt-in, off until the person turns it on in My Connections
 --   connection_member_connection.member_name  the person's name as LinkedIn gave it at connect (OIDC `name`), the
 --                               text a mention of them carries so LinkedIn links it
+--   sharing_share_request.commentary  stored text holds the tag tokens behind the names readers see, so it may be
+--                               longer than LinkedIn's 3000 characters; the 3000 limit is on the visible text
 -- Erasure deletes the consent row; member_name goes with the connection row it already deletes.
 
 CREATE TABLE connection_mention_consent (
@@ -31,6 +33,11 @@ CREATE TABLE connection_mention_consent (
 
 ALTER TABLE connection_member_connection
     ADD COLUMN member_name text CHECK (member_name IS NULL OR length(member_name) BETWEEN 1 AND 200);
+
+-- 3000 visible characters plus up to five tag tokens (sharing:STORED_TEXT_MAX_LENGTH). Widening: no row fails it.
+ALTER TABLE sharing_share_request
+    DROP CONSTRAINT sharing_share_request_commentary_check,
+    ADD CONSTRAINT sharing_share_request_commentary_check CHECK (length(commentary) <= 5000);
 
 -- V036's erasure, unchanged except that it also deletes the mention consent and reports how many it deleted.
 CREATE OR REPLACE FUNCTION identity_erase_employee(p_employee_id text, p_actor text, p_reason text)
@@ -85,7 +92,7 @@ BEGIN
        SET commentary = NULL, images = sharing_images_without_alt(images), image_alt_text = NULL
      WHERE employee_id = p_employee_id
        AND (commentary IS NOT NULL OR image_alt_text IS NOT NULL
-            OR jsonb_path_exists(images, '$[*] ? (exists(@.altText))'));
+            OR jsonb_path_exists(images, '$[*].altText'));
     GET DIAGNOSTICS v_commentary = ROW_COUNT;
     UPDATE sharing_engagement SET actor_member_urn = 'urn:li:person:erased'
         WHERE employee_id = p_employee_id AND actor_member_urn <> 'urn:li:person:erased';
