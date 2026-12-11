@@ -139,7 +139,10 @@ public isolated class PgConnectionRepository {
                         current_token_id = CAST(${tokenId} AS uuid), current_token_issued_on = CAST(${issuedOn} AS date),
                         access_expires_at = CAST(${store:ts(c.accessExpiresAt)} AS timestamptz), connected_at = CAST(${store:ts(c.connectedAt)} AS timestamptz),
                         revoked_at = CAST(${store:ts(c.revokedAt)} AS timestamptz), removed_at = CAST(${store:ts(c.removedAt)} AS timestamptz),
-                        last_reminded_at = CAST(${store:ts(c.lastRemindedAt)} AS timestamptz), version = ${c.version}
+                        last_reminded_at = CAST(${store:ts(c.lastRemindedAt)} AS timestamptz), version = ${c.version},
+                        -- Another LinkedIn account: its name comes from the new sign-in, never the old account (ADR-052).
+                        member_name = CASE WHEN prev.old_member_urn = ${c.memberUrn}
+                                           THEN connection_member_connection.member_name END
                     FROM prev
                     WHERE connection_member_connection.employee_id = prev.employee_id
                       AND connection_member_connection.provider = prev.provider

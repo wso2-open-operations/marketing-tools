@@ -1006,6 +1006,30 @@ service http:InterceptableService / on apiListener {
     resource function delete admin/linkedin\-page(http:RequestContext ctx) returns http:NoContent|ProblemResponse|error =>
         disconnectPage(check principalOf(ctx), cid(ctx));
 
+    # The caller's tagging decision: may colleagues tag them in Amplify posts (opt-in, ADR-052).
+    #
+    # + ctx - Request context
+    # + return - `{allowed, decidedAt, version}`, or problem details
+    resource function get me/mention\-consent(http:RequestContext ctx) returns http:Response|ProblemResponse|error =>
+        okJson(mentionConsent(check principalOf(ctx), cid(ctx)));
+
+    # Records the caller's tagging decision (audited).
+    #
+    # + ctx - Request context
+    # + body - `{allowed, version?}`
+    # + return - The stored decision, or problem details (409 `VERSION_CONFLICT`)
+    resource function put me/mention\-consent(http:RequestContext ctx, @http:Payload MentionConsentBody body)
+            returns http:Response|ProblemResponse|error =>
+        okJson(setMentionConsent(check principalOf(ctx), cid(ctx), body));
+
+    # Who the caller can tag: colleagues who allow it and are linked, and the company page (ADR-052).
+    #
+    # + ctx - Request context
+    # + q - Text after `@`, 1 to 50 characters
+    # + return - `{items}`, or problem details
+    resource function get mentions(http:RequestContext ctx, string? q) returns http:Response|ProblemResponse|error =>
+        okJson(mentionSuggestions(check principalOf(ctx), cid(ctx), q));
+
     # The caller's Reach connection (post analytics through the Community Management app).
     #
     # + ctx - Request context

@@ -264,6 +264,12 @@ isolated function completeConnect(auth:Principal p, string? correlationId, Conne
             token: connection:tokenRef(token),
             expiresInSeconds: grant.expiresInSeconds
         }, now, token);
+        // The LinkedIn name is what a tag of this person carries (ADR-052). Best effort, like the consent record.
+        error? named = saveMemberName(p.employeeId, profile.name);
+        if named is error {
+            log:printWarn("Could not keep the LinkedIn name for tags", errorKind = errorKind(named),
+                    correlationId = correlationId);
+        }
         // The consent record is best effort: the link itself is already stored, so a failure here must not
         // strand the person on an error page after LinkedIn.
         error? consentRecorded = recordConsent(p.employeeId, connection:CONSENTED, (), now);
@@ -454,6 +460,10 @@ isolated function requestShare(auth:Principal p, string? correlationId, string i
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
+        string?|http:UnprocessableEntity commentary = check checkMentions(p, body.commentary, correlationId);
+        if commentary is http:UnprocessableEntity {
+            return commentary;
+        }
         sharing:ShareRequest request = check sharing:requestShare(check shareRepository(actor),
                 {
                     id: c.id,
@@ -464,7 +474,7 @@ isolated function requestShare(auth:Principal p, string? correlationId, string i
                     summary: c.summary
                 },
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, kind, commentary: body.commentary}, now, commentaryMinOwnWords);
+                {employeeId: p.employeeId, kind, commentary}, now, commentaryMinOwnWords);
         return <http:Accepted>{body: shareDto(request)};
     } on fail error e {
         return failure(e, correlationId, "Request share");
@@ -492,6 +502,10 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
+        string?|http:UnprocessableEntity tagged = check checkMentions(p, body.text, correlationId);
+        if tagged is http:UnprocessableEntity {
+            return tagged;
+        }
         OwnPostPhotoBody[]? many = body.photos;
         OwnPostPhotoBody? one = body.photo;
         if many is OwnPostPhotoBody[] && one is OwnPostPhotoBody {
@@ -507,7 +521,7 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
             select {imageUrn: ph.linkedinImageUrn, altText: ph.altText};
         sharing:ShareRequest request = check sharing:requestOwnPost(check shareRepository(actor),
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, text: body.text, photos}, ownPostRules(settings), now);
+                {employeeId: p.employeeId, text: tagged ?: body.text, photos}, ownPostRules(settings), now);
         return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
         if e is sharing:OwnPostLockBusy {
