@@ -23,6 +23,7 @@
 
 import amplify_domain.store;
 
+import ballerina/sql;
 import ballerina/time;
 import ballerinax/postgresql;
 
@@ -774,6 +775,56 @@ public isolated function personPosts(postgresql:Client db, string employeeId) re
             isPriority: r.is_priority, opensAt: r.opens_at, closesAt: r.closes_at, reposts: r.plain,
             repostsWithCommentary: r.commented, points: r.points
         };
+}
+
+# One own post a person wrote in Amplify and Amplify published (ADR-051), for the person popup.
+public type PersonOwnPost record {|
+    # When it was published
+    time:Utc publishedAt;
+    # The post on LinkedIn (`activity_urn` of its `OWN_POST` engagement), `()` when not recorded
+    string? postUrn;
+    # Photos attached (V036 `images`)
+    int photoCount;
+|};
+
+# A person's published own posts that are still active (not deleted on LinkedIn, not removed by the PO), newest
+# first. Never the text: it is cleared once published.
+#
+# + db - Client
+# + employeeId - Employee id
+# + return - Posts, at most 200, or an error
+public isolated function personOwnPosts(postgresql:Client db, string employeeId) returns PersonOwnPost[]|error {
+    stream<record {|time:Utc occurred_at; string? activity_urn; int photo_count;|}, error?> rows = db->query(`
+        SELECT e.occurred_at, e.activity_urn, COALESCE(jsonb_array_length(r.images), 0)::int AS photo_count
+        FROM sharing_engagement_v e
+        LEFT JOIN sharing_share_request r ON r.engagement_id = e.id
+        WHERE e.status = 'ACTIVE' AND e.action = 'OWN_POST' AND e.employee_id = ${employeeId}
+        ORDER BY e.occurred_at DESC, e.id
+        LIMIT 200`);
+    return from var r in rows
+        select {publishedAt: r.occurred_at, postUrn: r.activity_urn, photoCount: r.photo_count};
+}
+
+# The LinkedIn post of each own-post engagement among `engagementIds` (the ledger rows of `OWN_POST` point to their
+# engagement), for the history's "Your post" link.
+#
+# + db - Client
+# + engagementIds - Engagement ids (uuids as text); others are ignored
+# + return - Engagement id -> post URN, only for `OWN_POST` engagements that recorded one
+public isolated function ownPostUrnsOf(postgresql:Client db, string[] engagementIds) returns map<string>|error {
+    map<string> found = {};
+    if engagementIds.length() == 0 {
+        return found;
+    }
+    stream<record {|string id; string activity_urn;|}, error?> rows = db->query(sql:queryConcat(`
+        SELECT id::text AS id, activity_urn FROM sharing_engagement
+        WHERE action = 'OWN_POST' AND activity_urn IS NOT NULL AND id::text IN (`,
+            sql:arrayFlattenQuery(engagementIds), `)`));
+    check from var r in rows
+        do {
+            found[r.id] = r.activity_urn;
+        };
+    return found;
 }
 
 # Points a person earned since the 1st of this month (UTC), from the ledger. Adjustments and reversals count, so it

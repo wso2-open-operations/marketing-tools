@@ -211,3 +211,33 @@ function testTopScopeSettingDefaultsToMonthAndAcceptsAll() {
     test:assertEquals(checkSettingChange(SETTING_TOP_SCOPE, "ALL"), ());
     test:assertTrue(checkSettingChange(SETTING_TOP_SCOPE, "WEEK") is [string, string]);
 }
+
+// Staging, 11 Dec: Celebrate's "This month" showed 0 and "Not ranked yet" after a +10 own post, because
+// `GET /me/points?period=YYYY-MM` read a stored month standing that is never written. The month is now ranked from
+// the same totals the Top amplifiers board uses.
+@test:Config
+function testThisMonthsStandingComesFromTheMonthlyTotals() returns error? {
+    seedMonth(THURSDAY, 60, currentStandingVersion());
+    recognition:Standing? mine = check standingFor("e1", "2026-10", 10, THURSDAY);
+    dropMonthlyCache();
+    test:assertTrue(mine is recognition:Standing, "the cached month's totals rank the caller");
+    if mine is recognition:Standing {
+        test:assertEquals([mine.totalPoints, mine.rank], [9, 1]);
+    }
+}
+
+@test:Config
+function testAPastMonthIsRankedFromThatMonthsTotalsAndNoPointsIsNotRanked() returns error? {
+    setMonthTotals([total("e1", 30), total("e2", 12), total("e3", 0)]);
+    recognition:Standing? second = check standingFor("e2", "2025-01", 10, THURSDAY);
+    recognition:Standing? none = check standingFor("e3", "2025-01", 10, THURSDAY);
+    recognition:Standing? absent = check standingFor("e9", "2025-01", 10, THURSDAY);
+    setMonthTotals(());
+    if second is recognition:Standing {
+        test:assertEquals([second.totalPoints, second.rank, second.pointsToNextRank], [12, 2, 18]);
+    } else {
+        test:assertFail("e2 has points in January");
+    }
+    test:assertEquals(none, (), "0 points this month: not ranked");
+    test:assertEquals(absent, (), "no points at all: not ranked");
+}

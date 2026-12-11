@@ -134,6 +134,18 @@ isolated function participationPeople() returns reporting:PersonParticipation[]|
 #
 # + employeeId - Employee id
 # + return - The person, their posts and the points they earned this month, `()` when Amplify has never seen the id, or an error
+isolated function ownPostUrnsOf(string[] engagementIds) returns map<string>|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check reporting:ownPostUrnsOf(check db(), engagementIds);
+    }
+}
+
+isolated function personOwnPosts(string employeeId) returns reporting:PersonOwnPost[]|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check reporting:personOwnPosts(check db(), employeeId);
+    }
+}
+
 isolated function personPosts(string employeeId) returns [reporting:PersonIdentity, reporting:PersonPost[], int]?|error {
     retry<resilience:TransientDbRetry> (dbReadRetries) {
         postgresql:Client pg = check db();

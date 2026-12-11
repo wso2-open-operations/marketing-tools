@@ -298,6 +298,13 @@ function testPersonBoardCountsOnePersonsPosts() returns error? {
     test:assertEquals((<json[]>check body.campaigns).length(), 2);
     test:assertEquals(check (<json[]>check body.campaigns)[0].closesAt, "2025-11-18T00:00:00Z");
     test:assertEquals(check body.pointsThisMonth, 20);
+    // Own posts written in Amplify (staging, 11 Dec: the popup said "No reposts yet" after a published own post).
+    test:assertEquals(check body.ownPostCount, 2);
+    test:assertEquals(check body.ownPosts, [
+        {publishedAt: "2026-12-11T06:22:36Z", linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:7400000000000000001",
+            photoCount: 2},
+        {publishedAt: "2026-12-01T09:00:00Z", linkedinUrl: (), photoCount: 0}
+    ], "a link only from a valid LinkedIn post id");
     test:assertEquals(check (<json[]>check body.campaigns)[0].points, 15);
     test:assertEquals(check body.byCategory, [{code: "PRODUCT", label: "Product", reposts: 1, repostsWithCommentary: 1, points: 15},
         {code: "EVENT", label: "Event", reposts: 0, repostsWithCommentary: 1, points: 10}]);

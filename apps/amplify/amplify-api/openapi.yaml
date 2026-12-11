@@ -2063,11 +2063,12 @@ components:
         status: {type: string, nullable: true, enum: [HELD, PAID, null]}
         paidAt: {type: string, format: date-time, nullable: true, description: "When the row became Coins (PAID only)"}
         coinReference: {type: string, nullable: true, description: "The CNV- reference of the Coins conversion that took the row (set while the transfer is in progress, kept once PAID; ADR-048)"}
-        verification: {type: string, nullable: true, enum: [VERIFIED, REMOVED, UNVERIFIABLE, PO_CLEARED, null], description: "Pre-coin verification (V027): VERIFIED the LinkedIn activity was there at verifiedAt; REMOVED it was gone and the row was reversed (\"No longer on LinkedIn\"); UNVERIFIABLE it could not be checked and the row is action required; PO_CLEARED a PO cleared it. Null: never checked (own posts, adjustments and reversals never are)"}
+        verification: {type: string, nullable: true, enum: [VERIFIED, REMOVED, UNVERIFIABLE, PO_CLEARED, null], description: "Pre-coin verification (V027): VERIFIED the LinkedIn activity was there at verifiedAt; REMOVED it was gone and the row was reversed (\"No longer on LinkedIn\"); UNVERIFIABLE it could not be checked and the row is action required; PO_CLEARED a PO cleared it. Null: not checked yet, or never checked (adjustments, reversals and own-post claims submitted as a link are not; own posts written in Amplify are checked like reposts)"}
         verifiedAt: {type: string, format: date-time, nullable: true, description: "When verification was last set"}
         verificationReason: {type: string, nullable: true, enum: [NO_TOKEN, TOKEN_EXPIRED, NOT_PERMITTED, NO_ACTIVITY, SOURCE_NOT_FOUND, MEMBER_ERASED, null], description: "UNVERIFIABLE only: why the row could not be checked"}
         removalReason: {type: string, nullable: true, enum: [DUPLICATE, NOT_A_REAL_REPOST, SPAM, OTHER, null], description: "Set on the reversal that removed an invalid activity, for the PO team only; everyone else gets null and the reason 'Removed after review by the PO team'"}
         campaignTitle: {type: string, nullable: true, description: "History rows only: the post the points were earned on"}
+        ownPostUrl: {type: string, nullable: true, description: "History rows of OWN_POST only: the employee's own post on LinkedIn (absent on other rows; null when no valid post id was recorded)"}
         reversedBy: {type: string, nullable: true, description: "History rows only: the reference of the row that reversed this one"}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED], description: "History rows only: HELD counts toward the next Coins, PAID became Coins, ACTION_REQUIRED waits for the PO team"}
 
@@ -2465,7 +2466,7 @@ components:
         linkedinUrl: {type: string, nullable: true, description: "The person's repost on LinkedIn"}
     DashboardPersonBoard:
       type: object
-      required: [employeeId, displayName, reposts, repostsWithCommentary, pointsThisMonth, campaigns, byCategory]
+      required: [employeeId, displayName, reposts, repostsWithCommentary, pointsThisMonth, ownPostCount, ownPosts, campaigns, byCategory]
       properties:
         employeeId: {type: string}
         displayName: {type: string}
@@ -2473,6 +2474,17 @@ components:
         reposts: {type: integer, description: "Plain reposts"}
         repostsWithCommentary: {type: integer}
         pointsThisMonth: {type: integer, description: "Points earned since the 1st (UTC), adjustments and reversals included"}
+        ownPostCount: {type: integer, description: "Own posts written in Amplify and published, still on LinkedIn (ADR-051)"}
+        ownPosts:
+          type: array
+          description: "Those own posts, newest first (at most 200). Never the text"
+          items:
+            type: object
+            required: [publishedAt, linkedinUrl, photoCount]
+            properties:
+              publishedAt: {type: string, format: date-time}
+              linkedinUrl: {type: string, nullable: true, description: "The post on LinkedIn; null when no valid post id was recorded"}
+              photoCount: {type: integer}
         campaigns:
           type: array
           items:

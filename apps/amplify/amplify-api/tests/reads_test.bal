@@ -789,3 +789,17 @@ function testCoinsProgressIsTheRestOfTheBlock() {
             "held 70 + carry 30 is a whole block: progress starts again");
     test:assertEquals(c["wallet"], {walletAddress: "0x12ab…9f3c", capturedAt: "2026-12-01T02:00:00Z"});
 }
+
+// Activity's "Post" column showed "—" for an own post: the row now carries the post on LinkedIn.
+@test:Config {groups: ["reads"]}
+function testAnOwnPostHistoryRowLinksToThePost() returns error? {
+    clearSettings();
+    http:Response res = check send("GET", "/team/own-poster/history", (), check rvToken("own-poster"));
+    test:assertEquals(res.statusCode, 200);
+    check assertShape(res, "PointsHistory");
+    json[] items = <json[]>(check (check res.getJsonPayload()).items);
+    map<json> own = <map<json>>items[0];
+    test:assertEquals(own["action"], "OWN_POST");
+    test:assertEquals(own["ownPostUrl"], "https://www.linkedin.com/feed/update/urn:li:ugcPost:7400000000000000002");
+    test:assertFalse((<map<json>>items[1]).hasKey("ownPostUrl"), "other rows carry no ownPostUrl");
+}
