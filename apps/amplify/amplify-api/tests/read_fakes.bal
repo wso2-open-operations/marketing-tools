@@ -367,6 +367,16 @@ isolated function mockLedgerTimeline(types:EmployeeId employeeId, int page, int 
         paidAt: (),
         coinReference: ()
     };
+    if employeeId.startsWith("own-") {
+        // An own post written in Amplify (ADR-051): its engagement holds the post on LinkedIn.
+        types:LedgerEntry own = entry.clone();
+        own.reference = "AMP-own-" + employeeId;
+        own.sourceType = types:ENGAGEMENT;
+        own.sourceId = "eng-own-1";
+        own.action = types:OWN_POST;
+        own.reason = ();
+        return {items: [own, entry], total: 2};
+    }
     if employeeId.startsWith("coins-") {
         // Someone the conversion paid: a SENT conversion, a PAID row that names it, and one still in progress.
         types:LedgerEntry paid = entry.clone();
@@ -822,6 +832,23 @@ isolated function mockParticipationPeople() returns reporting:PersonParticipatio
             membersReached: 200},
         {email: "someone@elsewhere.com", connected: true, reposted: false, active30Days: false, pointsThisMonth: 0,
             membersReached: 0}];
+}
+
+@test:Mock {functionName: "personOwnPosts"}
+isolated function mockPersonOwnPosts(string employeeId) returns reporting:PersonOwnPost[]|error {
+    check dbGate();
+    if employeeId != "e1" {
+        return [];
+    }
+    return [{publishedAt: check time:utcFromString("2026-12-11T06:22:36Z"), postUrn: "urn:li:share:7400000000000000001",
+            photoCount: 2},
+        {publishedAt: check time:utcFromString("2026-12-01T09:00:00Z"), postUrn: "javascript:alert(1)", photoCount: 0}];
+}
+
+@test:Mock {functionName: "ownPostUrnsOf"}
+isolated function mockOwnPostUrnsOf(string[] engagementIds) returns map<string>|error {
+    check dbGate();
+    return engagementIds.indexOf("eng-own-1") is () ? {} : {"eng-own-1": "urn:li:ugcPost:7400000000000000002"};
 }
 
 @test:Mock {functionName: "personPosts"}

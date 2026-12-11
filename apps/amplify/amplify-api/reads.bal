@@ -139,6 +139,32 @@ isolated function personal(types:EmployeeId employeeId, recognition:Standing? s,
         pointsToNextRank: s.pointsToNextRank, pointsToTopN: s.pointsToTopN, inTopN: s.rank > 0 && s.rank <= topN,
         lastActivityAt: tsOpt(s.lastActivityAt)};
 
+# The caller's standing for a period. Only `ALL` is stored; a month (`YYYY-MM`) is ranked on the fly from the monthly
+# totals, as the Top amplifiers board does (the current month from the same cached totals), so the Celebrate tile
+# and the board agree. Other periods (`YYYY-Qn`) read the stored standing.
+#
+# + employeeId - Caller
+# + period - `ALL`, `YYYY-MM` or `YYYY-Qn` (already checked)
+# + topN - `leaderboard.top_n`, for `pointsToTopN`
+# + now - Current time
+# + return - The standing, `()` when the caller has no points in the period, or an error
+isolated function standingFor(types:EmployeeId employeeId, string period, int topN, time:Utc now)
+        returns recognition:Standing|error? {
+    time:Utc? monthStart = monthStartFromKey(period);
+    if monthStart is () {
+        return standingOf(employeeId, period);
+    }
+    recognition:EmployeeTotal[] totals = monthStart == recognition:monthStartOf(now)
+        ? (check monthlyTotals(now)).totals
+        : check monthlyTotalsRead(monthStart);
+    foreach recognition:Standing s in recognition:rankStandings(period, totals, {}, topN) {
+        if s.employeeId == employeeId {
+            return s.totalPoints > 0 ? s : ();
+        }
+    }
+    return ();
+}
+
 # My Team availability (openapi `Leaderboard.teamStatus`, `TeamPage.teamStatus`).
 type TeamStatus "OK"|"NO_TEAM"|"UNAVAILABLE";
 
@@ -256,7 +282,7 @@ isolated function myPoints(auth:Principal p, string? correlationId, string perio
     do {
         check checkPeriod(period);
         Settings settings = check loadSettings();
-        recognition:Standing? mine = check standingOf(p.employeeId, period);
+        recognition:Standing? mine = check standingFor(p.employeeId, period, settings.topN, time:utcNow());
         recognition:MonthPoints[] monthly = check monthlyPoints(p.employeeId);
         scoring:PointsSummary summary = check pointsSummary(p.employeeId);
         scoring:CoinSummary coinSummaryRow = check coinSummary(p.employeeId);
@@ -398,11 +424,12 @@ isolated function history(auth:Principal p, string? correlationId, string employ
             where t is types:LedgerEntry select t;
         map<string> reversals = full ? check reversalsAmong(from types:LedgerEntry e in entries select e.reference) : {};
         map<string> titles = check campaignTitles(campaignIdsOf(entries));
+        map<string> ownPostUrns = check ownPostUrnsOf(ownPostEngagementIds(entries));
         json[] items = [];
         foreach scoring:TimelineEntry t in result.items {
             if t is types:LedgerEntry {
                 items.push(historyItem(adjuster ? ledgerDto(t).toJson() : own ? ledgerDtoForSelf(t)
-                    : ledgerDtoForTeammate(t), t, reversals, titles, full));
+                    : ledgerDtoForTeammate(t), t, reversals, titles, full, ownPostUrns));
             } else {
                 items.push(conversionItem(t, full));
             }
@@ -712,6 +739,21 @@ isolated function peopleSearch(string? correlationId, string q, int 'limit) retu
     }
 }
 
+# The engagements of the `OWN_POST` rows of a page of ledger rows.
+#
+# + rows - Ledger rows
+# + return - Engagement ids, each once
+isolated function ownPostEngagementIds(types:LedgerEntry[] rows) returns string[] {
+    string[] ids = [];
+    foreach types:LedgerEntry e in rows {
+        string? id = e.sourceId;
+        if e.action == types:OWN_POST && e.sourceType == types:ENGAGEMENT && id is string && ids.indexOf(id) is () {
+            ids.push(id);
+        }
+    }
+    return ids;
+}
+
 # Distinct campaign ids of a page of ledger rows.
 #
 # + rows - Ledger rows
@@ -736,12 +778,17 @@ isolated function campaignIdsOf(types:LedgerEntry[] rows) returns string[] {
 # + reversals - Reversed reference -> reversal reference
 # + titles - Campaign id -> title
 # + full - Whether the caller is the owner or the PO team (settlement and reversals are theirs only)
+# + ownPostUrns - Engagement id -> LinkedIn post, for `OWN_POST` rows (`ownPostUrl`)
 # + return - The row
 isolated function historyItem(json base, types:LedgerEntry e, map<string> reversals, map<string> titles,
-        boolean full = true) returns json {
+        boolean full = true, map<string> ownPostUrns = {}) returns json {
     map<json> row = <map<json>>base;
     string? campaignId = e.campaignId;
     row["campaignTitle"] = campaignId is string ? titles[campaignId] : ();
+    string? sourceId = e.sourceId;
+    if e.action == types:OWN_POST {
+        row["ownPostUrl"] = sourceId is string ? linkedInPostUrl(ownPostUrns[sourceId]) : ();
+    }
     row["kind"] = HISTORY_LEDGER;
     if full {
         row["reversedBy"] = reversals[e.reference];

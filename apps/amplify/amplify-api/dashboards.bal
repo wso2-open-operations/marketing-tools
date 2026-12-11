@@ -734,9 +734,10 @@ isolated function dashboardExport(string? correlationId, string 'from, string to
 # + who - The person
 # + posts - Their posts, newest first
 # + pointsThisMonth - Points earned since the 1st (UTC)
+# + ownPosts - Their published own posts, newest first (ADR-051)
 # + return - Body
-isolated function personBoard(reporting:PersonIdentity who, reporting:PersonPost[] posts, int pointsThisMonth = 0)
-        returns json {
+isolated function personBoard(reporting:PersonIdentity who, reporting:PersonPost[] posts, int pointsThisMonth = 0,
+        reporting:PersonOwnPost[] ownPosts = []) returns json {
     map<[int, int]> byCode = {};
     map<int> pointsByCode = {};
     map<string> labels = {};
@@ -762,6 +763,9 @@ isolated function personBoard(reporting:PersonIdentity who, reporting:PersonPost
         reposts: plain,
         repostsWithCommentary: commented,
         pointsThisMonth,
+        ownPostCount: ownPosts.length(),
+        ownPosts: from reporting:PersonOwnPost o in ownPosts
+            select {publishedAt: ts(o.publishedAt), linkedinUrl: linkedInPostUrl(o.postUrn), photoCount: o.photoCount},
         campaigns: from reporting:PersonPost p in posts
             select {
                 campaignId: p.campaignId,
@@ -786,7 +790,7 @@ isolated function dashboardPerson(string? correlationId, string employeeId) retu
         if found is () {
             return notFound("Person not found", correlationId);
         }
-        return boardResponse(personBoard(found[0], found[1], found[2]));
+        return boardResponse(personBoard(found[0], found[1], found[2], check personOwnPosts(employeeId)));
     } on fail error e {
         return failure(e, correlationId, "Person board");
     }
