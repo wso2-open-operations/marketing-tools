@@ -31,13 +31,13 @@ isolated class FakeVerifyRepo {
 
     isolated function add(string reference, string employeeId, types:LedgerSourceType sourceType = types:ENGAGEMENT,
             types:LedgerStatus? status = types:HELD, types:LedgerVerification? verification = (),
-            time:Utc? verifiedAt = ()) {
+            time:Utc? verifiedAt = (), time:Utc createdAt = DEC1) {
         lock {
             self.rows[reference] = {
                 reference, employeeId, campaignId: (), sourceType,
                 sourceId: sourceType == types:ENGAGEMENT ? "0190a1b2-0000-7000-8000-00000000000" + self.seqOrder.length().toString() : (),
                 action: sourceType == types:ENGAGEMENT ? types:REACTION : (), points: 5, ruleId: (),
-                reversesReference: (), reason: (), actorId: types:SYSTEM_ACTOR, correlationId: (), createdAt: DEC1,
+                reversesReference: (), reason: (), actorId: types:SYSTEM_ACTOR, correlationId: (), createdAt,
                 status, statusChangedAt: (), paidAt: (), coinReference: (), verification, verifiedAt
             };
             self.seqOrder.push(reference);
@@ -78,6 +78,32 @@ isolated class FakeVerifyRepo {
                     out.push({reference: ref, employeeId: r.employeeId, engagementId: sourceId, action: r.action});
                 }
             }
+            return out.clone();
+        }
+    }
+
+    public isolated function dueForDeletionCheck(time:Utc staleBefore, time:Utc since, int 'limit)
+            returns VerifyCandidate[]|error {
+        lock {
+            types:LedgerEntry[] due = [];
+            foreach string ref in self.seqOrder {
+                types:LedgerEntry r = self.rows.get(ref);
+                time:Utc? at = r.verifiedAt;
+                boolean stale = r.verification is () || (r.verification == types:VERIFIED && at is time:Utc
+                    && types:isBefore(at, staleBefore));
+                if r.sourceType == types:ENGAGEMENT && r.status == types:HELD && r.coinReference is ()
+                        && r.sourceId !is () && stale && !types:isBefore(r.createdAt, since)
+                        && !hasReversalIn(self.rows, ref) {
+                    due.push(r);
+                }
+            }
+            types:LedgerEntry[] newest = from types:LedgerEntry r in due
+                order by r.createdAt[0] descending
+                limit 'limit
+                select r;
+            VerifyCandidate[] out = from types:LedgerEntry r in newest
+                select {reference: r.reference, employeeId: r.employeeId, engagementId: r.sourceId ?: "",
+                    action: r.action};
             return out.clone();
         }
     }
@@ -296,4 +322,56 @@ function poClearsAnActionRequiredRow() returns error? {
 
     types:LedgerEntry flaggedAgain = check settleEntry(ledger, ref, (), "po-1", DEC1);
     test:assertEquals(flaggedAgain.status, (), "a PO can set a row action required too");
+}
+
+// Deletion check (ADR-053): the newest rows first, only within the window and the interval, a cap per run; a row
+// that can't be checked is left as it was (no action required from a run this frequent).
+@test:Config
+function deletionCheckReversesAGonePostSoon() returns error? {
+    FakeVerifyRepo repo = new;
+    repo.add("AMP-old", "e1", createdAt = time:utcAddSeconds(DEC1, -86400 * 8));
+    repo.add("AMP-gone", "e1", createdAt = time:utcAddSeconds(DEC1, -600));
+    repo.add("AMP-there", "e2", createdAt = time:utcAddSeconds(DEC1, -1200));
+    repo.add("AMP-notoken", "e3", createdAt = time:utcAddSeconds(DEC1, -1800));
+    repo.add("AMP-recent-check", "e2", verification = types:VERIFIED, verifiedAt = time:utcAddSeconds(DEC1, -60),
+            createdAt = time:utcAddSeconds(DEC1, -3600));
+    repo.add("AMP-po", "e2", verification = types:PO_CLEARED, verifiedAt = DEC1,
+            createdAt = time:utcAddSeconds(DEC1, -60));
+    FakeChecker checker = new ({
+        "AMP-gone": {outcome: CHECK_GONE},
+        "AMP-notoken": {outcome: CHECK_UNVERIFIABLE, reason: VERIFY_NO_TOKEN}
+    });
+    DeletionCheckReport r = check checkForDeletions(repo, checker, {intervalMinutes: 30, windowDays: 7}, DEC1);
+    test:assertEquals(r.status, VERIFY_DONE);
+    test:assertEquals([r.checked, r.verified, r.removed, checker.callCount()], [3, 1, 1, 3],
+            "not the 8-day-old row, not one checked a minute ago, not a PO-cleared one");
+    test:assertEquals(r.skippedByReason, {"NO_TOKEN": 1});
+    types:LedgerEntry rev = <types:LedgerEntry>repo.reversalOf("AMP-gone");
+    test:assertEquals([rev.points, rev.reason], [-5, REASON_NO_LONGER_ON_LINKEDIN]);
+    types:LedgerEntry skipped = <types:LedgerEntry>repo.row("AMP-notoken");
+    test:assertEquals([skipped.verification, skipped.status], [(), types:HELD], "left as it was, not action required");
+    test:assertEquals((<types:LedgerEntry>repo.row("AMP-there")).verification, types:VERIFIED);
+
+    // Within the interval nothing is checked again, except the row that couldn't be checked.
+    FakeChecker again = new;
+    DeletionCheckReport r2 = check checkForDeletions(repo, again, {intervalMinutes: 30}, time:utcAddSeconds(DEC1, 60));
+    test:assertEquals([r2.checked, again.callCount()], [1, 1]);
+}
+
+@test:Config
+function deletionCheckTakesTheNewestUpToTheCapAndStops() returns error? {
+    FakeVerifyRepo repo = new;
+    foreach int i in 1 ... 5 {
+        repo.add("AMP-" + i.toString(), "e1", createdAt = time:utcAddSeconds(DEC1, -60 * (10 - i)));
+    }
+    DeletionCheckReport r = check checkForDeletions(repo, new FakeChecker(), {maxPerRun: 2}, DEC1);
+    test:assertEquals(r.checked, 2);
+    test:assertEquals((<types:LedgerEntry>repo.row("AMP-5")).verification, types:VERIFIED, "newest first");
+    test:assertEquals((<types:LedgerEntry>repo.row("AMP-4")).verification, types:VERIFIED);
+    test:assertEquals((<types:LedgerEntry>repo.row("AMP-3")).verification, ());
+
+    DeletionCheckReport stopped = check checkForDeletions(repo, new FakeChecker({"AMP-3": VERIFY_STOP_BUDGET}),
+            {intervalMinutes: 30}, DEC1);
+    test:assertEquals([stopped.status, stopped.stopReason, stopped.checked], [VERIFY_STOPPED, VERIFY_STOP_BUDGET, 0]);
+    test:assertTrue(checkForDeletions(repo, new FakeChecker({"AMP-3": "boom"}), {}, DEC1) is error);
 }

@@ -58,6 +58,9 @@ isolated class FakeVerifyLedger {
         }
     }
 
+    public isolated function dueForDeletionCheck(time:Utc staleBefore, time:Utc since, int 'limit)
+            returns scoring:VerifyCandidate[]|error => self.dueForCheck(staleBefore, 'limit);
+
     public isolated function markVerified(types:LedgerReference reference, time:Utc now) returns error? {
         lock {
             self.marks[reference] = "VERIFIED";

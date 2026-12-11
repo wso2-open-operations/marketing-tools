@@ -117,6 +117,17 @@ public type VerificationRepository isolated object {
     # + return - Rows, or an error
     public isolated function dueForCheck(time:Utc staleBefore, int 'limit) returns VerifyCandidate[]|error;
 
+    # Engagement rows the deletion check looks at (ADR-053): still HELD, untaken and not reversed, never checked or
+    # VERIFIED before `staleBefore` (an UNVERIFIABLE or PO_CLEARED row is left to the pre-coin run and the PO team),
+    # earned at or after `since`. Newest first, so a post deleted soon after it earned points is found first.
+    #
+    # + staleBefore - Re-check rows verified before this
+    # + since - Oldest row looked at
+    # + 'limit - Most rows
+    # + return - Rows, or an error
+    public isolated function dueForDeletionCheck(time:Utc staleBefore, time:Utc since, int 'limit)
+        returns VerifyCandidate[]|error;
+
     # Records VERIFIED at `now` on a row still HELD and untaken (an audit row too).
     #
     # + reference - Row
@@ -313,4 +324,96 @@ public isolated function settleEntry(LedgerRepository repo, string reference, ty
     _ = check changeSettlement(entry, status, now);
     check repo.updateSettlement(ref, status, now);
     return (check repo.findByReference(ref)) ?: entry;
+}
+
+// ---- Deletion check (ADR-053) ----------------------------------------------------------------------------------
+
+# Default `engagement.recheck_interval_minutes`.
+public const int DEFAULT_RECHECK_INTERVAL_MINUTES = 30;
+# Default `engagement.recheck_window_days`.
+public const int DEFAULT_RECHECK_WINDOW_DAYS = 7;
+# Default `engagement.recheck_max_per_run`.
+public const int DEFAULT_RECHECK_MAX_PER_RUN = 40;
+
+# Limits of one deletion check.
+public type DeletionCheckOptions record {|
+    # `engagement.recheck_interval_minutes`: a row is checked at most this often
+    int intervalMinutes = DEFAULT_RECHECK_INTERVAL_MINUTES;
+    # `engagement.recheck_window_days`: rows earned in the last N days are looked at
+    int windowDays = DEFAULT_RECHECK_WINDOW_DAYS;
+    # `engagement.recheck_max_per_run`: most rows checked in one run
+    int maxPerRun = DEFAULT_RECHECK_MAX_PER_RUN;
+    # Stop after this many seconds (`PARTIAL`)
+    decimal maxSeconds = 120;
+    # Written on the reversals
+    string? correlationId = ();
+|};
+
+# What a deletion check did.
+public type DeletionCheckReport record {|
+    # `DONE`, `PARTIAL` or `STOPPED`
+    string status;
+    # Why it stopped (`STOPPED` only)
+    string? stopReason = ();
+    # Rows checked
+    int checked = 0;
+    # Still there
+    int verified = 0;
+    # Gone and reversed
+    int removed = 0;
+    # Could not be checked: left as they were, by reason code
+    map<int> skippedByReason = {};
+|};
+
+# One deletion check (amplify-jobs `POST /engagement/recheck`, ADR-053): the newest HELD engagement rows are checked on
+# LinkedIn again, every few minutes. Gone -> reversed "No longer on LinkedIn" in one transaction, as the pre-coin
+# verification does; still there -> VERIFIED. A row that can't be checked is left as it was: a run this frequent must
+# not flood the PO team with action-required rows; the pre-coin verification still decides those before any Coins.
+#
+# + repo - Verification repository
+# + checker - The LinkedIn checks
+# + options - Limits
+# + now - Run time
+# + return - What was done, or a repository error
+public isolated function checkForDeletions(VerificationRepository repo, EngagementChecker checker,
+        DeletionCheckOptions options, time:Utc now) returns DeletionCheckReport|error {
+    DeletionCheckReport report = {status: VERIFY_DONE};
+    int interval = options.intervalMinutes < 1 ? DEFAULT_RECHECK_INTERVAL_MINUTES : options.intervalMinutes;
+    int window = options.windowDays < 1 ? DEFAULT_RECHECK_WINDOW_DAYS : options.windowDays;
+    int cap = options.maxPerRun < 1 ? DEFAULT_RECHECK_MAX_PER_RUN : options.maxPerRun;
+    time:Utc staleBefore = time:utcAddSeconds(now, -<decimal>(interval * 60));
+    time:Utc since = time:utcAddSeconds(now, -<decimal>(window * 86400));
+    decimal started = time:monotonicNow();
+    foreach VerifyCandidate c in check repo.dueForDeletionCheck(staleBefore, since, cap) {
+        if time:monotonicNow() - started > options.maxSeconds {
+            report.status = VERIFY_PARTIAL;
+            return report;
+        }
+        CheckResult|VerifyStop|error result = checker.verify(c, now);
+        if result is VerifyStop {
+            report.status = VERIFY_STOPPED;
+            report.stopReason = result.detail().reason;
+            return report;
+        }
+        if result is error {
+            return result;
+        }
+        report.checked += 1;
+        match result.outcome {
+            CHECK_PRESENT => {
+                check repo.markVerified(c.reference, now);
+                report.verified += 1;
+            }
+            CHECK_GONE => {
+                if check repo.reverseRemoved(c.reference, options.correlationId, now) {
+                    report.removed += 1;
+                }
+            }
+            _ => {
+                string reason = result.reason ?: VERIFY_NO_ACTIVITY;
+                report.skippedByReason[reason] = (report.skippedByReason[reason] ?: 0) + 1;
+            }
+        }
+    }
+    return report;
 }

@@ -1516,7 +1516,7 @@ paths:
       tags: [S5 Admin]
       operationId: syncScheduler
       x-access: CAN_ADMIN
-      description: Converges the scheduler's jobs (`amplify-run`, `amplify-maintenance-partitions`, `amplify-engagement-sync`, `amplify-coins-convert`, `amplify-reach-refresh`) to the schedule settings (ADR-026). Safe to repeat. 503 `SCHEDULER_UNAVAILABLE` when the scheduler can't be reached.
+      description: Converges the scheduler's jobs (`amplify-run`, `amplify-maintenance-partitions`, `amplify-engagement-sync`, `amplify-coins-convert`, `amplify-coins-verify`, `amplify-reach-refresh`, `amplify-deletion-check`) to the schedule settings (ADR-026). Safe to repeat. 503 `SCHEDULER_UNAVAILABLE` when the scheduler can't be reached.
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {$ref: "#/components/parameters/IdempotencyKey"}

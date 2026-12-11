@@ -25,6 +25,8 @@ The schedules come from `config_app_setting` (seeded by `amplify-database/seed/S
 | `amplify-coins-convert` | Amplify Coins conversion | `0 2 1 * *`, the 1st of the month 02:00 UTC (`coin.schedule`: `MONTHLY`; `WEEKLY` = `0 2 * * 1`, `DAILY` = `0 2 * * *`; fires only while `coin.wallets_enabled`) | `amplify-jobs POST /coins/convert` | 1 retry, 900 s apart | 600 s (`coinsDeadlineSeconds`) |
 | `amplify-coins-verify` | Amplify pre-coin verification | `0 1 1 * *`, an hour before the conversion (`WEEKLY` = `0 1 * * 1`, `DAILY` = `0 1 * * *`; fires only while `coin.wallets_enabled`) | `amplify-jobs POST /coins/verify` | 1 retry, 600 s apart | 1800 s for the attempt, the interval and the retry together (`coinsVerifyDeadlineSeconds`) |
 
+| `amplify-deletion-check` | Amplify deletion check | `@every 15m` (`engagement.recheck_schedule`, at least 60 s; fires only while `engagement.recheck_enabled`, on by default) | `amplify-jobs POST /engagement/recheck` | none | 180 s (`deletionCheckDeadlineSeconds`) |
+
 Every job sends the scheduler key in `X-Amplify-Internal-Key`. That key opens only these routes on amplify-jobs (ADR-039).
 
 ### amplify-reach-refresh
@@ -38,6 +40,10 @@ The automatic Coins conversion (ADR-048). Once per period it turns every employe
 ### amplify-coins-verify
 
 The pre-coin verification (ADR-048 amendment, V027). An hour before the conversion it checks on LinkedIn that the activity behind every HELD engagement row the conversion could take still exists: still there marks it verified (the conversion takes a row only while `coin.verify_max_age_hours` allows), gone reverses it ("No longer on LinkedIn"), can't be checked sets it action required for the PO team. A re-run checks only what is still due. `202 SKIPPED` (`WALLETS_OFF`, `NOT_CONFIGURED`, `COINS_IN_PROGRESS`) counts as success. It follows `coin.schedule` and `coin.wallets_enabled` like the conversion.
+
+### amplify-deletion-check
+
+The deletion check (ADR-053). Every few minutes it reads the newest HELD engagement rows of the last `engagement.recheck_window_days` days on LinkedIn again, so points for a post deleted soon after it earned them are reversed ("No longer on LinkedIn") within minutes rather than at the next Coins run. A row is read at most every `engagement.recheck_interval_minutes`, at most `engagement.recheck_max_per_run` rows per run, within `engagement.recheck_daily_call_budget` calls per API per UTC day. A row that can't be checked is left for the pre-coin verification. `202 SKIPPED` (`RECHECK_OFF`, `COINS_IN_PROGRESS`, `COINS_WINDOW`, `NOT_CONFIGURED`) counts as success. Changing `engagement.recheck_schedule` or `engagement.recheck_enabled` pushes the job again.
 
 ### amplify-run
 

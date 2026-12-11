@@ -239,4 +239,11 @@ Backend **and** on Jobs, with the same app: Jobs renews the employees' Reach tok
    with the engagement sync, so raise the budget if both run. `reach.window_days` (default 30) bounds the posts read.
 4. The boards label reach approximate with the number of consenting employees (`reachConsenting`).
 
+**Deletion check ([ADR-053](../../architecture/decisions/ADR-053-frequent-deletion-check.md)).** No new config. The
+scheduler job `amplify-deletion-check` (`engagement.recheck_schedule`, default `@every 15m`, on by default through
+`engagement.recheck_enabled`) calls Jobs `POST /engagement/recheck`, which reads recent posts again with the same
+tokens as the pre-coin verification and reverses the points of one that is gone. It uses at most
+`engagement.recheck_daily_call_budget` (300) calls per API per UTC day. After changing a schedule setting directly in
+the database, restart the Backend (or call `POST /admin/scheduler/sync`) so the scheduler gets it.
+
 **Phase 2–4 release switch ([ADR-049](../../architecture/decisions/ADR-049-phase-2-4-release-switch.md)).** Set `BAL_CONFIG_VAR_PHASE3ENABLED=true` on the Amplify Backend and Amplify Jobs in staging to test phases 2–4. Leave it unset in production until go-live: while it is off, the phase 2–4 API routes answer 404, their settings can't be changed, and the engagement sync, reach refresh and Coins jobs answer `SKIPPED`. The portal has its own flag for the screens.

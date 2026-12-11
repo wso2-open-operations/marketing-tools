@@ -28,7 +28,7 @@ service http:InterceptableService /gateon on jobGateOnListener {
 
 final http:Client jobGateOnClient = check new ("http://localhost:19598/gateon");
 
-final readonly & string[] PHASE3_JOBS = ["/engagement/sync", "/reach/refresh", "/coins/verify", "/coins/convert"];
+final readonly & string[] PHASE3_JOBS = ["/engagement/sync", "/engagement/recheck", "/reach/refresh", "/coins/verify", "/coins/convert"];
 
 @test:Config
 function testPhase3JobsAreSkippedWhileTheSwitchIsOff() returns error? {

@@ -150,6 +150,39 @@ paths:
                   reason: {type: string, enum: [COINS_IN_PROGRESS, WALLETS_OFF, NOT_CONFIGURED]}
         "503": {description: Database unavailable}
         "500": {description: Verification failed (rows already checked keep their outcome; the next call carries on)}
+  /engagement/recheck:
+    post:
+      operationId: recheckEngagements
+      description: >-
+        Deletion check (ADR-053), run by the scheduler every few minutes (`engagement.recheck_schedule`). Off when
+        `engagement.recheck_enabled` is false (202 `RECHECK_OFF`); runs whether or not wallets are on. Reads the newest
+        HELD engagement ledger rows earned in the last `engagement.recheck_window_days` days that were never checked or
+        were verified more than `engagement.recheck_interval_minutes` ago, at most `engagement.recheck_max_per_run`,
+        with the same LinkedIn reads as `/coins/verify`. Gone: reversed by the system, reason "No longer on LinkedIn".
+        Still there: VERIFIED. Can't be checked: left as it was (never action required; the pre-coin verification
+        decides it). Stops at `engagement.recheck_daily_call_budget` calls per API per UTC day (never above that API's
+        own budget). Takes the Coins lock on its own connection (202 `COINS_IN_PROGRESS`) and skips a conversion day's
+        00:50-03:00 UTC window (202 `COINS_WINDOW`). The scheduler key may call it.
+      parameters:
+        - {name: X-Correlation-ID, in: header, required: false, schema: {type: string}}
+      responses:
+        "200":
+          description: The run (DONE, PARTIAL at the time limit, or STOPPED with a reason)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeletionCheckReport"}
+        "202":
+          description: Not run (not a failure)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, reason]
+                properties:
+                  status: {type: string, enum: [SKIPPED]}
+                  reason: {type: string, enum: [RECHECK_OFF, COINS_IN_PROGRESS, COINS_WINDOW, NOT_CONFIGURED]}
+        "503": {description: Database unavailable}
+        "500": {description: Check failed (rows already checked keep their outcome; the next call carries on)}
   /coins/convert:
     post:
       operationId: convertCoins
@@ -339,6 +372,19 @@ components:
         unverifiableByReason:
           type: object
           description: NO_TOKEN, TOKEN_EXPIRED, NOT_PERMITTED, NO_ACTIVITY, SOURCE_NOT_FOUND, MEMBER_ERASED
+          additionalProperties: {type: integer}
+    DeletionCheckReport:
+      type: object
+      required: [status, checked, verified, removed, skippedByReason]
+      properties:
+        status: {type: string, enum: [DONE, PARTIAL, STOPPED]}
+        stopReason: {type: string, nullable: true, enum: [BUDGET_REACHED, RATE_LIMITED, UNAVAILABLE, null]}
+        checked: {type: integer}
+        verified: {type: integer}
+        removed: {type: integer, description: Gone from LinkedIn and reversed}
+        skippedByReason:
+          type: object
+          description: Rows that could not be checked, left as they were (NO_TOKEN, TOKEN_EXPIRED, NOT_PERMITTED, ...)
           additionalProperties: {type: integer}
     ReachRefreshResult:
       type: object
