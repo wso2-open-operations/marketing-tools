@@ -156,10 +156,18 @@ const string JOB_ENGAGEMENT_SYNC = "amplify-engagement-sync";
 const string JOB_COINS_CONVERT = "amplify-coins-convert";
 const string JOB_COINS_VERIFY = "amplify-coins-verify";
 const string JOB_REACH_REFRESH = "amplify-reach-refresh";
+const string JOB_DELETION_CHECK = "amplify-deletion-check";
 // ---- Community Management engagement sync (V025, S013) ---------------------------------------------
 const string SETTING_ENGAGEMENT_SYNC_ENABLED = "engagement.sync_enabled";
 const string SETTING_ENGAGEMENT_SCHEDULE = "engagement.schedule";
 const string SETTING_ENGAGEMENT_DAILY_BUDGET = "engagement.daily_call_budget";
+// ---- Deletion check (S022, ADR-053): amplify-jobs `POST /engagement/recheck` -------------------------------------
+const string SETTING_RECHECK_ENABLED = "engagement.recheck_enabled";
+const string SETTING_RECHECK_SCHEDULE = "engagement.recheck_schedule";
+const string SETTING_RECHECK_INTERVAL = "engagement.recheck_interval_minutes";
+const string SETTING_RECHECK_WINDOW_DAYS = "engagement.recheck_window_days";
+const string SETTING_RECHECK_MAX_PER_RUN = "engagement.recheck_max_per_run";
+const string SETTING_RECHECK_DAILY_BUDGET = "engagement.recheck_daily_call_budget";
 # Days a detected (or never-found) native repost intent is kept (V029, amplify-jobs housekeeping).
 const string SETTING_HOUSEKEEPING_NATIVE_INTENT_DAYS = "housekeeping.native_intent_days";
 # Days of Community Management call counters kept (V029).

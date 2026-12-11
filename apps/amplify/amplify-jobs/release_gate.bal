@@ -36,17 +36,17 @@ type Phase3Skipped record {|
     string reason = PHASE3_DISABLED;
 |};
 
-# Whether a call is one of the phase 2-4 jobs: `POST /engagement/sync`, `/reach/refresh`, `/coins/verify` and
-# `/coins/convert`.
+# Whether a call is one of the phase 2-4 jobs: `POST /engagement/sync`, `/engagement/recheck`, `/reach/refresh`,
+# `/coins/verify` and `/coins/convert`.
 #
 # + method - HTTP method
 # + path - Request path segments
-# + return - True for those four
+# + return - True for those five
 isolated function isPhase3Job(string method, string[] path) returns boolean {
     if method != http:POST || path.length() != 2 {
         return false;
     }
-    return (path[0] == "engagement" && path[1] == "sync")
+    return (path[0] == "engagement" && (path[1] == "sync" || path[1] == "recheck"))
         || (path[0] == "reach" && path[1] == "refresh")
         || (path[0] == "coins" && (path[1] == "verify" || path[1] == "convert"));
 }

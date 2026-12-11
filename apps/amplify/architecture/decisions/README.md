@@ -51,6 +51,7 @@ One file per decision, dated, short format (Status, Date, Context, Decision, Con
 | [ADR-048](ADR-048-automatic-coins-conversion.md) | Automatic Coins conversion via the WSO2 Coins transaction service: monthly, whole blocks with carry and caps, wallet capture via `GET /wallets/me` with the user's assertion, UNKNOWN + reconcile instead of a caller reference | Proposed |
 | [ADR-049](ADR-049-phase-2-4-release-switch.md) | One release switch (`phase3Enabled`, default off) hides the phase 2–4 routes, settings and jobs until go-live | Accepted |
 | [ADR-051](ADR-051-own-posts-written-in-amplify.md) | Employees write their own post in Amplify (`POST /own-posts`); Amplify publishes it and awards `OWN_POST` with no review; pasting a link is retired | Accepted |
+| [ADR-053](ADR-053-frequent-deletion-check.md) | A deletion check every few minutes (`POST /engagement/recheck`) reverses points soon after a post is deleted on LinkedIn; rows that can't be checked are left for the pre-coin verification | Accepted |
 
 ## D-number to ADR map (resolves audit B1)
 
