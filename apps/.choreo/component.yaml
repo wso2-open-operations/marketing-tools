@@ -81,6 +81,13 @@ configurations:
           displayName: LinkedIn company page URN (urn:li:organization:<id>), same value as amplify-api
           type: string
           required: false
+    # The company page's exact LinkedIn name, the text a tag of the page carries (ADR-052). Empty = not offered as a tag.
+    - name: BAL_CONFIG_VAR_LINKEDINORGNAME
+      valueFrom:
+        configForm:
+          displayName: Company page's exact LinkedIn name, for tags (empty = the page can't be tagged)
+          type: string
+          required: false
     - name: BAL_CONFIG_VAR_INTERNALAPIKEY
       valueFrom:
         configForm:

@@ -146,6 +146,8 @@ type Store isolated object {
     isolated function updateShare(sharing:ShareRequest request, int expectedVersion, events:OutboxEvent[] outbox)
         returns error?;
     isolated function connection(types:EmployeeId employeeId) returns connection:LinkedInConnection|error?;
+    # The colleagues behind mention tokens who can still be tagged (consent on, LinkedIn link good; ADR-052).
+    isolated function mentionables(types:EmployeeId[] employeeIds) returns connection:MentionableMember[]|error;
     isolated function token(connection:TokenRef ref) returns connection:StoredToken|error?;
     # Re-seal on use (key rotation): true when updated, false when the row changed meanwhile.
     isolated function updateSeal(connection:StoredToken old, crypto:SealedToken resealed) returns boolean|error;
@@ -282,6 +284,9 @@ isolated class PgStore {
 
     isolated function connection(types:EmployeeId employeeId) returns connection:LinkedInConnection|error? =>
         (new connection:PgConnectionRepository(self.db, self.actor)).findByEmployee(employeeId, types:LINKEDIN);
+
+    isolated function mentionables(types:EmployeeId[] employeeIds) returns connection:MentionableMember[]|error =>
+        connection:mentionableByIds(self.db, employeeIds);
 
     isolated function token(connection:TokenRef ref) returns connection:StoredToken|error? =>
         (new connection:PgTokenRepository(self.db)).find(ref);

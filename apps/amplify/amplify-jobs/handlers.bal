@@ -337,6 +337,10 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
             : retryLater("token could not be decrypted");
     }
     resealOnUse(ctx, cipher, token);
+    // Tags are resolved again now: a colleague who withdrew consent or unlinked since the post was written is written
+    // as their name, as plain text. The post itself never fails over a tag (ADR-052).
+    map<linkedin:MentionTarget> mentions = check mentionTargets(ctx.store, commentary, linkedinOrgName,
+            wso2OrganizationUrn);
     // Taken only right before the call, so a share that never reaches LinkedIn doesn't use up the ceiling.
     if !ctx.budget.take() {
         return deferFor(ctx.config.deferSeconds, "LinkedIn post ceiling reached");
@@ -356,6 +360,7 @@ isolated function handleRepostRequested(HandlerContext ctx, events:RepostRequest
         commentary,
         // An own post's photos, uploaded to LinkedIn by amplify-api when the employee submitted (ADR-051).
         photos: share.kind == types:OWN_POST ? share.photos : [],
+        mentions,
         correlationId: ctx.correlationId
     });
     if posted is linkedin:ProviderError {
@@ -512,7 +517,7 @@ isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c
         if commentary is () {
             return "commentary missing";
         }
-        if commentary.length() > sharing:COMMENTARY_MAX_LENGTH {
+        if tooLong(commentary) {
             return "commentary too long";
         }
     } else if commentary !is () {
@@ -520,6 +525,13 @@ isolated function shareMismatch(sharing:ShareRequest share, campaign:Campaign? c
     }
     return ();
 }
+
+# True when text is over LinkedIn's limit as readers see it (tags count as their names), or over what is stored.
+#
+# + text - Text with tag tokens
+# + return - True when too long
+isolated function tooLong(string text) returns boolean =>
+    types:visibleText(text).length() > sharing:COMMENTARY_MAX_LENGTH || text.length() > sharing:STORED_TEXT_MAX_LENGTH;
 
 # Why an own post's row can't be posted as it is (the worker's re-check, ADR-051): it must be the event's employee's
 # own post (it is found by id alone, and the connection used is the event's employee's), with no campaign and no
@@ -542,7 +554,7 @@ isolated function ownPostMismatch(sharing:ShareRequest share, types:EmployeeId e
     if text is () {
         return "own post text missing";
     }
-    if text.length() > sharing:COMMENTARY_MAX_LENGTH {
+    if tooLong(text) {
         return "own post text too long";
     }
     if share.photos.length() > linkedin:PHOTOS_MAX {
@@ -597,4 +609,55 @@ isolated function handleEngagementRecorded(HandlerContext ctx, events:Engagement
     // `ON CONFLICT DO NOTHING` on the reference + recognition upkeep, one transaction (B12).
     boolean inserted = check ctx.store.appendLedger(award);
     return done(inserted ? "points awarded" : "already awarded");
+}
+
+# The LinkedIn mentions for the tags in a post's text: colleagues who can still be tagged, by their LinkedIn name and
+# member URN, and the company page when its LinkedIn name is configured. A tag missing from the result is written as
+# plain text, and so is every person tag when the lookup fails.
+#
+# + st - Store
+# + text - The post's text or the repost's thoughts, with mention tokens
+# + orgName - The page's exact LinkedIn name, empty = not linked
+# + orgUrn - The page's organization URN
+# + return - Targets by token ref, or an error
+isolated function mentionTargets(Store st, string? text, string orgName, string orgUrn)
+        returns map<linkedin:MentionTarget>|error {
+    map<linkedin:MentionTarget> targets = {};
+    if text is () {
+        return targets;
+    }
+    types:MentionToken[] tokens = types:mentionTokens(text);
+    if tokens.length() == 0 {
+        return targets;
+    }
+    string[] ids = [];
+    boolean page = false;
+    foreach types:MentionToken token in tokens {
+        string? employee = types:mentionedEmployee(token.ref);
+        if employee is string && ids.indexOf(employee) is () {
+            ids.push(employee);
+        } else if token.ref == types:MENTION_ORG {
+            page = true;
+        }
+    }
+    // A tag never fails the post (ADR-052): when the lookup fails, every person tag is written as their name.
+    connection:MentionableMember[] members = [];
+    connection:MentionableMember[]|error found = st.mentionables(ids);
+    if found is error {
+        log:printError("Could not look up who can be tagged; tags are posted as plain names", found,
+                tags = ids.length());
+    } else {
+        members = found;
+    }
+    foreach connection:MentionableMember m in members {
+        string? name = connection:mentionName(m);
+        if name is string {
+            targets[types:MENTION_PERSON + ":" + m.employeeId] = {name, urn: m.memberUrn};
+        }
+    }
+    string? pageName = types:trimToNil(orgName);
+    if page && pageName is string {
+        targets[types:MENTION_ORG] = {name: pageName, urn: orgUrn};
+    }
+    return targets;
 }

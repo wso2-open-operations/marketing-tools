@@ -97,6 +97,15 @@ public type MemberProfile record {|
     string? email;
 |};
 
+# Who a mention points at, as Amplify holds it (never as the employee typed it).
+public type MentionTarget record {|
+    # Text LinkedIn links. A member mention links when it matches one of the member's names, an organization
+    # mention only when it is the page's full name; otherwise LinkedIn shows it as plain text
+    string name;
+    # `urn:li:person:<id>` or `urn:li:organization:<id>`
+    string urn;
+|};
+
 # One photo of an own post: LinkedIn's id for the uploaded image and its alt text.
 public type PostPhoto record {|
     # `urn:li:image:...`, from `PhotoUploadPort.uploadPhoto`
@@ -123,6 +132,9 @@ public type ShareCommand record {|
     # `OWN_POST` only: the photos uploaded at submit, in order. One is sent as `content.media`, two or more as
     # `content.multiImage`
     PostPhoto[] photos = [];
+    # Mentions resolved by amplify-jobs, by token ref (`person:<employeeId>`, `org`). A token whose ref is missing
+    # here is written as its label, as plain text (ADR-052)
+    map<MentionTarget> mentions = {};
     # Correlation id, sent as `X-Correlation-ID` (never part of the post)
     string? correlationId = ();
 |};

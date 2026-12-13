@@ -87,6 +87,9 @@ configurable int shareSpreadMinutes = 120;
 # the worker re-checks the share request against its campaign, including this owner (security review: a database
 # writer could otherwise queue a share of any post).
 configurable string wso2OrganizationUrn = "urn:li:organization:1477";
+# The company page's full name on LinkedIn, the text a tag of the page carries (LinkedIn links an organization
+# mention only when the text is the page's exact name). Empty = a tag of the page is written as plain text (ADR-052).
+configurable string linkedinOrgName = "";
 
 // ---- Novera (Google Chat assistant): the one announcement channel (M6a) -----------------------------
 

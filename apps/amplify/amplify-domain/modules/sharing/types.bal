@@ -30,6 +30,10 @@ public enum ShareStatus {
 # Longest commentary accepted (LinkedIn's post text limit).
 public const int COMMENTARY_MAX_LENGTH = 3000;
 
+# Longest text stored: `COMMENTARY_MAX_LENGTH` visible characters plus the tag tokens behind up to
+# `types:MENTION_MAX_COUNT` names (ADR-052). V037's check on `sharing_share_request.commentary`.
+public const int STORED_TEXT_MAX_LENGTH = 5000;
+
 # Words of the employee's own a `*_COMMENTARY` share needs when the caller doesn't say: 0, no check. A word of
 # their own is a distinct word of two or more letters or digits that isn't in the campaign title or summary.
 public const int COMMENTARY_MIN_OWN_WORDS_OFF = 0;

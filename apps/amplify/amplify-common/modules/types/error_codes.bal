@@ -102,3 +102,7 @@ public const ERR_ALREADY_PAID = "ALREADY_PAID";
 public const ERR_ALREADY_ANNOUNCED = "ALREADY_ANNOUNCED";
 public const ERR_ANNOUNCEMENT_NOT_QUEUED = "ANNOUNCEMENT_NOT_QUEUED";
 public const ERR_ANNOUNCEMENT_NOT_FAILED = "ANNOUNCEMENT_NOT_FAILED";
+# A post or repost's thoughts tag more than `MENTION_MAX_COUNT` people or pages.
+public const ERR_TOO_MANY_MENTIONS = "TOO_MANY_MENTIONS";
+# A tag names someone who can't be tagged: not linked to LinkedIn in Amplify, or hasn't allowed tagging.
+public const ERR_MENTION_NOT_ALLOWED = "MENTION_NOT_ALLOWED";

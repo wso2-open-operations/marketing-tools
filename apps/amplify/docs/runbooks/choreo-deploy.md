@@ -119,6 +119,7 @@ Same names in two components (`DBHOST`, `DBPORT`, `DBNAME`, `DBUSER`, `DBPASSWOR
 | `HRENTITYCLIENTSECRET` | secret | O | | TBD (C7) |
 | `HRENTITYLOCATIONFIELD` | cfg | O | `location` | The HR Entity field with the work location (SLT reports by location); the HR Entity `Employee` type has `location` and `company`, no `workLocation` |
 | `HRENTITYLOCATIONFALLBACKFIELD` | cfg | O | `company` | Read when a person's location is blank; empty = no fallback |
+| `LINKEDINORGNAME` | cfg | O | empty | The company page's exact LinkedIn name, the text a tag of the page carries (ADR-052); the same value on amplify-jobs. Empty = the page can't be tagged |
 | `LINKEDINCLIENTID` | cfg | R | `amplify-local` (mock) | TBD, from the LinkedIn app owner |
 | `LINKEDINCLIENTSECRET` | secret | R | | TBD, from the LinkedIn app owner |
 | `LINKEDINREDIRECTURI` | cfg | R | `http://localhost:3000/amplify/connect/callback` | TBD, the prod One WSO2 callback page |
