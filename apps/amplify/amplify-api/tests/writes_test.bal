@@ -360,7 +360,7 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
     test:assertEquals(refused.statusCode, 403, "switches are an admin's");
     test:assertEquals(check codeIn(refused), "ROLE_NOT_PERMITTED");
     http:Response bad = check send("PUT", "/po/settings",
-            {changes: [{key: "external_share.daily_limit", value: -1, version: 1}]}, token);
+            {changes: [{key: "own_post.weekly_limit", value: -1, version: 1}]}, token);
     test:assertEquals(bad.statusCode, 422, "values are checked like the admin's");
     http:Response employeeTry = check send("GET", "/po/settings", (), check employee("not-a-po"));
     test:assertEquals(employeeTry.statusCode, 403);
@@ -376,7 +376,7 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
     // A mixed batch (an allowed key and an admin's) changes nothing.
     resetSync();
     http:Response mixed = check send("PUT", "/po/settings",
-            {changes: [{key: "external_share.daily_limit", value: 5, version: 1},
+            {changes: [{key: "own_post.weekly_limit", value: 5, version: 1},
         {key: "run.enabled", value: false, version: 1}]}, token);
     test:assertEquals(mixed.statusCode, 403);
     test:assertEquals(check codeIn(mixed), "ROLE_NOT_PERMITTED");
@@ -385,7 +385,7 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
     // A stale version is a 409.
     setSaveConflicts(true);
     http:Response stale = check send("PUT", "/po/settings",
-            {changes: [{key: "external_share.daily_limit", value: 5, version: 1}]}, token);
+            {changes: [{key: "own_post.weekly_limit", value: 5, version: 1}]}, token);
     setSaveConflicts(false);
     test:assertEquals(stale.statusCode, 409);
     test:assertEquals(check codeIn(stale), "VERSION_CONFLICT");
