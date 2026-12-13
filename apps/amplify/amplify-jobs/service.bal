@@ -297,6 +297,61 @@ service http:InterceptableService / on jobsListener {
         return result;
     }
 
+    # Deletion check (ADR-053): the newest HELD engagement rows are checked on LinkedIn again every few minutes; gone ->
+    # reversed "No longer on LinkedIn", still there -> verified, can't be checked -> left as it was. Runs whether or not
+    # wallets are on; off when `engagement.recheck_enabled` is false (202 `SKIPPED` `RECHECK_OFF`). Takes the Coins lock
+    # on its own connection (202 `COINS_IN_PROGRESS` while a Coins job runs) and stays out of a conversion day's Coins
+    # window (202 `COINS_WINDOW`).
+    #
+    # + correlationId - Trigger correlation id (`X-Correlation-ID`), logged and written on the reversals
+    # + return - What was done, 202 when skipped, 503 when the database isn't reachable, or 500
+    resource function post engagement/recheck(@http:Header {name: "X-Correlation-ID"} string? correlationId)
+            returns scoring:DeletionCheckReport|http:Accepted|http:ServiceUnavailable|http:InternalServerError {
+        postgresql:Client|error dbc = deletionCheckDb();
+        if dbc is error {
+            log:printError("Deletion check: database unavailable", resilience:loggable(dbc));
+            return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
+        }
+        store:Setting[]|error rows = store:readSettings(dbc);
+        if rows is error {
+            recordDbFailure(rows);
+            log:printError("Deletion check: settings unreadable", resilience:loggable(rows));
+            return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
+        }
+        RecheckSettings settings = toRecheckSettings(rows);
+        if !settings.enabled {
+            return <http:Accepted>{body: <VerifySkipped>{reason: RECHECK_OFF}};
+        }
+        PgRunLock guard = new (dbc, COINS_LOCK_KEY);
+        boolean|error acquired = guard.tryAcquire();
+        if acquired is error {
+            recordDbFailure(acquired);
+            log:printError("Deletion check: could not take the lock", resilience:loggable(acquired));
+            return <http:ServiceUnavailable>{body: {message: "Database unavailable"}};
+        }
+        if !acquired {
+            log:printInfo("Deletion check skipped: a Coins job is in progress", correlationId = correlationId);
+            return <http:Accepted>{body: <VerifySkipped>{reason: "COINS_IN_PROGRESS"}};
+        }
+        // `trap`: however the check ends (error or panic), the session lock is released below.
+        scoring:DeletionCheckReport|VerifySkipped|error result = trap runDeletionCheck(new PgVerifyStore(dbc), settings,
+                linkedInAdapter, communityAdapter, tokenCipher, correlationId, time:utcNow());
+        error? released = guard.release();
+        if released is error {
+            log:printError("Deletion check lock release failed (the session drop releases it)", released);
+        }
+        if result is error {
+            recordDbFailure(result);
+            log:printError("Deletion check failed", resilience:loggable(result), correlationId = correlationId);
+            return <http:InternalServerError>{body: {message: "Deletion check failed"}};
+        }
+        logDeletionCheck(result, correlationId);
+        if result is VerifySkipped {
+            return <http:Accepted>{body: result};
+        }
+        return result;
+    }
+
     # Post reach refresh (#1781): impressions and members reached of the in-app shares of employees who connected
     # Reach, read with each employee's own token, the latest value per post per UTC day. Within the daily Community
     # Management budget it shares with the engagement sync. Off unless `reach.enabled` is true (answers `OFF`). One

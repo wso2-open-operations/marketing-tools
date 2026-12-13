@@ -209,7 +209,7 @@ function testScheduleChangeCommitsThenPushes() returns error? {
         "push:amplify-engagement-sync=0 */2 * * *", "push:amplify-coins-convert=0 2 1 * *",
         "push:amplify-coins-verify=0 1 1 * *",
 
-        "push:amplify-reach-refresh=30 3 * * *"]);
+        "push:amplify-reach-refresh=30 3 * * *", "push:amplify-deletion-check=@every 15m"]);
     scheduler:JobSpec run = check fakeScheduler.job(JOB_RUN).ensureType();
     test:assertEquals(run.uri, "http://amplify-jobs:9598/runs");
     test:assertEquals(run.deadlineSeconds, 300, "deadline outlives runMaxSeconds (240)");
@@ -242,10 +242,12 @@ function testSchedulerDownSaveStillSucceeds() returns error? {
     fakeScheduler.setUp(true);
     SchedulerSyncResult first = syncScheduler((), "test");
     test:assertEquals(first.status, "SYNCED");
-    test:assertEquals(first.jobs.map(j => j.result), ["CREATED", "CREATED", "CREATED", "CREATED", "CREATED", "CREATED"]);
+    test:assertEquals(first.jobs.map(j => j.result), ["CREATED", "CREATED", "CREATED", "CREATED", "CREATED", "CREATED",
+        "CREATED"]);
     test:assertEquals((check fakeScheduler.job(JOB_MAINTENANCE).ensureType(scheduler:JobSpec)).schedule, "30 3 * * *");
     SchedulerSyncResult again = syncScheduler((), "test");
-    test:assertEquals(again.jobs.map(j => j.result), ["UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED"]);
+    test:assertEquals(again.jobs.map(j => j.result), ["UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED", "UNCHANGED",
+        "UNCHANGED", "UNCHANGED"]);
 }
 
 @test:Config {groups: ["scheduler"]}
@@ -256,7 +258,8 @@ function testReconcileFixesDriftedJob() returns error? {
     drifted.schedule = "@every 1m";
     fakeScheduler.put(drifted);
     SchedulerSyncResult result = syncScheduler((), "test");
-    test:assertEquals(result.jobs.map(j => j.result), ["UPDATED", "CREATED", "CREATED", "CREATED", "CREATED", "CREATED"]);
+    test:assertEquals(result.jobs.map(j => j.result), ["UPDATED", "CREATED", "CREATED", "CREATED", "CREATED", "CREATED",
+        "CREATED"]);
     test:assertEquals((check fakeScheduler.job(JOB_RUN).ensureType(scheduler:JobSpec)).schedule, "@every 5m");
 }
 
@@ -305,7 +308,7 @@ function testAdminSyncEndpoint() returns error? {
     test:assertEquals(ok.statusCode, 200);
     json body = check ok.getJsonPayload();
     test:assertEquals(check body.schedulerSync, "SYNCED");
-    test:assertEquals((<json[]>check body.jobs).length(), 6);
+    test:assertEquals((<json[]>check body.jobs).length(), 7);
 
     fakeScheduler.setUp(false);
     http:Response down = check send("POST", "/admin/scheduler/sync", {}, token);
@@ -469,6 +472,28 @@ function testReachRefreshJobFollowsTheReachSettings() returns error? {
     test:assertEquals((check putSetting("reach.schedule", "@every 5m")).statusCode, 422, "no faster than hourly");
     test:assertEquals((check putSetting("reach.window_days", 0)).statusCode, 422);
     test:assertEquals((check putSetting("dashboards.min_group_size", 3)).statusCode, 200);
+}
+
+@test:Config {groups: ["scheduler"]}
+function testDeletionCheckJobFollowsItsSettings() returns error? {
+    resetSync();
+    scheduler:JobSpec job = desiredJobs({})[6];
+    test:assertEquals(job.id, JOB_DELETION_CHECK);
+    test:assertEquals(job.uri, "http://amplify-jobs:9598/engagement/recheck");
+    test:assertTrue(job.enabled, "on by default: deleted posts lose their points within minutes");
+    test:assertEquals(job.schedule, "@every 15m");
+    test:assertEquals([job.retryCount, job.deadlineSeconds], [0, 180]);
+    http:Response off = check putSetting("engagement.recheck_enabled", false);
+    test:assertEquals(off.statusCode, 200);
+    test:assertEquals(check (check off.getJsonPayload()).schedulerSync, "SYNCED", "a schedule key");
+    test:assertFalse((check fakeScheduler.job(JOB_DELETION_CHECK).ensureType(scheduler:JobSpec)).enabled);
+    test:assertEquals((check putSetting("engagement.recheck_schedule", "@every 1m")).statusCode, 200,
+            "as often as every minute");
+    test:assertEquals((check fakeScheduler.job(JOB_DELETION_CHECK).ensureType(scheduler:JobSpec)).schedule, "@every 1m");
+    test:assertEquals((check putSetting("engagement.recheck_schedule", "@every 30s")).statusCode, 422);
+    test:assertEquals((check putSetting("engagement.recheck_interval_minutes", 0)).statusCode, 422);
+    test:assertEquals((check putSetting("engagement.recheck_max_per_run", 1001)).statusCode, 422);
+    test:assertEquals((check putSetting("engagement.recheck_daily_call_budget", 200)).statusCode, 200);
 }
 
 @test:Config

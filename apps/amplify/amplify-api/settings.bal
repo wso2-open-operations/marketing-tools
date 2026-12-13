@@ -85,6 +85,10 @@ type Settings record {|
     string engagementSchedule = "0 */2 * * *";
     # `engagement.daily_call_budget`: Community Management calls per UTC day
     int engagementDailyBudget = 450;
+    # `engagement.recheck_enabled`: the scheduler's deletion check job fires (and amplify-jobs checks) only when true
+    boolean recheckEnabled = true;
+    # `engagement.recheck_schedule`: when the scheduler calls amplify-jobs `POST /engagement/recheck`
+    string recheckSchedule = "@every 15m";
     # `sharing.native_repost_default`: the share dialog starts on the native LinkedIn repost (`GET /me` config)
     boolean nativeRepostDefault = false;
     # `sharing.max_posts_per_day`: LinkedIn posts per UTC day (amplify-jobs; its configurable is the hard ceiling)
@@ -152,6 +156,13 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_ENGAGEMENT_SYNC_ENABLED]: {kind: "boolean"},
     [SETTING_ENGAGEMENT_SCHEDULE]: {kind: "schedule", min: 900},
     [SETTING_ENGAGEMENT_DAILY_BUDGET]: {kind: "int", min: 0, max: 100000},
+    // The deletion check (ADR-053, read by amplify-jobs). Its budget is capped again by each API's own.
+    [SETTING_RECHECK_ENABLED]: {kind: "boolean"},
+    [SETTING_RECHECK_SCHEDULE]: {kind: "schedule", min: 60},
+    [SETTING_RECHECK_INTERVAL]: {kind: "int", min: 1, max: 10080},
+    [SETTING_RECHECK_WINDOW_DAYS]: {kind: "int", min: 1, max: 90},
+    [SETTING_RECHECK_MAX_PER_RUN]: {kind: "int", min: 1, max: 1000},
+    [SETTING_RECHECK_DAILY_BUDGET]: {kind: "int", min: 0, max: 100000},
     // Housekeeping (V029, read by amplify-jobs): the same ranges the SQL functions accept.
     [SETTING_HOUSEKEEPING_NATIVE_INTENT_DAYS]: {kind: "int", min: 2, max: 365},
     [SETTING_HOUSEKEEPING_API_USAGE_DAYS]: {kind: "int", min: 30, max: 730},
@@ -178,7 +189,7 @@ final readonly & string[] PO_SETTINGS = [SETTING_COIN_BLOCK_POINTS, SETTING_COIN
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,
     SETTING_ENGAGEMENT_SYNC_ENABLED, SETTING_ENGAGEMENT_SCHEDULE, SETTING_COIN_SCHEDULE, SETTING_COIN_WALLETS_ENABLED,
-    SETTING_REACH_ENABLED, SETTING_REACH_SCHEDULE];
+    SETTING_REACH_ENABLED, SETTING_REACH_SCHEDULE, SETTING_RECHECK_ENABLED, SETTING_RECHECK_SCHEDULE];
 
 # Whether a key is listed: every editable key, plus the read-only ones the admin screen shows. Seeded keys nobody
 # reads yet (an old `coin.*` placeholder, for example) stay out.
@@ -342,6 +353,12 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
             }
             SETTING_ENGAGEMENT_DAILY_BUDGET => {
                 s.engagementDailyBudget = v is int && v >= 0 ? v : s.engagementDailyBudget;
+            }
+            SETTING_RECHECK_ENABLED => {
+                s.recheckEnabled = v != false;
+            }
+            SETTING_RECHECK_SCHEDULE => {
+                s.recheckSchedule = v is string && scheduler:checkSchedule(v) is () ? v : s.recheckSchedule;
             }
             SETTING_NATIVE_REPOST_DEFAULT => {
                 s.nativeRepostDefault = v == true;

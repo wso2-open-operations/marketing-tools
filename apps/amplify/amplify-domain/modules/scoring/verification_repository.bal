@@ -63,6 +63,30 @@ public isolated class PgVerificationRepository {
             };
     }
 
+    public isolated function dueForDeletionCheck(time:Utc staleBefore, time:Utc since, int 'limit)
+            returns VerifyCandidate[]|error {
+        stream<record {|string reference; string employee_id; string source_id; string? action;|}, error?> rows =
+            self.db->query(`
+            SELECT l.reference, l.employee_id, l.source_id::text AS source_id, l.action
+            FROM scoring_points_ledger l
+            WHERE l.source_type = 'ENGAGEMENT' AND l.status = 'HELD' AND l.coin_reference IS NULL
+              AND l.source_id IS NOT NULL
+              AND l.created_at >= CAST(${store:ts(since)} AS timestamptz)
+              AND (l.verification IS NULL
+                   OR (l.verification = 'VERIFIED' AND l.verified_at < CAST(${store:ts(staleBefore)} AS timestamptz)))
+              AND NOT EXISTS (SELECT 1 FROM scoring_points_ledger r WHERE r.reverses_reference = l.reference)
+            ORDER BY l.created_at DESC, l.reference
+            LIMIT ${'limit}`);
+        return from var r in rows
+            let string? action = r.action
+            select {
+                reference: r.reference,
+                employeeId: r.employee_id,
+                engagementId: r.source_id,
+                action: action is () ? () : check action.ensureType()
+            };
+    }
+
     public isolated function markVerified(types:LedgerReference reference, time:Utc now) returns error? {
         final readonly & time:Utc at = now.cloneReadOnly();
         return store:inTransaction(isolated function () returns error? => self.markVerifiedTx(reference, at));

@@ -14,8 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// SchedulerSync (ADR-026): the database settings are the source of truth; the scheduler holds a copy as five
-// jobs with stable ids (run, partition maintenance, engagement sync, Coins conversion, pre-coin verification, reach refresh). After a settings commit, at startup and on
+// SchedulerSync (ADR-026): the database settings are the source of truth; the scheduler holds a copy as jobs with
+// stable ids (run, partition maintenance, engagement sync, Coins conversion, pre-coin verification, deletion check,
+// reach refresh). After a settings commit, at startup and on
 // `POST /admin/scheduler/sync`, amplify-api reads the settings and upserts them. The scheduler being down never fails a settings save: the
 // answer says `PENDING` and the next reconcile converges.
 
@@ -48,6 +49,8 @@ configurable int maintenanceDeadlineSeconds = 180;
 configurable int engagementDeadlineSeconds = 240;
 # Deadline for `POST /reach/refresh`, seconds.
 configurable int reachDeadlineSeconds = 240;
+# Deadline for `POST /engagement/recheck`, seconds. Longer than amplify-jobs `deletionCheckMaxSeconds` (120).
+configurable int deletionCheckDeadlineSeconds = 180;
 # Deadline for `POST /coins/convert`, seconds. Longer than amplify-jobs `coinsMaxSeconds` (540), so the scheduler never
 # cancels a healthy conversion.
 configurable int coinsDeadlineSeconds = 600;
@@ -206,6 +209,20 @@ isolated function desiredJobs(Settings s) returns scheduler:JobSpec[] {
             retryCount: 0,
             retryIntervalSeconds: 60,
             deadlineSeconds: reachDeadlineSeconds,
+            headers: schedulerKeyHeaders()
+        },
+        {
+            id: JOB_DELETION_CHECK,
+            name: "Amplify deletion check",
+            // Every few minutes (ADR-053): points for a post deleted on LinkedIn are reversed soon after, not at the
+            // next Coins run. amplify-jobs checks the setting again.
+            schedule: s.recheckSchedule,
+            enabled: s.recheckEnabled,
+            uri: base + "/engagement/recheck",
+            // The next tick is minutes away: no retry. 202 SKIPPED (a Coins job, the Coins window) is a success.
+            retryCount: 0,
+            retryIntervalSeconds: 60,
+            deadlineSeconds: deletionCheckDeadlineSeconds,
             headers: schedulerKeyHeaders()
         }
     ];
