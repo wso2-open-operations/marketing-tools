@@ -439,7 +439,12 @@ function testCoinsConversionJobFollowsTheCoinSettings() returns error? {
     scheduler:JobSpec moved = check fakeScheduler.job(JOB_COINS_CONVERT).ensureType();
     test:assertEquals(moved.schedule, "0 2 * * 1");
     scheduler:JobSpec verifyMoved = check fakeScheduler.job(JOB_COINS_VERIFY).ensureType();
-    test:assertEquals([verifyMoved.schedule, verifyMoved.enabled], ["0 1 * * 1", true], "an hour before, same switch");
+    test:assertEquals([verifyMoved.schedule, verifyMoved.enabled], ["0 1 * * 1", false],
+            "an hour before; off while coin.verification_enabled is off (the default)");
+    http:Response verifyOn = check putSetting("coin.verification_enabled", true);
+    test:assertEquals(check (check verifyOn.getJsonPayload()).schedulerSync, "SYNCED", "a schedule key");
+    scheduler:JobSpec verifying = check fakeScheduler.job(JOB_COINS_VERIFY).ensureType();
+    test:assertTrue(verifying.enabled, "wallets on and verification on");
 }
 
 @test:Config {groups: ["scheduler"]}
@@ -452,7 +457,9 @@ function testCoinsVerifyJobRunsAnHourBeforeTheConversion() {
     test:assertEquals(off.deadlineSeconds, 1800, "covers two runs of coinsVerifyMaxSeconds (540) and the 600 s retry interval");
     test:assertEquals(desiredJobs({coinSchedule: "WEEKLY"})[4].schedule, "0 1 * * 1");
     test:assertEquals(desiredJobs({coinSchedule: "DAILY"})[4].schedule, "0 1 * * *");
-    test:assertTrue(desiredJobs({coinWalletsEnabled: true})[4].enabled);
+    test:assertFalse(desiredJobs({coinWalletsEnabled: true})[4].enabled, "verification off by default: no job");
+    test:assertTrue(desiredJobs({coinWalletsEnabled: true, coinVerificationEnabled: true})[4].enabled);
+    test:assertFalse(desiredJobs({coinVerificationEnabled: true})[4].enabled, "never without wallets");
 }
 
 @test:Config {groups: ["scheduler"]}

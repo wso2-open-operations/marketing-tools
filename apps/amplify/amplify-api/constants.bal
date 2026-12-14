@@ -137,6 +137,8 @@ const string SETTING_COIN_BLOCK_POINTS = "coin.block_points";
 const string SETTING_COIN_BLOCK_COINS = "coin.block_coins";
 const string SETTING_COIN_SCHEDULE = "coin.schedule";
 const string SETTING_COIN_WALLETS_ENABLED = "coin.wallets_enabled";
+# Whether shares are verified on LinkedIn before they convert (off by default; ADR-048 amendment 2026-12-14).
+const string SETTING_COIN_VERIFICATION_ENABLED = "coin.verification_enabled";
 # Safety caps of the automatic conversion (S014, ADR-048): Coins one person gets in one run, Coins one period's run sends
 const string SETTING_COIN_MAX_PER_PERSON = "coin.max_coins_per_person";
 const string SETTING_COIN_MAX_PER_RUN = "coin.max_coins_per_run";

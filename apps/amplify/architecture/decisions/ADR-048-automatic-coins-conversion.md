@@ -167,3 +167,18 @@ From the review of #318:
    cannot be, as the last SENT issue is the latest paid). Open PENDING or UNKNOWN issues of other runs still block it.
 4. **Erased people are not paid.** The directory check used by the conversion includes erased employees: their
    placeholder email is never in the directory, so a wallet captured again after erasure is passed over.
+
+## Amendment 2026-12-14 (b): the pre-coin verification is off by default
+
+LinkedIn refuses member-post reads with the tokens Amplify holds (the Share on LinkedIn app has `w_member_social` only;
+reading needs `r_member_social`), so the verification marked every share and own post `UNVERIFIABLE`, and nothing
+converted until a PO cleared each row.
+
+- New admin setting `coin.verification_enabled` (S024, default **false**). Off: the scheduler's verification job is
+  disabled, `POST /coins/verify` skips (`VERIFICATION_OFF`), and the conversion takes HELD engagement rows without a
+  verification (`CoinRepository.candidates(())`). A reversed row still goes only with its reversal. On: as before.
+- Deletions are handled by the PO: a post found deleted is reversed in Points & corrections. Before the conversion
+  the pair nets to zero; after it, the reversal is negative and reduces the next conversion (Coins already sent are
+  not taken back).
+- The deletion check (ADR-053) stays off for the same reason.
+

@@ -189,7 +189,8 @@ isolated function desiredJobs(Settings s) returns scheduler:JobSpec[] {
             // An hour before the conversion (V027, ADR-048 amendment): the conversion takes an engagement row only when
             // this run, or one within `coin.verify_max_age_hours`, saw its LinkedIn activity.
             schedule: coinVerifyCron(s.coinSchedule),
-            enabled: s.coinWalletsEnabled,
+            // Off unless `coin.verification_enabled` (ADR-048 amendment 2026-12-14): LinkedIn refuses member-post reads.
+            enabled: s.coinWalletsEnabled && s.coinVerificationEnabled,
             uri: base + "/coins/verify",
             // A re-run only checks what is still due; 202 SKIPPED is a success. One retry after a 5xx, well before the
             // conversion.

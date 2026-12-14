@@ -75,6 +75,8 @@ type Settings record {|
     string coinSchedule = "MONTHLY";
     # `coin.wallets_enabled`: the automatic conversion sends Coins to captured wallets; off = points keep counting
     boolean coinWalletsEnabled = false;
+    # `coin.verification_enabled`: the pre-coin verification job runs, and the conversion needs it, only when true
+    boolean coinVerificationEnabled = false;
     # `coin.max_coins_per_person`: Coins one person gets in one conversion run
     int coinMaxPerPerson = 500;
     # `coin.max_coins_per_run`: Coins one period's conversion sends in all
@@ -154,6 +156,7 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_COIN_BLOCK_COINS]: {kind: "coins", max: 1000},
     [SETTING_COIN_SCHEDULE]: {kind: "enum", values: ["MONTHLY", "WEEKLY", "DAILY"]},
     [SETTING_COIN_WALLETS_ENABLED]: {kind: "boolean"},
+    [SETTING_COIN_VERIFICATION_ENABLED]: {kind: "boolean"},
     [SETTING_COIN_MAX_PER_PERSON]: {kind: "int", min: 1, max: 1000000},
     [SETTING_COIN_MAX_PER_RUN]: {kind: "int", min: 1, max: 100000000},
     [SETTING_COIN_VERIFY_MAX_AGE]: {kind: "int", min: 2, max: 720},
@@ -195,6 +198,7 @@ final readonly & string[] PO_SETTINGS = [SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,
     SETTING_ENGAGEMENT_SYNC_ENABLED, SETTING_ENGAGEMENT_SCHEDULE, SETTING_COIN_SCHEDULE, SETTING_COIN_WALLETS_ENABLED,
+    SETTING_COIN_VERIFICATION_ENABLED,
     SETTING_REACH_ENABLED, SETTING_REACH_SCHEDULE, SETTING_RECHECK_ENABLED, SETTING_RECHECK_SCHEDULE];
 
 # Whether a key is listed: every editable key, plus the read-only ones the admin screen shows. Seeded keys nobody
@@ -334,6 +338,9 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
             }
             SETTING_COIN_WALLETS_ENABLED => {
                 s.coinWalletsEnabled = v == true;
+            }
+            SETTING_COIN_VERIFICATION_ENABLED => {
+                s.coinVerificationEnabled = v == true;
             }
             SETTING_COIN_MAX_PER_PERSON => {
                 s.coinMaxPerPerson = v is int && v > 0 ? v : s.coinMaxPerPerson;

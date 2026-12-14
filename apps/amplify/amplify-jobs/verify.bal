@@ -56,6 +56,8 @@ const int DEFAULT_MEMBER_DAILY_CALL_BUDGET = 1000;
 type VerifySettings record {|
     # `coin.wallets_enabled`: no conversion, no verification
     boolean walletsEnabled = false;
+    # `coin.verification_enabled`: off (the default), the verification doesn't run and the conversion doesn't need it
+    boolean verificationEnabled = false;
     # `coin.verify_max_age_hours`
     int maxAgeHours = scoring:DEFAULT_VERIFY_MAX_AGE_HOURS;
     # `engagement.daily_call_budget`: page-token calls per UTC day, with the engagement sync
@@ -64,8 +66,12 @@ type VerifySettings record {|
     int memberBudget = DEFAULT_MEMBER_DAILY_CALL_BUDGET;
 |};
 
+# Why the verification skips while `coin.verification_enabled` is off.
+const string VERIFICATION_OFF = "VERIFICATION_OFF";
+
 # Returned when the verification did not run: a Coins job holds the lock (`COINS_IN_PROGRESS`), wallets are off
-# (`WALLETS_OFF`), or LinkedIn or the token keys are not configured (`NOT_CONFIGURED`).
+# (`WALLETS_OFF`), the check is off (`VERIFICATION_OFF`), or LinkedIn or the token keys are not configured
+# (`NOT_CONFIGURED`).
 type VerifySkipped record {|
     # `SKIPPED`
     string status = "SKIPPED";
@@ -104,6 +110,10 @@ isolated function runCoinVerification(VerifyStore st, linkedin:PostPresencePort?
     VerifySettings settings = check st.settings();
     if !settings.walletsEnabled {
         return <VerifySkipped>{reason: scoring:RUN_WALLETS_OFF};
+    }
+    if !settings.verificationEnabled {
+        // No LinkedIn calls, nothing flagged: the conversion takes HELD rows without it (ADR-048 amendment 2026-12-14).
+        return <VerifySkipped>{reason: VERIFICATION_OFF};
     }
     if member is () || cipher is () {
         // A configuration gap is not the rows' fault: flagging them all for the PO would be wrong.
@@ -326,6 +336,9 @@ isolated function toVerifySettings(store:Setting[] rows) returns VerifySettings 
         match row.key {
             "coin.wallets_enabled" => {
                 s.walletsEnabled = v == true;
+            }
+            "coin.verification_enabled" => {
+                s.verificationEnabled = v == true;
             }
             "coin.verify_max_age_hours" => {
                 s.maxAgeHours = v is int && v > 0 ? v : s.maxAgeHours;

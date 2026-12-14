@@ -243,12 +243,17 @@ function testVerifySwitchAndConfiguration() returns error? {
     FakeVerifyStore off = new ({}, ledger, [], [], (), []);
     test:assertEquals(check runCoinVerification(off, new FakeMemberPosts(), (), syncCipher, (), VERIFY_T0),
             <VerifySkipped>{reason: "WALLETS_OFF"});
-    FakeVerifyStore enabled = new ({walletsEnabled: true}, ledger, [], [], (), []);
+    FakeVerifyStore enabled = new ({walletsEnabled: true, verificationEnabled: true}, ledger, [], [], (), []);
     test:assertEquals(check runCoinVerification(enabled, (), (), syncCipher, (), VERIFY_T0),
             <VerifySkipped>{reason: "NOT_CONFIGURED"});
     test:assertEquals(check runCoinVerification(enabled, new FakeMemberPosts(), (), (), (), VERIFY_T0),
             <VerifySkipped>{reason: "NOT_CONFIGURED"});
     test:assertEquals(ledger.marked(), {}, "a configuration gap flags nothing");
+    // `coin.verification_enabled` off (the default): no LinkedIn call, nothing flagged, even fully configured.
+    FakeVerifyStore unchecked = new ({walletsEnabled: true}, ledger, [], [], (), []);
+    test:assertEquals(check runCoinVerification(unchecked, new FakeMemberPosts(), (), syncCipher, (), VERIFY_T0),
+            <VerifySkipped>{reason: "VERIFICATION_OFF"});
+    test:assertEquals(ledger.marked(), {}, "verification off flags nothing");
 }
 
 @test:Config
@@ -265,7 +270,7 @@ function testVerifyReadsEachKindWithTheRightToken() returns error? {
         row("AMP-missing", "e-missing"),
         row("AMP-known", "e-known")
     ]);
-    FakeVerifyStore st = new ({walletsEnabled: true}, ledger, [
+    FakeVerifyStore st = new ({walletsEnabled: true, verificationEnabled: true}, ledger, [
         verifyEngagementOf("e-post", types:REPOST, "urn:li:share:8001"),
         verifyEngagementOf("e-gone", types:REPOST_COMMENTARY, "urn:li:share:gone1"),
         verifyEngagementOf("e-native", types:REPOST, "urn:li:share:8003", "emp-none"),
@@ -317,7 +322,7 @@ function testVerifyCantCheckMeansActionRequired() returns error? {
         verifyEngagementOf("e-react", types:REACTION, ())
     ];
     // No page connection: the expired member token can't fall back, and the reaction can't be read.
-    FakeVerifyStore st = new ({walletsEnabled: true}, ledger, engagements, [expired, m], (), [et, mt]);
+    FakeVerifyStore st = new ({walletsEnabled: true, verificationEnabled: true}, ledger, engagements, [expired, m], (), [et, mt]);
     _ = check runCoinVerification(st, new FakeMemberPosts(), new FakePagePresence(), syncCipher, (), VERIFY_T0);
     test:assertEquals(ledger.marked(), {
         "AMP-exp": "UNVERIFIABLE TOKEN_EXPIRED",
@@ -328,7 +333,7 @@ function testVerifyCantCheckMeansActionRequired() returns error? {
 
     // With the page connected but refusing member posts too, the employee's reason is kept.
     FakeVerifyLedger again = new ([row("AMP-exp", "e-exp", "emp-exp")]);
-    FakeVerifyStore withPage = new ({walletsEnabled: true}, again, engagements, [expired], org, [et, ...pageTokens]);
+    FakeVerifyStore withPage = new ({walletsEnabled: true, verificationEnabled: true}, again, engagements, [expired], org, [et, ...pageTokens]);
     FakePagePresence refusing = new (true);
     _ = check runCoinVerification(withPage, new FakeMemberPosts(), refusing, syncCipher, (), VERIFY_T0);
     test:assertEquals(again.marked(), {"AMP-exp": "UNVERIFIABLE TOKEN_EXPIRED"});
@@ -345,7 +350,7 @@ function testVerifyStopsOnBudgetAndRateLimit() returns error? {
         verifyEngagementOf("e-down", types:REPOST, "urn:li:share:down")
     ];
     FakeVerifyLedger ledger = new ([row("AMP-1", "e-1"), row("AMP-2", "e-2")]);
-    FakeVerifyStore st = new ({walletsEnabled: true, memberBudget: 1}, ledger, engagements, [m], (), [mt]);
+    FakeVerifyStore st = new ({walletsEnabled: true, verificationEnabled: true, memberBudget: 1}, ledger, engagements, [m], (), [mt]);
     FakeMemberPosts member = new;
     scoring:VerifyReport r = <scoring:VerifyReport>check runCoinVerification(st, member, (), syncCipher, (), VERIFY_T0);
     test:assertEquals([r.status, r.stopReason, r.checked], [scoring:VERIFY_STOPPED, scoring:VERIFY_STOP_BUDGET, 1]);
@@ -353,14 +358,14 @@ function testVerifyStopsOnBudgetAndRateLimit() returns error? {
     test:assertEquals(ledger.marked(), {"AMP-1": "VERIFIED"}, "the rest waits for the next run");
 
     FakeVerifyLedger limited = new ([row("AMP-s", "e-slow"), row("AMP-1", "e-1")]);
-    FakeVerifyStore st2 = new ({walletsEnabled: true}, limited, engagements, [m], (), [mt]);
+    FakeVerifyStore st2 = new ({walletsEnabled: true, verificationEnabled: true}, limited, engagements, [m], (), [mt]);
     scoring:VerifyReport r2 = <scoring:VerifyReport>check runCoinVerification(st2, new FakeMemberPosts(), (), syncCipher,
             (), VERIFY_T0);
     test:assertEquals([r2.status, r2.stopReason], [scoring:VERIFY_STOPPED, scoring:VERIFY_STOP_RATE_LIMITED]);
     test:assertEquals(limited.marked(), {});
 
     FakeVerifyLedger down = new ([row("AMP-d", "e-down")]);
-    FakeVerifyStore st3 = new ({walletsEnabled: true}, down, engagements, [m], (), [mt]);
+    FakeVerifyStore st3 = new ({walletsEnabled: true, verificationEnabled: true}, down, engagements, [m], (), [mt]);
     scoring:VerifyReport r3 = <scoring:VerifyReport>check runCoinVerification(st3, new FakeMemberPosts(), (), syncCipher,
             (), VERIFY_T0);
     test:assertEquals(r3.stopReason, scoring:VERIFY_STOP_UNAVAILABLE);
@@ -369,10 +374,15 @@ function testVerifyStopsOnBudgetAndRateLimit() returns error? {
 @test:Config
 function testVerifySettingsAndSchedulerKey() {
     VerifySettings s = toVerifySettings([
-        setting("coin.wallets_enabled", true), setting("coin.verify_max_age_hours", 24),
-        setting("engagement.daily_call_budget", 100), setting("coin.verify_member_daily_call_budget", 5)
+        setting("coin.wallets_enabled", true), setting("coin.verification_enabled", true),
+        setting("coin.verify_max_age_hours", 24), setting("engagement.daily_call_budget", 100),
+        setting("coin.verify_member_daily_call_budget", 5)
     ]);
-    test:assertEquals(s, {walletsEnabled: true, maxAgeHours: 24, pageBudget: 100, memberBudget: 5});
+    test:assertEquals(s, {walletsEnabled: true, verificationEnabled: true, maxAgeHours: 24, pageBudget: 100,
+        memberBudget: 5});
+    test:assertFalse(toVerifySettings([setting("coin.wallets_enabled", true)]).verificationEnabled, "off by default");
+    test:assertTrue(toCoinSettings([setting("coin.verification_enabled", true)]).verificationEnabled);
+    test:assertFalse(toCoinSettings([]).verificationEnabled, "the conversion doesn't need it by default");
     test:assertEquals(toVerifySettings([setting("coin.verify_max_age_hours", 0),
         setting("coin.verify_member_daily_call_budget", "x")]), <VerifySettings>{});
     test:assertEquals(toCoinSettings([setting("coin.verify_max_age_hours", 72)]).verifyMaxAgeHours, 72);
