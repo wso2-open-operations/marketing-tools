@@ -163,3 +163,75 @@ function testCoinRepositoryRoundTrip() returns error? {
     test:assertEquals(bobs.total, 1, "SKIPPED_NO_WALLET is not a history row");
     check db.close();
 }
+
+function itPeriod() returns string|error {
+    int n = check int:fromHexString(uniq().substring(0, 4));
+    return string `2092-${(n / 100 % 100).toString().padZero(2)}-${(n % 100).toString().padZero(2)}`;
+}
+
+// CodeRabbit on #318: a FAILED issue retried after a later issue of another run was paid keeps its first `created_at`.
+// Once it is the last SENT issue, the later one must not count as having taken its carry, or that employee's carry
+// could never convert again. An issue still open from another run does block it.
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testACarryStillConvertsAfterARetryIsPaidLast() returns error? {
+    postgresql:Client db = check jobs();
+    string po = check newEmployee(db, "carry-po");
+    string alice = check newEmployee(db, "carry-alice");
+    scoring:PgLedgerRepository ledger = new (db, poActor(po));
+    scoring:PgCoinWalletRepository wallets = new (db, poActor(alice));
+    _ = check wallets.saveWallet(alice, "0xcarry000aaaa", time:utcNow());
+    scoring:PgCoinRepository repo = new (db);
+    scoring:CoinSettings settings = {walletsEnabled: true};
+    time:Utc t0 = time:utcNow();
+
+    function (int, time:Utc) returns scoring:CoinPlan|error planAt = function(int points, time:Utc at)
+            returns scoring:CoinPlan|error {
+        _ = check scoring:adjustPoints(ledger, alice, points, "it", po, (), (), at);
+        scoring:CoinCandidate c = <scoring:CoinCandidate>find(check repo.candidates(at), alice);
+        return <scoring:CoinPlan>scoring:planConversion(c, settings, 1000);
+    };
+
+    // A first conversion leaves a carry of 30.
+    scoring:CoinRun r0 = check repo.openRun(check itPeriod(), t0);
+    scoring:CoinIssue s0 = check repo.begin(check planAt(130, t0), r0.id, t0);
+    check repo.markSent(s0, "tx-c0-" + alice, t0);
+
+    // M (run 1) takes the carry and is refused; D (run 2) takes it again and is paid.
+    time:Utc t1 = time:utcAddSeconds(t0, 60);
+    scoring:CoinRun r1 = check repo.openRun(check itPeriod(), t1);
+    scoring:CoinPlan m = check planAt(80, t1);
+    test:assertEquals(m.carryIn, 30);
+    scoring:CoinIssue mIssue = check repo.begin(m, r1.id, t1);
+    check repo.markFailed(mIssue, "RECIPIENT_NOT_FOUND", time:utcAddSeconds(t1, 900), t1);
+    time:Utc t2 = time:utcAddSeconds(t0, 120);
+    scoring:CoinRun r2 = check repo.openRun(check itPeriod(), t2);
+    scoring:CoinIssue d = check repo.begin(<scoring:CoinPlan>scoring:planConversion(
+            <scoring:CoinCandidate>find(check repo.candidates(t2), alice), settings, 1000), r2.id, t2);
+    check repo.markSent(d, "tx-c2-" + alice, t2);
+
+    // M is retried in its own run from D's carry and paid last: it is now the last SENT issue, created before D.
+    time:Utc t3 = time:utcAddSeconds(t0, 180);
+    scoring:CoinPlan again = check planAt(95, t3);
+    test:assertEquals(again.carryIn, d.carryOut);
+    scoring:CoinIssue mRetried = check repo.begin(again, r1.id, t3);
+    test:assertEquals(mRetried.id, mIssue.id, "the same issue, tried again");
+    check repo.markSent(mRetried, "tx-c1-" + alice, t3);
+
+    // The next conversion takes M's carry: D was paid before M, so it didn't take this carry.
+    time:Utc t4 = time:utcAddSeconds(t0, 240);
+    scoring:CoinPlan next = check planAt(100, t4);
+    test:assertEquals(next.carryIn, mRetried.carryOut);
+    scoring:CoinRun r3 = check repo.openRun(check itPeriod(), t4);
+    scoring:CoinIssue started = check repo.begin(next, r3.id, t4);
+    test:assertEquals(started.status, scoring:COIN_PENDING, "the carry converts");
+
+    // While that issue is open, another run planned from the same carry is refused.
+    scoring:CoinRun r4 = check repo.openRun(check itPeriod(), t4);
+    scoring:CoinPlan twin = next.clone();
+    twin.references = [];
+    scoring:CoinIssue|error second = repo.begin(twin, r4.id, t4);
+    test:assertTrue(second is error && second.message().includes("Another conversion already took this carry"),
+            second is error ? second.message() : "begun twice");
+    check db.close();
+}
+

@@ -47,7 +47,8 @@ public isolated function leaverCandidates(postgresql:Client db, string[] directo
 }
 
 # Every employee the directory no longer lists, with no grace period and no limit: the Coins conversion passes them
-# over, so a person who has left stops being paid even while the leaver sweep is off. Erased rows are left out.
+# over, so a person who has left stops being paid even while the leaver sweep is off. Erased rows are included: their
+# placeholder email is never in the directory, so an erased person whose wallet is captured again is not paid either.
 #
 # + db - Client
 # + directoryEmails - Work emails the directory lists now
@@ -57,8 +58,7 @@ public isolated function employeesNotInDirectory(postgresql:Client db, string[] 
     string listed = store:arrayLiteral(from string e in directoryEmails select e.trim().toLowerAscii());
     stream<record {|string employee_id;|}, error?> rows = db->query(`
         SELECT employee_id FROM identity_employee
-        WHERE email::text NOT LIKE 'erased-%@amplify.invalid'
-          AND lower(email::text) <> ALL (CAST(${listed} AS text[]))`);
+        WHERE lower(email::text) <> ALL (CAST(${listed} AS text[]))`);
     return from var r in rows
         select r.employee_id;
 }

@@ -79,6 +79,18 @@ public isolated class PgCoinRepository {
         self.issues(sql:queryConcat(`SELECT `, issueColumns(), ` FROM scoring_coin_issue
                      WHERE status IN ('PENDING', 'UNKNOWN') ORDER BY attempted_at NULLS FIRST, id`));
 
+    public isolated function backedOff(time:Utc now) returns map<boolean>|error {
+        stream<record {|string employee_id;|}, error?> rows = self.db->query(`
+            SELECT DISTINCT employee_id FROM scoring_coin_issue
+            WHERE status = 'FAILED' AND next_attempt_at > CAST(${store:ts(now)} AS timestamptz)`);
+        map<boolean> held = {};
+        check from var r in rows
+            do {
+                held[r.employee_id] = true;
+            };
+        return held;
+    }
+
     public isolated function issuesOf(string runId) returns map<CoinIssue>|error {
         CoinIssue[] rows = check self.issues(sql:queryConcat(`SELECT `, issueColumns(), ` FROM scoring_coin_issue
                                               WHERE run_id = CAST(${runId} AS uuid)`));
@@ -213,9 +225,12 @@ public isolated class PgCoinRepository {
     }
 
     # Inside `beginTx`: makes sure the carry the plan uses is still free. A carry is the `carry_out` of the employee's
-    # last SENT issue, and nothing tags it, so two conversions planned at once (two calls straddling a period boundary)
-    # could both pay it. The last SENT row is locked first, so a second conversion waits here until the first commits;
-    # then the check runs on a fresh snapshot and sees the first one's issue.
+    # last SENT issue (latest `sent_at`), and nothing tags it, so two conversions planned at once (two calls straddling
+    # a period boundary) could both pay it. The last SENT row is locked first, so a second conversion waits here until
+    # the first commits; then the check runs on a fresh snapshot and sees the first one's issue. A competitor is an
+    # issue of another run that took a carry after that SENT row was paid (`created_at` after its `sent_at`) and is
+    # still open, or was paid. It is never judged by `created_at` against the SENT row's own: a FAILED issue retried
+    # later keeps its first `created_at`, and would make every later SENT issue look like a competitor.
     #
     # + plan - Plan with `carryIn > 0`
     # + runId - Run the plan belongs to (its own FAILED row is a retry, not a competitor)
@@ -235,8 +250,8 @@ public isolated class PgCoinRepository {
             SELECT count(*)::int FROM scoring_coin_issue
             WHERE employee_id = ${plan.employeeId} AND run_id <> CAST(${runId} AS uuid)
               AND (status IN ('PENDING', 'UNKNOWN')
-                   OR (status = 'SENT' AND id <> CAST(${lastPaid.id} AS uuid)
-                       AND created_at > (SELECT created_at FROM scoring_coin_issue WHERE id = CAST(${lastPaid.id} AS uuid))))`);
+                   OR (status = 'SENT' AND id <> CAST(${lastPaid.id} AS uuid) AND carry_in > 0
+                       AND created_at > (SELECT sent_at FROM scoring_coin_issue WHERE id = CAST(${lastPaid.id} AS uuid))))`);
         if competing > 0 {
             return error("Another conversion already took this carry");
         }
@@ -316,17 +331,22 @@ public isolated class PgCoinRepository {
         }
     }
 
-    public isolated function markUnknown(CoinIssue issue, string errorCode, time:Utc now) returns error? {
+    public isolated function markUnknown(CoinIssue issue, string errorCode, time:Utc now, time:Utc? recheckAt = ())
+            returns error? {
         final readonly & CoinIssue i = issue.cloneReadOnly();
         final readonly & time:Utc at = now.cloneReadOnly();
-        return store:inTransaction(isolated function () returns error? => self.markUnknownTx(i, errorCode, at));
+        final readonly & time:Utc? recheck = recheckAt.cloneReadOnly();
+        return store:inTransaction(isolated function () returns error? => self.markUnknownTx(i, errorCode, at, recheck));
     }
 
-    private isolated function markUnknownTx(CoinIssue issue, string errorCode, time:Utc now) returns error? {
+    private isolated function markUnknownTx(CoinIssue issue, string errorCode, time:Utc now, time:Utc? recheckAt)
+            returns error? {
+        string? recheck = recheckAt is time:Utc ? store:ts(recheckAt) : ();
         transaction {
             sql:ExecutionResult unknown = check self.db->execute(`
                 UPDATE scoring_coin_issue
                    SET status = 'UNKNOWN', last_error_code = ${errorCode},
+                       next_attempt_at = CAST(${recheck} AS timestamptz),
                        updated_at = CAST(${store:ts(now)} AS timestamptz)
                  WHERE id = CAST(${issue.id} AS uuid) AND status IN ('PENDING', 'UNKNOWN')`);
             if unknown.affectedRowCount != 1 {

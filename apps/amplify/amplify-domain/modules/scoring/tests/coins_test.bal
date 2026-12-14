@@ -347,7 +347,8 @@ isolated class FakeCoinRepo {
         }
     }
 
-    public isolated function markUnknown(CoinIssue issueIn, string errorCode, time:Utc now) returns error? {
+    public isolated function markUnknown(CoinIssue issueIn, string errorCode, time:Utc now, time:Utc? recheckAt = ())
+            returns error? {
         final CoinIssue & readonly issue = issueIn.cloneReadOnly();
         lock {
             FakeIssue? found = self.issueRows[issue.id];
@@ -357,6 +358,20 @@ isolated class FakeCoinRepo {
             FakeIssue i = found;
             i.status = COIN_UNKNOWN;
             i.lastErrorCode = errorCode;
+            i.nextAttemptAt = recheckAt;
+        }
+    }
+
+    public isolated function backedOff(time:Utc now) returns map<boolean>|error {
+        lock {
+            map<boolean> held = {};
+            foreach FakeIssue i in self.issueRows {
+                time:Utc? next = i.nextAttemptAt;
+                if i.status == COIN_FAILED && next is time:Utc && types:isBefore(now, next) {
+                    held[i.employeeId] = true;
+                }
+            }
+            return held.clone();
         }
     }
 
@@ -871,15 +886,71 @@ function aTransferThatNeverHappenedConvertsAgain() returns error? {
     svc.failFor("0xa", coins:OUTCOME_UNKNOWN, "UNKNOWN");
     _ = check convertCoins(repo, svc, ON, {}, DEC1);
     svc.clearFailures();
-    CoinRunReport r = check convertCoins(repo, svc, ON, {}, later(700));
-    test:assertEquals([r.reconciledNotSent, r.sent], [1, 0], "not found -> FAILED, but not resent in the same run");
-    test:assertEquals(svc.transfers().length(), 0, "a transfer the search had not listed yet gets time to show up");
+
+    // First empty search: the issue stays open (rows tagged) and is searched again after the back-off.
+    CoinRunReport first = check convertCoins(repo, svc, ON, {}, later(700));
+    test:assertEquals([first.stillOpen, first.reconciledNotSent, first.sent], [1, 0, 0]);
+    CoinIssue waiting = <CoinIssue>repo.issueOf("e1", "2026-12");
+    test:assertEquals([waiting.status, waiting.lastErrorCode], [COIN_UNKNOWN, ERR_NOT_FOUND_YET]);
+    test:assertEquals(repo.row(row).coinReference, waiting.reference, "nothing can take the rows meanwhile");
     CoinRunReport early = check convertCoins(repo, svc, ON, {}, later(700 + 600));
-    test:assertEquals(early.sent, 0, "still inside the back-off");
-    CoinRunReport retried = check convertCoins(repo, svc, ON, {}, later(700 + 900));
+    test:assertEquals([early.stillOpen, early.sent], [1, 0], "inside the back-off: no second search, no send");
+
+    // Second empty search, a back-off later: FAILED, the rows go back, and nothing is sent in this run.
+    CoinRunReport second = check convertCoins(repo, svc, ON, {}, later(700 + 900));
+    test:assertEquals([second.reconciledNotSent, second.sent], [1, 0]);
+    test:assertEquals(repo.row(row).coinReference, (), "the rows convert again later");
+    test:assertEquals(svc.transfers().length(), 0);
+    CoinRunReport held = check convertCoins(repo, svc, ON, {}, later(700 + 900 + 600));
+    test:assertEquals(held.sent, 0, "still inside the FAILED issue's back-off");
+
+    CoinRunReport retried = check convertCoins(repo, svc, ON, {}, later(700 + 900 + 900));
     test:assertEquals(retried.sent, 1, "planned and sent again once the back-off has passed");
     CoinIssue issue = <CoinIssue>repo.issueOf("e1", "2026-12");
     test:assertEquals([issue.status, issue.attempts], [COIN_SENT, 2]);
+    test:assertEquals(repo.row(row).status, types:PAID);
+    test:assertEquals(svc.transfers().length(), 1);
+}
+
+@test:Config
+function aTransferListedLateIsFoundByTheSecondSearch() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("e1", "0xa");
+    string row = repo.addRow("e1", 200);
+    FakeCoins svc = new;
+    svc.failFor("0xa", coins:OUTCOME_UNKNOWN, "UNKNOWN");
+    _ = check convertCoins(repo, svc, ON, {}, DEC1);
+    svc.clearFailures();
+    CoinRunReport first = check convertCoins(repo, svc, ON, {}, later(700));
+    test:assertEquals(first.stillOpen, 1, "the service hasn't listed it yet");
+    // The transfer did happen; the service lists it only now.
+    string late = svc.recordExtra("0xa", "20");
+    CoinRunReport second = check convertCoins(repo, svc, ON, {}, later(700 + 900));
+    test:assertEquals([second.reconciledSent, second.reconciledNotSent, second.sent], [1, 0, 0]);
+    CoinIssue issue = <CoinIssue>repo.issueOf("e1", "2026-12");
+    test:assertEquals([issue.status, issue.transferReference], [COIN_SENT, late]);
+    test:assertEquals(repo.row(row).status, types:PAID);
+    test:assertEquals(svc.transfers().length(), 1, "paid once: the late transfer, never a second one");
+}
+
+@test:Config
+function theBackOffHoldsInALaterPeriod() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("e1", "0xa");
+    string row = repo.addRow("e1", 200);
+    FakeCoins svc = new;
+    svc.failFor("0xa", coins:OUTCOME_UNKNOWN, "UNKNOWN");
+    _ = check convertCoins(repo, svc, ON, {}, DEC1);
+    svc.clearFailures();
+    _ = check convertCoins(repo, svc, ON, {}, later(700));
+    // The second search runs in January's run: the December issue is FAILED there, and January doesn't resend it.
+    time:Utc jan1 = later(31 * 86400);
+    CoinRunReport jan = check convertCoins(repo, svc, ON, {}, jan1);
+    test:assertEquals([jan.period, jan.reconciledNotSent, jan.sent, jan.passedOver], ["2027-01", 1, 0, 1]);
+    test:assertTrue(repo.issueOf("e1", "2027-01") is (), "no new issue in the period that reconciled it");
+    test:assertEquals(svc.transfers().length(), 0);
+    CoinRunReport afterBackOff = check convertCoins(repo, svc, ON, {}, time:utcAddSeconds(jan1, 901));
+    test:assertEquals(afterBackOff.sent, 1, "January sends it once December's back-off has passed");
     test:assertEquals(repo.row(row).status, types:PAID);
     test:assertEquals(svc.transfers().length(), 1);
 }

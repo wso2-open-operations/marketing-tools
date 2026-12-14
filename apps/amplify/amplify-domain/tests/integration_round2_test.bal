@@ -353,6 +353,11 @@ function testLeaverCandidatesNeedBothAbsenceAndDormancyAndErasureRemovesThem() r
             erased.toJsonString());
     string[] after = check identity:leaverCandidates(jobsDb, directory, 30, 1000);
     test:assertTrue(after.indexOf(ids[1]) is (), "an erased person is not found again");
+    // The Coins conversion's exclusion keeps the erased person: their placeholder email is never in the directory, so
+    // a wallet captured again after erasure still isn't paid.
+    string[] notListed = check identity:employeesNotInDirectory(jobsDb, directory);
+    test:assertTrue(notListed.indexOf(ids[1]) !is (), "an erased person is still passed over by the conversion");
+    test:assertTrue(notListed.indexOf(ids[0]) is (), "listed in the directory: paid as usual");
     int audited = check count(jobsDb, `SELECT count(*)::int FROM audit_log
         WHERE entity_id = ${ids[1]} AND action = 'EMPLOYEE_DATA_ERASED' AND reason = 'LEAVER_SWEEP'`);
     test:assertEquals(audited, 1);

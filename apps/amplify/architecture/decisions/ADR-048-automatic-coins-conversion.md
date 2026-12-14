@@ -149,3 +149,21 @@ The PO team wants rates such as 1 point = 0.01 Coins. Coins are now amounts with
   The reconcile compares amounts as decimals.
 - `GET /me/points` (`coins.blockCoins`, `coins.coinsReceived`) and history (`coins`) are numbers, not integers.
 - Open ask to the Coins team: confirm wallets show and spend fractional Coins.
+
+## Amendment 2026-12-14: two searches before a resend, a back-off across periods, the carry after a retry
+
+From the review of #318:
+
+1. **Two empty searches before anything is resent.** A reconcile that finds no transfer keeps the issue `UNKNOWN`
+   (`NOT_FOUND_YET`, rows still tagged) with a recheck time (the back-off). The first run after that searches again:
+   a transfer the service listed late is found then and the issue is SENT. Only a second empty search marks it FAILED
+   (`NOT_SENT`) and gives the rows back. Item 2 of the 2026-12-08 amendment still holds: nothing is resent in that run.
+2. **The back-off holds across periods.** Planning passes over every employee with a FAILED issue whose
+   `next_attempt_at` has not passed, in any run (`backedOff`), not only the current run's. A December issue found
+   unsent in January's run is not resent by January's run.
+3. **The carry after a retry.** A FAILED issue retried and paid after a later issue of another run keeps its first
+   `created_at`. The carry check no longer compares `created_at` with the last SENT issue's own; a competing SENT issue
+   is one of another run that took a carry and was created after the last SENT issue was paid (which a paid issue
+   cannot be, as the last SENT issue is the latest paid). Open PENDING or UNKNOWN issues of other runs still block it.
+4. **Erased people are not paid.** The directory check used by the conversion includes erased employees: their
+   placeholder email is never in the directory, so a wallet captured again after erasure is passed over.

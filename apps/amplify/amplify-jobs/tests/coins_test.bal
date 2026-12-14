@@ -85,9 +85,12 @@ isolated class OneEmployeeRepo {
         self.note("failed " + errorCode);
     }
 
-    public isolated function markUnknown(scoring:CoinIssue issue, string errorCode, time:Utc now) returns error? {
+    public isolated function markUnknown(scoring:CoinIssue issue, string errorCode, time:Utc now,
+            time:Utc? recheckAt = ()) returns error? {
         self.note("unknown " + errorCode);
     }
+
+    public isolated function backedOff(time:Utc now) returns map<boolean>|error => {};
 
     public isolated function finishRun(string runId, string status, string? stopReason, time:Utc now)
             returns scoring:CoinRunTotals|error {
