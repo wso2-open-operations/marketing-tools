@@ -20,6 +20,7 @@
 import amplify_api.auth;
 import amplify_common.types;
 import amplify_domain.connection;
+import amplify_domain.sharing;
 
 import ballerina/http;
 import ballerina/log;
@@ -148,7 +149,8 @@ isolated function teamFor(DirectoryIndex|error directory, string? email) returns
 # + text - The post's text or the repost's thoughts, `()` for none
 # + correlationId - Correlation id
 # + maxTags - Most tags allowed (`mention.max_per_post`, default `types:MENTION_MAX_COUNT`)
-# + return - The text with those labels, a 422 (`TOO_MANY_MENTIONS`, `MENTION_NOT_ALLOWED`), or an error
+# + return - The text with those labels, a 422 (`TOO_MANY_MENTIONS` past the limit or the stored-text length,
+# `MENTION_NOT_ALLOWED`), or an error
 isolated function checkMentions(auth:Principal p, string? text, string? correlationId,
         int maxTags = types:MENTION_MAX_COUNT) returns string?|http:UnprocessableEntity|error {
     if text is () {
@@ -161,6 +163,13 @@ isolated function checkMentions(auth:Principal p, string? text, string? correlat
     if tokens.length() > maxTags {
         return unprocessable(types:ERR_TOO_MANY_MENTIONS,
                 string `Tag at most ${maxTags} people or pages in one post`, correlationId);
+    }
+    // The stored text holds each tag's token (its employee id too), up to `sharing:STORED_TEXT_MAX_LENGTH`. Uuid ids
+    // fit 20 tags beside 3000 visible characters; longer ids may not, and then it is the tags that don't fit, not
+    // the text (which `sharing` would otherwise report as too long).
+    if text.length() > sharing:STORED_TEXT_MAX_LENGTH {
+        return unprocessable(types:ERR_TOO_MANY_MENTIONS,
+                "These tags don't fit with this much text. Remove a tag or shorten the post.", correlationId);
     }
     string[] ids = [];
     foreach types:MentionToken token in tokens {

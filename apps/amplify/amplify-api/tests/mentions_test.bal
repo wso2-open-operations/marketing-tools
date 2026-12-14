@@ -61,6 +61,30 @@ function theTagLimitIsTheSetting() returns error? {
 }
 
 @test:Config
+function tagsThatDontFitTheStoredTextAreRefusedAsTags() returns error? {
+    // Long ids (the token format allows 255): eight tags beside 2900 visible characters pass 5000 stored.
+    string id = "";
+    foreach int _ in 0 ..< 250 {
+        id += "x";
+    }
+    string text = "";
+    foreach int i in 1 ... 8 {
+        text += string `@[P${i}](amplify:person:${id}${i}) `;
+    }
+    foreach int _ in 0 ..< 2900 {
+        text += "a";
+    }
+    test:assertTrue(text.length() > 5000);
+    string?|http:UnprocessableEntity refused = check checkMentions(TAGGER, text, "corr-1", 20);
+    test:assertTrue(refused is http:UnprocessableEntity, "within the tag limit, but past the stored length");
+    if refused is http:UnprocessableEntity {
+        string body = refused?.body.toJson().toJsonString();
+        test:assertTrue(body.includes("TOO_MANY_MENTIONS"), body);
+        test:assertTrue(body.includes("These tags don't fit with this much text"), body);
+    }
+}
+
+@test:Config
 function theTagLimitSettingIsClampedToOneToTwenty() {
     time:Utc at = [1760000000, 0];
     test:assertEquals(settingsOf([]).mentionMaxPerPost, 5, "not stored: 5");
