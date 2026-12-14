@@ -69,7 +69,7 @@ a calling application, from its code:
 
 ## Rejected alternatives
 
-- **Approval step per conversion:** S012 already fixed the conversion as automatic; the PO team changes the rate.
+- **Approval step per conversion:** S012 already fixed the conversion as automatic; an admin changes the rate and schedule (amended 2026-12-08, below).
 - **Mapping employees to wallets with `GET /wallets`:** it carries no email.
 - **Retrying a timed-out transfer at once:** without a caller reference it can pay twice.
 
@@ -112,6 +112,28 @@ again.
 Consequence: until the page connection or an employee's own connection can read a member's post (LinkedIn may answer
 403 for both), such rows land with the PO team as `NOT_PERMITTED`, which is the designed fallback, not an outage.
 
+## Amendment (2026-12-08): no second transfer, no payment to leavers, rate and schedule are an admin's
+
+From the security review of threat model v0.6 (rows 18.2 and 18.6):
+
+1. **Only a clear refusal gives the rows back.** A transfer answered 401/403, 404, 429, or a 4xx naming one of the
+   service's own refusals (insufficient funds, recipient wallet not found, same wallet) moved nothing and is FAILED.
+   Every other answer the client does not expect (another 2xx, a redirect, a bare 400, a gateway 408 or 409) is
+   `OUTCOME_UNKNOWN`: the rows stay tagged and the next run reconciles the issue. FAILED therefore always means "nothing
+   moved", so FAILED issues are not reconciled.
+2. **No resend in the reconciling run.** A reconcile that finds no transfer marks the issue FAILED with the usual
+   back-off (15 minutes, doubling), not "due now", so a transfer the search had not listed yet gets time to show up.
+3. **One conversion at a time, also in one process.** `POST /coins/convert` takes an in-process flag before the
+   database lock (the lock sits on a one-connection client and a PostgreSQL session lock is re-entrant, so it only kept
+   other replicas out). A plan that uses a carry locks the employee's last SENT issue and refuses when another
+   conversion has started from that carry, so two calls straddling a period boundary cannot both pay it.
+4. **Leavers are not paid.** Each run reads the people directory (the leaver sweep's reader) and passes over everyone
+   it no longer lists, whatever `leaverSweepMode` is. A directory that fails, or lists fewer than
+   `leaverMinDirectorySize` people, skips the run (`DIRECTORY_UNAVAILABLE`). No directory configured: nobody is passed
+   over, and the run logs a warning.
+5. **The rate and the schedule are admin settings.** `coin.block_points`, `coin.block_coins` and `coin.schedule` left
+   `PO_SETTINGS`; only `PUT /admin/settings` changes them. The PO team keeps the own-post rules (`own_post.*`).
+
 ## Amendment 2026-12-09: fractional Coins (V034)
 
 The PO team wants rates such as 1 point = 0.01 Coins. Coins are now amounts with 2 decimal places; points stay whole.
@@ -127,3 +149,21 @@ The PO team wants rates such as 1 point = 0.01 Coins. Coins are now amounts with
   The reconcile compares amounts as decimals.
 - `GET /me/points` (`coins.blockCoins`, `coins.coinsReceived`) and history (`coins`) are numbers, not integers.
 - Open ask to the Coins team: confirm wallets show and spend fractional Coins.
+
+## Amendment 2026-12-14: two searches before a resend, a back-off across periods, the carry after a retry
+
+From the review of #318:
+
+1. **Two empty searches before anything is resent.** A reconcile that finds no transfer keeps the issue `UNKNOWN`
+   (`NOT_FOUND_YET`, rows still tagged) with a recheck time (the back-off). The first run after that searches again:
+   a transfer the service listed late is found then and the issue is SENT. Only a second empty search marks it FAILED
+   (`NOT_SENT`) and gives the rows back. Item 2 of the 2026-12-08 amendment still holds: nothing is resent in that run.
+2. **The back-off holds across periods.** Planning passes over every employee with a FAILED issue whose
+   `next_attempt_at` has not passed, in any run (`backedOff`), not only the current run's. A December issue found
+   unsent in January's run is not resent by January's run.
+3. **The carry after a retry.** A FAILED issue retried and paid after a later issue of another run keeps its first
+   `created_at`. The carry check no longer compares `created_at` with the last SENT issue's own; a competing SENT issue
+   is one of another run that took a carry and was created after the last SENT issue was paid (which a paid issue
+   cannot be, as the last SENT issue is the latest paid). Open PENDING or UNKNOWN issues of other runs still block it.
+4. **Erased people are not paid.** The directory check used by the conversion includes erased employees: their
+   placeholder email is never in the directory, so a wallet captured again after erasure is passed over.

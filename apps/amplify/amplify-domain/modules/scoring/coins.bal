@@ -79,6 +79,9 @@ public const STOP_OUTCOME_UNKNOWN = "OUTCOME_UNKNOWN";
 public const ERR_NOT_SENT = "NOT_SENT";
 # Reconcile found more than one possible transfer: an operator decides (docs/runbooks/operations.md).
 public const ERR_RECONCILE_AMBIGUOUS = "RECONCILE_AMBIGUOUS";
+# Reconcile found no transfer once. The issue stays UNKNOWN (rows tagged) and is searched again after the back-off;
+# only a second empty search marks it FAILED, so a transfer the service listed late is still found.
+public const ERR_NOT_FOUND_YET = "NOT_FOUND_YET";
 
 # First wait before a FAILED issue is retried in the same period, seconds (doubles per attempt).
 const decimal RETRY_BASE_SECONDS = 900;
@@ -240,6 +243,8 @@ public type CoinRunReport record {|
     int skippedNoWallet = 0;
     # Employees passed over: an open issue, already SENT this period, or a FAILED retry not due yet
     int passedOver = 0;
+    # Employees passed over because the directory no longer lists them
+    int notInDirectory = 0;
     # The period's totals
     CoinRunTotals? totals = ();
 |};
@@ -252,6 +257,9 @@ public type ConvertOptions record {|
     decimal reconcileAfterSeconds = 600;
     # Sent to the Coins service with every call
     string? correlationId = ();
+    # Employees the directory no longer lists: passed over, so a person who has left is not paid (their points stay
+    # HELD; the leaver sweep, when on, erases them later)
+    readonly & map<boolean> notInDirectory = {};
 |};
 
 # Persistence port of the conversion (`scoring_coin_*`, the ledger's settlement columns).
@@ -333,8 +341,17 @@ public type CoinRepository isolated object {
     # + issue - PENDING or UNKNOWN issue
     # + errorCode - Why
     # + now - Time
+    # + recheckAt - When the reconcile may search for it again (`ERR_NOT_FOUND_YET`); `()` = every run
     # + return - An error on failure
-    public isolated function markUnknown(CoinIssue issue, string errorCode, time:Utc now) returns error?;
+    public isolated function markUnknown(CoinIssue issue, string errorCode, time:Utc now, time:Utc? recheckAt = ())
+        returns error?;
+
+    # Employees with a FAILED issue in any run whose retry isn't due yet: planning passes them over in every run, so a
+    # back-off holds across periods, including in the run whose reconcile set it.
+    #
+    # + now - Run time
+    # + return - Employee ids, or an error
+    public isolated function backedOff(time:Utc now) returns map<boolean>|error;
 
     # Closes the run and refreshes the period's totals.
     #
@@ -588,13 +605,18 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     foreach CoinIssue i in check repo.openIssues() {
         open[i.employeeId] = true;
     }
+    map<boolean> held = check repo.backedOff(now);
     map<CoinIssue> existing = check repo.issuesOf(run.id);
     decimal runRemaining = settings.maxCoinsPerRun - check repo.committedCoins(run.id);
     CoinPlan[] sends = [];
     CoinPlan[] noWallet = [];
     foreach CoinCandidate c in check repo.candidates(verifiedSince(settings, now)) {
+        if options.notInDirectory.hasKey(c.employeeId) {
+            report.notInDirectory += 1;
+            continue;
+        }
         CoinIssue? ex = existing[c.employeeId];
-        if open.hasKey(c.employeeId) || (ex is CoinIssue && !retryDue(ex, now)) {
+        if open.hasKey(c.employeeId) || held.hasKey(c.employeeId) || (ex is CoinIssue && !retryDue(ex, now)) {
             report.passedOver += 1;
             continue;
         }
@@ -741,8 +763,10 @@ isolated function sendOne(CoinRepository repo, coins:CoinsPort port, CoinPlan pl
     return;
 }
 
-# Reconciles every open issue old enough: one matching transfer -> SENT; none -> FAILED (the rows convert again);
-# more than one -> UNKNOWN with `RECONCILE_AMBIGUOUS` for an operator.
+# Reconciles every open issue old enough: one matching transfer -> SENT; more than one -> UNKNOWN with
+# `RECONCILE_AMBIGUOUS` for an operator; none -> UNKNOWN with `ERR_NOT_FOUND_YET` and a recheck time (the rows stay
+# tagged), and none again once that time has passed -> FAILED with a back-off (the rows convert again in a later run,
+# never this one: `backedOff`). So nothing is resent before two searches, a back-off apart, have found no transfer.
 #
 # + repo - Conversion repository
 # + port - Coins service
@@ -757,6 +781,12 @@ isolated function reconcileOpen(CoinRepository repo, coins:CoinsPort port, strin
         time:Utc? at = issue.attemptedAt;
         string? wallet = issue.walletAddress;
         if at is () || wallet is () || time:utcDiffSeconds(now, at) < options.reconcileAfterSeconds {
+            report.stillOpen += 1;
+            continue;
+        }
+        time:Utc? recheck = issue.nextAttemptAt;
+        boolean notFoundBefore = issue.lastErrorCode == ERR_NOT_FOUND_YET;
+        if notFoundBefore && recheck is time:Utc && types:isBefore(now, recheck) {
             report.stillOpen += 1;
             continue;
         }
@@ -780,8 +810,15 @@ isolated function reconcileOpen(CoinRepository repo, coins:CoinsPort port, strin
         if matches.length() == 1 {
             check repo.markSent(issue, matches[0], now);
             report.reconciledSent += 1;
+        } else if matches.length() == 0 && page.total <= page.transactions.length() && !notFoundBefore {
+            // First empty search: keep the rows tagged and look again after the back-off, in case the service lists
+            // the transfer late.
+            check repo.markUnknown(issue, ERR_NOT_FOUND_YET, now, retryAt(issue.attempts, now));
+            report.stillOpen += 1;
         } else if matches.length() == 0 && page.total <= page.transactions.length() {
-            check repo.markFailed(issue, ERR_NOT_SENT, now, now);
+            // Second empty search, a back-off after the first: nothing moved. The rows go back, and the back-off
+            // keeps them from being sent again in this run (`backedOff`, across periods).
+            check repo.markFailed(issue, ERR_NOT_SENT, retryAt(issue.attempts, now), now);
             report.reconciledNotSent += 1;
         } else {
             // Two candidates, or more pages than one search reads: never guess with money.

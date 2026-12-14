@@ -17,7 +17,8 @@
 
 // Settings the resources depend on (`config_app_setting`), typed with defaults, and the rules for the
 // admin `PUT /admin/settings`: only known keys, values in range. The PO team changes the business numbers
-// (`PO_SETTINGS`) through `PUT /po/settings`; admins change everything.
+// (`PO_SETTINGS`, the external-share daily limit) through `PUT /po/settings`; admins change everything, including the
+// Coins rate and schedule.
 
 import amplify_api.scheduler;
 import amplify_common.linkedin;
@@ -180,11 +181,12 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_MIN_GROUP_SIZE]: {kind: "int", min: 1, max: 100}
 };
 
-# The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`). Switches and schedules stay
-# with admins (`PUT /admin/settings`, which can change these too).
-final readonly & string[] PO_SETTINGS = [SETTING_COIN_BLOCK_POINTS, SETTING_COIN_BLOCK_COINS, SETTING_COIN_SCHEDULE,
-    SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_OWN_POST_MIN_LENGTH, SETTING_OWN_POST_REQUIRED_TEXT,
-    SETTING_OWN_POST_MAX_PHOTOS];
+# The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`): the own-post rules. Switches,
+# schedules and the Coins rate and schedule (`coin.block_points`, `coin.block_coins`, `coin.schedule`) stay with
+# admins (`PUT /admin/settings`, which can change these too): one PO must not be able to change what every employee is
+# paid, or how often, on their own (threat model 18.6).
+final readonly & string[] PO_SETTINGS = [SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_OWN_POST_MIN_LENGTH,
+    SETTING_OWN_POST_REQUIRED_TEXT, SETTING_OWN_POST_MAX_PHOTOS];
 
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,

@@ -85,9 +85,12 @@ isolated class OneEmployeeRepo {
         self.note("failed " + errorCode);
     }
 
-    public isolated function markUnknown(scoring:CoinIssue issue, string errorCode, time:Utc now) returns error? {
+    public isolated function markUnknown(scoring:CoinIssue issue, string errorCode, time:Utc now,
+            time:Utc? recheckAt = ()) returns error? {
         self.note("unknown " + errorCode);
     }
+
+    public isolated function backedOff(time:Utc now) returns map<boolean>|error => {};
 
     public isolated function finishRun(string runId, string status, string? stopReason, time:Utc now)
             returns scoring:CoinRunTotals|error {
@@ -101,15 +104,53 @@ isolated class FakeCoinStore {
 
     private final scoring:CoinSettings & readonly s;
     private final OneEmployeeRepo repo;
+    private final readonly & string[] gone;
 
-    isolated function init(scoring:CoinSettings s, OneEmployeeRepo repo) {
+    isolated function init(scoring:CoinSettings s, OneEmployeeRepo repo, string[] gone = []) {
         self.s = s.cloneReadOnly();
         self.repo = repo;
+        self.gone = gone.cloneReadOnly();
     }
 
     isolated function settings() returns scoring:CoinSettings|error => self.s;
 
     isolated function repository() returns scoring:CoinRepository => self.repo;
+
+    isolated function employeesNotIn(string[] directoryEmails) returns string[]|error => self.gone;
+}
+
+isolated function directoryOf(int people) returns DirectoryReader =>
+    isolated function () returns string[]|error => from int i in 0 ..< people select string `p${i}@wso2.com`;
+
+@test:Config
+function testALeaverIsPassedOverAndABadDirectoryStopsTheRun() returns error? {
+    OneEmployeeRepo repo = new;
+    FakeCoinsService svc = new;
+    scoring:CoinRunReport|CoinsSkipped result = check runCoinConversion(
+            new FakeCoinStore({walletsEnabled: true}, repo, ["e1"]), svc, directoryOf(leaverMinDirectorySize), (),
+            COINS_T0);
+    if result is CoinsSkipped {
+        test:assertFail("expected a run");
+    }
+    test:assertEquals([result.sent, result.notInDirectory], [0, 1], "e1 has left: not paid");
+    test:assertEquals(svc.log(), [], "no transfer");
+
+    DirectoryReader failing = isolated function () returns string[]|error => error("directory down");
+    test:assertEquals(check runCoinConversion(new FakeCoinStore({walletsEnabled: true}, new OneEmployeeRepo()), svc,
+            failing, (), COINS_T0), <CoinsSkipped>{reason: "DIRECTORY_UNAVAILABLE"});
+    test:assertEquals(check runCoinConversion(new FakeCoinStore({walletsEnabled: true}, new OneEmployeeRepo()), svc,
+            directoryOf(leaverMinDirectorySize - 1), (), COINS_T0), <CoinsSkipped>{reason: "DIRECTORY_UNAVAILABLE"},
+            "a directory smaller than the trusted minimum is not believed");
+    test:assertEquals(svc.log(), [], "still no transfer");
+}
+
+@test:Config
+function testOnlyOneConversionRunsInThisProcess() {
+    test:assertTrue(takeCoinsFlag());
+    test:assertFalse(takeCoinsFlag(), "a second call in the same process is refused, whatever the database lock says");
+    releaseCoinsFlag();
+    test:assertTrue(takeCoinsFlag());
+    releaseCoinsFlag();
 }
 
 isolated class FakeCoinsService {
@@ -178,10 +219,10 @@ function testCoinSettingsFromRowsKeepDefaultsForBadValues() {
 function testWalletsOffAndNoServiceSkipTheRun() returns error? {
     OneEmployeeRepo repo = new;
     scoring:CoinRunReport|CoinsSkipped off = check runCoinConversion(new FakeCoinStore({}, repo), new FakeCoinsService(),
-            (), COINS_T0);
+            (), (), COINS_T0);
     test:assertEquals(off, <CoinsSkipped>{reason: "WALLETS_OFF"});
     scoring:CoinRunReport|CoinsSkipped unconfigured = check runCoinConversion(
-            new FakeCoinStore({walletsEnabled: true}, repo), (), (), COINS_T0);
+            new FakeCoinStore({walletsEnabled: true}, repo), (), (), (), COINS_T0);
     test:assertEquals(unconfigured, <CoinsSkipped>{reason: "COINS_NOT_CONFIGURED"});
     test:assertEquals(repo.log(), [], "nothing opened or written");
 }
@@ -191,7 +232,7 @@ function testOneEmployeeIsPaidThroughTheDomainConversion() returns error? {
     OneEmployeeRepo repo = new;
     FakeCoinsService svc = new;
     scoring:CoinRunReport|CoinsSkipped result = check runCoinConversion(new FakeCoinStore({walletsEnabled: true}, repo),
-            svc, "corr-coins", COINS_T0);
+            svc, (), "corr-coins", COINS_T0);
     if result is CoinsSkipped {
         test:assertFail("expected a run");
     }
