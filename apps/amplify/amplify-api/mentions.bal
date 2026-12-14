@@ -20,6 +20,7 @@
 import amplify_api.auth;
 import amplify_common.types;
 import amplify_domain.connection;
+import amplify_domain.sharing;
 
 import ballerina/http;
 import ballerina/log;
@@ -139,7 +140,7 @@ isolated function teamFor(DirectoryIndex|error directory, string? email) returns
     return key is string ? directory.teamNames[key] : ();
 }
 
-# The tags in a post's text, checked when it is submitted: at most `types:MENTION_MAX_COUNT`, each a colleague who
+# The tags in a post's text, checked when it is submitted: at most `maxTags` (`mention.max_per_post`), each a colleague who
 # allows tagging and is linked (or the company page when it is offered), never the caller. Each tag's label becomes
 # the name it will be published with, so the length, minimum and required-text rules check what readers will see;
 # if consent is withdrawn later, that name is posted as plain text.
@@ -147,9 +148,11 @@ isolated function teamFor(DirectoryIndex|error directory, string? email) returns
 # + p - Caller
 # + text - The post's text or the repost's thoughts, `()` for none
 # + correlationId - Correlation id
-# + return - The text with those labels, a 422 (`TOO_MANY_MENTIONS`, `MENTION_NOT_ALLOWED`), or an error
-isolated function checkMentions(auth:Principal p, string? text, string? correlationId)
-        returns string?|http:UnprocessableEntity|error {
+# + maxTags - Most tags allowed (`mention.max_per_post`, default `types:MENTION_MAX_COUNT`)
+# + return - The text with those labels, a 422 (`TOO_MANY_MENTIONS` past the limit or the stored-text length,
+# `MENTION_NOT_ALLOWED`), or an error
+isolated function checkMentions(auth:Principal p, string? text, string? correlationId,
+        int maxTags = types:MENTION_MAX_COUNT) returns string?|http:UnprocessableEntity|error {
     if text is () {
         return ();
     }
@@ -157,9 +160,16 @@ isolated function checkMentions(auth:Principal p, string? text, string? correlat
     if tokens.length() == 0 {
         return text;
     }
-    if tokens.length() > types:MENTION_MAX_COUNT {
+    if tokens.length() > maxTags {
         return unprocessable(types:ERR_TOO_MANY_MENTIONS,
-                string `Tag at most ${types:MENTION_MAX_COUNT} people or pages in one post`, correlationId);
+                string `Tag at most ${maxTags} people or pages in one post`, correlationId);
+    }
+    // The stored text holds each tag's token (its employee id too), up to `sharing:STORED_TEXT_MAX_LENGTH`. Uuid ids
+    // fit 20 tags beside 3000 visible characters; longer ids may not, and then it is the tags that don't fit, not
+    // the text (which `sharing` would otherwise report as too long).
+    if text.length() > sharing:STORED_TEXT_MAX_LENGTH {
+        return unprocessable(types:ERR_TOO_MANY_MENTIONS,
+                "These tags don't fit with this much text. Remove a tag or shorten the post.", correlationId);
     }
     string[] ids = [];
     foreach types:MentionToken token in tokens {

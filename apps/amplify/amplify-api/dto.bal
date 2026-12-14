@@ -224,6 +224,8 @@ type OwnPostRulesDto record {|
     string? requiredText;
     # Most photos one post may carry; 0 = photos are off
     int maxPhotos;
+    # Most people or pages one post or one repost's thoughts may tag (`mention.max_per_post`)
+    int maxMentions;
     # Largest photo, bytes
     int photoMaxBytes;
     # Photo types accepted

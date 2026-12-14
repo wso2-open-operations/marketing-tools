@@ -124,6 +124,11 @@ const string SETTING_OWN_POST_WEEKLY_LIMIT = "own_post.weekly_limit";
 const string SETTING_OWN_POST_MIN_LENGTH = "own_post.min_length";
 const string SETTING_OWN_POST_REQUIRED_TEXT = "own_post.required_text";
 const string SETTING_OWN_POST_MAX_PHOTOS = "own_post.max_photos";
+# Most people or pages one post or one repost's thoughts may tag (ADR-052 amendment 2026-12-14).
+const string SETTING_MENTION_MAX_PER_POST = "mention.max_per_post";
+# Highest `mention.max_per_post`. A tag with an employee id (a uuid) adds about 56 stored characters to its name, so
+# 20 stay well inside `sharing:STORED_TEXT_MAX_LENGTH`'s 2000 beyond the visible text.
+const int MENTION_MAX_PER_POST_LIMIT = 20;
 # Retired with pasting post links (ADR-051): still seeded, no longer read or listed
 const string SETTING_EXTERNAL_SHARE_DAILY_LIMIT = "external_share.daily_limit";
 # Coins (phase 2, ADR-048): points per block and Coins per block (only whole blocks convert), how often points convert,

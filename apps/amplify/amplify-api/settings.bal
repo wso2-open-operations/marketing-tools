@@ -22,6 +22,7 @@
 
 import amplify_api.scheduler;
 import amplify_common.linkedin;
+import amplify_common.types;
 import amplify_domain.scoring;
 import amplify_domain.store;
 
@@ -64,6 +65,8 @@ type Settings record {|
     string ownPostRequiredText = "";
     # `own_post.max_photos`: most photos one own post may carry (LinkedIn takes up to 20); 0 = photos are off
     int ownPostMaxPhotos = 5;
+    # `mention.max_per_post`: most people or pages one post or one repost's thoughts may tag (1 to 20)
+    int mentionMaxPerPost = types:MENTION_MAX_COUNT;
     # `coin.block_points`: points in one conversion block
     int coinBlockPoints = 100;
     # `coin.block_coins`: Coins one block becomes
@@ -143,6 +146,7 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_OWN_POST_MIN_LENGTH]: {kind: "int", min: 0, max: 1000},
     [SETTING_OWN_POST_REQUIRED_TEXT]: {kind: "text", max: 100},
     [SETTING_OWN_POST_MAX_PHOTOS]: {kind: "int", min: 0, max: 20},
+    [SETTING_MENTION_MAX_PER_POST]: {kind: "int", min: 1, max: MENTION_MAX_PER_POST_LIMIT},
     // Tight on purpose: the PO team changes these without an admin, and one typo would mis-convert everyone's
     // held points at the next run. The ratio is checked too (`withCoinRateChecked`): at most 1 Coin per point.
     // 1 point = 0.01 Coins is block_points 1, block_coins 0.01.
@@ -181,12 +185,12 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     [SETTING_MIN_GROUP_SIZE]: {kind: "int", min: 1, max: 100}
 };
 
-# The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`): the own-post rules. Switches,
-# schedules and the Coins rate and schedule (`coin.block_points`, `coin.block_coins`, `coin.schedule`) stay with
-# admins (`PUT /admin/settings`, which can change these too): one PO must not be able to change what every employee is
-# paid, or how often, on their own (threat model 18.6).
+# The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`): the own-post rules and the tag
+# limit. Switches, schedules and the Coins rate and schedule (`coin.block_points`, `coin.block_coins`, `coin.schedule`)
+# stay with admins (`PUT /admin/settings`, which can change these too): one PO must not be able to change what every
+# employee is paid, or how often, on their own (threat model 18.6).
 final readonly & string[] PO_SETTINGS = [SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_OWN_POST_MIN_LENGTH,
-    SETTING_OWN_POST_REQUIRED_TEXT, SETTING_OWN_POST_MAX_PHOTOS];
+    SETTING_OWN_POST_REQUIRED_TEXT, SETTING_OWN_POST_MAX_PHOTOS, SETTING_MENTION_MAX_PER_POST];
 
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,
@@ -312,6 +316,11 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
             SETTING_OWN_POST_MAX_PHOTOS => {
                 // One rule for a stored value outside 0 to 20 (set in the database; PUT refuses it): clamp it.
                 s.ownPostMaxPhotos = v is int ? int:max(0, int:min(v, linkedin:PHOTOS_MAX)) : s.ownPostMaxPhotos;
+            }
+            SETTING_MENTION_MAX_PER_POST => {
+                // A stored value outside 1 to 20 (set in the database; PUT refuses it) is clamped, as photos are.
+                s.mentionMaxPerPost = v is int ? int:max(1, int:min(v, MENTION_MAX_PER_POST_LIMIT))
+                    : s.mentionMaxPerPost;
             }
             SETTING_COIN_BLOCK_POINTS => {
                 s.coinBlockPoints = v is int && v > 0 ? v : s.coinBlockPoints;

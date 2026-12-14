@@ -46,3 +46,17 @@ one-wso2 #574 (BechtelCanDoIt) informed this design; this is a separate, consent
   so a queued tag of them is then written as plain text.
 - Erasure deletes the consent row; `member_name` goes with the connection row erasure already deletes.
 - Not supported: tagging people who never linked LinkedIn in Amplify, people outside WSO2, other companies' pages.
+
+## Amendment 2026-12-14: the tag limit is a setting (S023)
+
+- The most tags in one post or one repost's thoughts is `mention.max_per_post` (S023, default 5, 1 to 20), a PO
+  setting on Amplify Admin, instead of the fixed 5. amplify-api checks it on submit (`TOO_MANY_MENTIONS` names the
+  limit) and returns it in `GET /me/own-posts` `rules.maxMentions`, which the composer and the share dialog count
+  against. A stored value outside 1 to 20 is clamped.
+- The stored text: `sharing:STORED_TEXT_MAX_LENGTH` (5000, V037) leaves 2000 characters beyond the 3000 visible
+  ones. A tag adds its token around the name: about 56 characters with a uuid employee id (Asgardeo's `sub`), so 20
+  tags fit; the token format allows ids up to 255 characters (about 275), which fit only 7. So the length is enforced,
+  not assumed: amplify-api refuses a text whose tokens take it past 5000 with `TOO_MANY_MENTIONS` ("These tags don't
+  fit with this much text"), before any lookup, and `sharing` checks it again. Nothing reaches the database
+  constraint, and no migration is needed. Widening it is the option if longer ids ever appear.
+- LinkedIn shows posts that tag many people to fewer people; the default stays 5.

@@ -322,7 +322,7 @@ paths:
       tags: [C1 Sharing]
       operationId: requestShare
       x-access: EMPLOYEE
-      description: Queues "Amplify, share this for me" (202). One per campaign per employee; asking again after FAILED retries the same row (ADR-015). An employee gets 404 for a campaign that is archived, scheduled or closed (same as `GET /campaigns/{id}`); an editor gets `CAMPAIGN_CLOSED` or `CAMPAIGN_ARCHIVED`. Thoughts may tag colleagues who allow it (`GET /mentions`). Errors - `LINKEDIN_NOT_CONNECTED`, `NEEDS_RECONNECT`, `CAMPAIGN_CLOSED` (editors), `DUPLICATE_ACTION`, `FEATURE_DISABLED`, `TOO_MANY_MENTIONS`, `MENTION_NOT_ALLOWED`.
+      description: Queues "Amplify, share this for me" (202). One per campaign per employee; asking again after FAILED retries the same row (ADR-015). An employee gets 404 for a campaign that is archived, scheduled or closed (same as `GET /campaigns/{id}`); an editor gets `CAMPAIGN_CLOSED` or `CAMPAIGN_ARCHIVED`. Thoughts may tag colleagues who allow it (`GET /mentions`), at most `mention.max_per_post` (default 5). Errors - `LINKEDIN_NOT_CONNECTED`, `NEEDS_RECONNECT`, `CAMPAIGN_CLOSED` (editors), `DUPLICATE_ACTION`, `FEATURE_DISABLED`, `TOO_MANY_MENTIONS`, `MENTION_NOT_ALLOWED`.
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {$ref: "#/components/parameters/IdempotencyKey"}
@@ -486,7 +486,7 @@ paths:
         422 `POST_TEXT_*`), and at most `own_post.weekly_limit` own posts that didn't fail count in any 7 days
         (429 `WEEKLY_LIMIT_REACHED`). The same text while an earlier one still waits to be posted is a double click
         (409 `DUPLICATE_ACTION`). A `#tag` becomes a LinkedIn hashtag. Tags (`@[name](amplify:person:<id>)`,
-        `@[name](amplify:org)`, see `GET /mentions`) count as their names toward the lengths; at most 5 (422
+        `@[name](amplify:org)`, see `GET /mentions`) count as their names toward the lengths; at most `mention.max_per_post` (default 5; 422
         `TOO_MANY_MENTIONS`), each someone who allows tagging (422 `MENTION_NOT_ALLOWED`). The text is kept only
         until it is published. This replaces pasting a link to a post written elsewhere (`POST /external-shares`, retired).
       parameters:
@@ -1455,7 +1455,7 @@ paths:
       tags: [S5 Admin]
       operationId: listPoSettings
       x-access: CAN_POINT_RULES
-      description: The business settings the PO team changes on Amplify Admin, the own-post rules `own_post.weekly_limit`, `own_post.min_length`, `own_post.required_text` and `own_post.max_photos`. The Coins rate and schedule (`coin.block_points` whole points 1 to 10000, `coin.block_coins` Coins 0.01 to 1000 with at most 2 decimal places, `coin.schedule`) are admin settings (`/admin/settings`); a PO sending them gets 403 `ROLE_NOT_PERMITTED`.
+      description: The business settings the PO team changes on Amplify Admin, the own-post rules `own_post.weekly_limit`, `own_post.min_length`, `own_post.required_text` and `own_post.max_photos`, and `mention.max_per_post` (1 to 20, the most people or pages one post or one repost's thoughts may tag). The Coins rate and schedule (`coin.block_points` whole points 1 to 10000, `coin.block_coins` Coins 0.01 to 1000 with at most 2 decimal places, `coin.schedule`) are admin settings (`/admin/settings`); a PO sending them gets 403 `ROLE_NOT_PERMITTED`.
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       responses:
         "200":
@@ -2005,7 +2005,7 @@ components:
         photoRefused: {type: boolean, description: "LinkedIn refused it with its photo (the photo may have expired): post it again"}
     OwnPostRules:
       type: object
-      required: [weeklyLimit, usedThisWeek, minLength, maxLength, maxPhotos, photoMaxBytes, photoTypes, altTextMaxLength]
+      required: [weeklyLimit, usedThisWeek, minLength, maxLength, maxPhotos, maxMentions, photoMaxBytes, photoTypes, altTextMaxLength]
       properties:
         weeklyLimit: {type: integer, minimum: 0, description: "Own posts allowed in any 7 days; 0 = no limit"}
         usedThisWeek: {type: integer, minimum: 0, description: "Own posts the caller wrote in the last 7 days that didn't fail"}
@@ -2013,6 +2013,7 @@ components:
         maxLength: {type: integer, description: "LinkedIn's post text limit"}
         requiredText: {type: string, nullable: true, description: "Text every post must contain, compared without case"}
         maxPhotos: {type: integer, minimum: 0, maximum: 20, description: "Most photos one post may carry (`own_post.max_photos`); 0 = photos are off"}
+        maxMentions: {type: integer, minimum: 1, maximum: 20, description: "Most people or pages one post or one repost's thoughts may tag (`mention.max_per_post`, default 5); more is 422 `TOO_MANY_MENTIONS`"}
         photoMaxBytes: {type: integer, description: "Largest photo, bytes (5 MB)"}
         photoTypes: {type: array, items: {type: string}, description: "Photo types accepted (`image/jpeg`, `image/png`)"}
         altTextMaxLength: {type: integer, description: "Longest alt text per photo, characters"}
