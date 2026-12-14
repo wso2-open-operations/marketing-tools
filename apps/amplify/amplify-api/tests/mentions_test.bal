@@ -19,6 +19,7 @@ import amplify_api.auth;
 
 import ballerina/http;
 import ballerina/test;
+import ballerina/time;
 
 final auth:Principal & readonly TAGGER = {employeeId: "e-tagger", email: "t@example.com", displayName: "T", roles: [],
     grants: [auth:EMPLOYEE], issuer: "test"};
@@ -42,6 +43,37 @@ function moreThanFiveTagsIsRefusedBeforeAnyLookup() returns error? {
         json body = refused?.body.toJson();
         test:assertTrue(body.toJsonString().includes("TOO_MANY_MENTIONS"), body.toJsonString());
     }
+}
+
+@test:Config
+function theTagLimitIsTheSetting() returns error? {
+    string text = "";
+    foreach int i in 1 ... 4 {
+        text += string `@[P${i}](amplify:person:emp-${i}) `;
+    }
+    string?|http:UnprocessableEntity refused = check checkMentions(TAGGER, text, "corr-1", 3);
+    test:assertTrue(refused is http:UnprocessableEntity, "4 tags with mention.max_per_post at 3");
+    if refused is http:UnprocessableEntity {
+        string body = refused?.body.toJson().toJsonString();
+        test:assertTrue(body.includes("TOO_MANY_MENTIONS"), body);
+        test:assertTrue(body.includes("Tag at most 3 people or pages"), "the message names the limit in force: " + body);
+    }
+}
+
+@test:Config
+function theTagLimitSettingIsClampedToOneToTwenty() {
+    time:Utc at = [1760000000, 0];
+    test:assertEquals(settingsOf([]).mentionMaxPerPost, 5, "not stored: 5");
+    test:assertEquals(settingsOf([{key: "mention.max_per_post", value: 8, updatedBy: "po", updatedAt: at, version: 2}])
+        .mentionMaxPerPost, 8);
+    test:assertEquals(settingsOf([{key: "mention.max_per_post", value: 50, updatedBy: "db", updatedAt: at, version: 1}])
+        .mentionMaxPerPost, 20, "above 20: 20");
+    test:assertEquals(settingsOf([{key: "mention.max_per_post", value: 0, updatedBy: "db", updatedAt: at, version: 1}])
+        .mentionMaxPerPost, 1, "below 1: 1");
+    test:assertEquals(settingsOf([{key: "mention.max_per_post", value: "many", updatedBy: "db", updatedAt: at,
+        version: 1}]).mentionMaxPerPost, 5, "not a number: the default");
+    test:assertTrue(PO_SETTINGS.indexOf("mention.max_per_post") is int, "the PO team changes it");
+    test:assertEquals(EDITABLE_SETTINGS["mention.max_per_post"], {kind: "int", min: 1, max: 20, values: []});
 }
 
 @test:Config

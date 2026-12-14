@@ -460,7 +460,8 @@ isolated function requestShare(auth:Principal p, string? correlationId, string i
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
-        string?|http:UnprocessableEntity commentary = check checkMentions(p, body.commentary, correlationId);
+        string?|http:UnprocessableEntity commentary = check checkMentions(p, body.commentary, correlationId,
+                settings.mentionMaxPerPost);
         if commentary is http:UnprocessableEntity {
             return commentary;
         }
@@ -502,7 +503,8 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         if linked is () || linked.removedAt !is () {
             return conflicted(LINKEDIN_NOT_CONNECTED, "Connect your LinkedIn account first", correlationId);
         }
-        string?|http:UnprocessableEntity tagged = check checkMentions(p, body.text, correlationId);
+        string?|http:UnprocessableEntity tagged = check checkMentions(p, body.text, correlationId,
+                settings.mentionMaxPerPost);
         if tagged is http:UnprocessableEntity {
             return tagged;
         }
