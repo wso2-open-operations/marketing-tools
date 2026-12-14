@@ -23,7 +23,7 @@ PostgreSQL, one schema per bounded context. LinkedIn tokens live in a **daily ti
 
 The deployed database is **Azure Database for PostgreSQL** (Azure managed), not Aiven as this ADR and older docs said. Nothing in the decision changes. What changes is where the D2 check and the console steps happen:
 
-- Extensions: on Azure, `citext` and `pg_trgm` must be allow-listed in the `azure.extensions` server parameter before `CREATE EXTENSION` works. Run `d2_extensions.sql` against the Azure server.
+- Extensions: on Azure, `citext` and `pg_trgm` must be allow-listed in the `azure.extensions` server parameter before `CREATE EXTENSION` works. Run `d2_extensions.sql` against the Azure server: it reports both whether each extension is available (`pg_available_extensions`) and whether it is allow-listed (`azure.extensions`, `allow_listed` must be true for both). Record both results before M3; an available but not allow-listed extension makes V001 fail at `CREATE EXTENSION`.
 - Backups, restore, firewall rules and the CA certificate are Azure portal steps (`docs/runbooks/operations.md`).
 
 ## Links

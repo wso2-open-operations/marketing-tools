@@ -29,6 +29,14 @@ FROM pg_available_extensions
 WHERE name IN ('pg_partman', 'pg_cron', 'pgaudit', 'citext', 'pg_trgm')
 ORDER BY need DESC, name;
 
+-- Azure only: an available extension still needs the `azure.extensions` allow-list before CREATE EXTENSION works.
+-- `allow_list` is NULL on a server that isn't Azure. On Azure, both rows must say true.
+SELECT r.name,
+       current_setting('azure.extensions', true) AS allow_list,
+       r.name = ANY (string_to_array(replace(lower(coalesce(current_setting('azure.extensions', true), '')), ' ', ''), ','))
+           AS allow_listed
+FROM (VALUES ('citext'), ('pg_trgm')) AS r(name);
+
 -- Anything required that is not listed at all:
 SELECT r.name AS missing_required
 FROM (VALUES ('citext'), ('pg_trgm')) AS r(name)

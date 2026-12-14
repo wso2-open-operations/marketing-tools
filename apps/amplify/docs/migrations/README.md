@@ -7,20 +7,21 @@ Schema source of truth: `architecture/solution/Phase 1/phase1-data-model.md`. Sc
 
 ## Running the migrate runner
 
-The runner connects as the **bootstrap admin** (the Azure server admin login, local `postgres`), because V001
-creates the roles. Configurables (Choreo: secrets / env `BAL_CONFIG_VAR_*`):
+The runner connects as the environment's **login user**, the one database user Amplify gets (ADR-043; local
+`amplify`). It owns every object and every component connects as it; there are no roles. The DBA creates that
+user and its schema (same name) before the first run, and allow-lists `citext` and `pg_trgm` on Azure
+(`azure.extensions`). V001 creates no role and no schema: it checks that the schema and the extensions exist.
+Configurables (Choreo: secrets / env `BAL_CONFIG_VAR_*`):
 
 | Key | Meaning |
 | --- | --- |
-| `dbHost`, `dbPort`, `dbName`, `dbUser`, `dbSslMode` | Connection (`dbSslMode` defaults to `VERIFY_FULL`; `DISABLE` only locally) |
-| `dbSslRootCert` | Managed Postgres CA PEM path (Choreo file mount, `BAL_CONFIG_VAR_DBSSLROOTCERT`, per environment). The runner warns at start-up when a remote server isn't verified |
-| `dbPassword` | Bootstrap admin password (secret) |
-| `apiDbPassword`, `jobsDbPassword`, `readonlyDbPassword` | Login passwords for the app roles (secrets, 16+ characters). Empty = leave the role as it is |
+| `dbHost`, `dbPort`, `dbName`, `dbUser`, `dbSslMode` | Connection (`dbUser` is the login user; `dbSslMode` defaults to `VERIFY_FULL`; `DISABLE` only locally) |
+| `dbSslRootCert` | Managed Postgres CA PEM path (Choreo file mount, `BAL_CONFIG_VAR_DBSSLROOTCERT`, per environment). On Azure, the combined root CA bundle (operations runbook §12). The runner warns at start-up when a remote server isn't verified |
+| `dbPassword` | The login user's password (secret) |
+| `dbSchema` | Schema every table lives in; empty = the login user's name |
 | `migrationsDir`, `seedDir`, `dryRun` | Folders, and report-only mode (see below) |
 
-Role passwords never appear in a script. Roles are created `NOLOGIN`; after the scripts the runner calls
-`public.amplify_set_login_password(role, password)` with bind parameters, which quotes with `format(%L)`.
-`amplify_migrate` stays `NOLOGIN`: the runner reaches it through `SET LOCAL ROLE`.
+No password appears in a script, and the runner sets none.
 
 Each script runs in its own transaction under a transaction-level advisory lock, and is recorded in
 `public.schema_version` with a SHA-256 checksum. A rerun applies nothing; a changed applied script stops the run.
@@ -29,7 +30,7 @@ order only, so a late-arriving `V0NN` must be renumbered above the highest appli
 
 `dryRun = true` connects to the database but creates nothing (not even `public.schema_version`) and runs no
 script. It logs each script as `pending`, `applied` or `changed` and fails when any is `changed`, so it doubles
-as a checksum check before a deploy. Roles and passwords are not touched.
+as a checksum check before a deploy.
 
 Local: `make up` runs it once before api/jobs start; `make seed` reruns it (compose pins `postgres:17`).
 
