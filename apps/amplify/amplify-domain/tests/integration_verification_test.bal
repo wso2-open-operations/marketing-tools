@@ -117,6 +117,10 @@ function testVerificationOutcomesAndTheConversionRule() returns error? {
     string[] takenNow = from scoring:ConvertibleRow r in c4.rows select r.reference;
     test:assertTrue(takenNow.indexOf(refs[2]) is (), "the removed original waits with its reversal");
     test:assertTrue(takenNow.indexOf(reversal.reference) is ());
+    string[] uncheckedNow = from scoring:ConvertibleRow r
+        in (<scoring:CoinCandidate>find(check coins.candidates(()), alice)).rows select r.reference;
+    test:assertTrue(uncheckedNow.indexOf(refs[2]) is (), "verification off: the removed original waits with its reversal");
+    test:assertTrue(uncheckedNow.indexOf(refs[0]) !is (), "verification off: an unreversed row still converts");
     check po2.updateSettlement(reversal.reference, types:HELD, now);
     scoring:CoinCandidate c5 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
     test:assertEquals(c5.rows.length(), 4, "cleared again: the pair converts together");
