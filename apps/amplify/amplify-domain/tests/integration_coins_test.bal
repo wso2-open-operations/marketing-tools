@@ -251,9 +251,10 @@ function testSettledIssueWalletsAreMasked() returns error? {
     scoring:CoinRun run = check repo.openRun(period, time:utcNow());
     _ = check db->execute(`
         INSERT INTO scoring_coin_issue (run_id, employee_id, points_in, carry_in, coins, carry_out, block_points,
-            block_coins, wallet_address, reference, status, attempts, created_at, updated_at)
+            block_coins, wallet_address, reference, transfer_reference, status, attempts, sent_at, created_at, updated_at)
         VALUES (CAST(${run.id} AS uuid), ${carol}, 100, 0, 10, 0, 100, 10, '0xcarol0000cccc', ${scoring:newCoinReference()},
-            'SENT', 1, now() - interval '40 days', now() - interval '40 days')`);
+            ${"tx-mask-" + carol}, 'SENT', 1, now() - interval '40 days', now() - interval '40 days',
+            now() - interval '40 days')`);
     test:assertTrue(check scoring:maskSettledIssueWallets(db, 30) >= 1);
     string masked = check db->queryRow(`SELECT wallet_address FROM scoring_coin_issue
         WHERE run_id = CAST(${run.id} AS uuid) AND employee_id = ${carol}`);
