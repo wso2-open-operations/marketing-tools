@@ -828,6 +828,14 @@ service http:InterceptableService / on apiListener {
     resource function get dashboards/scorecard(http:RequestContext ctx)
             returns http:Response|ProblemResponse|error => dashboardScorecard(cid(ctx));
 
+    # Influence: how people heard about Amplify and who brought colleagues in (#2576).
+    #
+    # + ctx - Request context
+    # + days - Period, 1-366 (default 30)
+    # + return - The board, or problem details
+    resource function get dashboards/influence(http:RequestContext ctx, int days = 30)
+            returns http:Response|ProblemResponse|error => dashboardInfluence(cid(ctx), days);
+
     # Own points, rank and monthly history.
     #
     # + ctx - Request context
@@ -1029,6 +1037,31 @@ service http:InterceptableService / on apiListener {
     # + return - `{items}`, or problem details
     resource function get mentions(http:RequestContext ctx, string? q) returns http:Response|ProblemResponse|error =>
         okJson(mentionSuggestions(check principalOf(ctx), cid(ctx), q));
+
+    # How the caller heard about Amplify; `answered` false means ask once (#2576).
+    #
+    # + ctx - Request context
+    # + return - The answer, or problem details
+    resource function get me/referral(http:RequestContext ctx) returns http:Response|ProblemResponse|error =>
+        okJson(referralAnswer(check principalOf(ctx), cid(ctx)));
+
+    # Records how the caller heard about Amplify (audited). The first answer stands.
+    #
+    # + ctx - Request context
+    # + body - `{channel, referrerId?, otherText?}`
+    # + return - The stored answer, or problem details
+    resource function put me/referral(http:RequestContext ctx, @http:Payload ReferralBody body)
+            returns http:Response|ProblemResponse|error =>
+        okJson(setReferralAnswer(check principalOf(ctx), cid(ctx), body));
+
+    # Colleagues for the "Who was it?" picker: names and teams only.
+    #
+    # + ctx - Request context
+    # + q - Part of a name, 2 to 50 characters
+    # + return - `{items}`, or problem details
+    resource function get referral/colleagues(http:RequestContext ctx, string? q)
+            returns http:Response|ProblemResponse|error =>
+        okJson(referralColleagues(check principalOf(ctx), cid(ctx), q));
 
     # The caller's Reach connection (post analytics through the Community Management app).
     #
