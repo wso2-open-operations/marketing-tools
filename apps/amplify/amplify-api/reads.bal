@@ -912,6 +912,8 @@ isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scor
         blockCoins: settings.coinBlockCoins,
         schedule: settings.coinSchedule,
         heldPoints: held,
+        // Converted so far: PAID rows only, so points waiting for the PO team (action required) aren't counted.
+        paidPoints: summary.paid < 0 ? 0 : summary.paid,
         carryPoints: coinRow.carryPoints,
         pointsTowardNext: (held + coinRow.carryPoints) % settings.coinBlockPoints,
         coinsReceived: coinRow.coinsReceived,

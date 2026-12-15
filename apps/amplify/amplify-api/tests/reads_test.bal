@@ -780,6 +780,9 @@ function testCoinsProgressIsTheRestOfTheBlock() {
     json coins = coinsOf(s, {total: 1240, held: 1240, paid: 0, actionRequired: 0}, none);
     test:assertEquals((<map<json>>coins)["pointsTowardNext"], 40, "1,240 points: 12 blocks and 40 toward the next");
     test:assertEquals((<map<json>>coins)["wallet"], (), "no wallet captured");
+    test:assertEquals((<map<json>>coins)["paidPoints"], 0);
+    json waiting = coinsOf(s, {total: 45, held: 0, paid: 40, actionRequired: 1}, none);
+    test:assertEquals((<map<json>>waiting)["paidPoints"], 40, "converted is PAID only, not the 5 action-required points");
     json negative = coinsOf(s, {total: -5, held: -5, paid: 0, actionRequired: 0}, none);
     test:assertEquals((<map<json>>negative)["pointsTowardNext"], 0, "a reversal can't make progress negative");
     json carried = coinsOf(s, {total: 300, held: 70, paid: 230, actionRequired: 0},
