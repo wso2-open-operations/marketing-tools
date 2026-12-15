@@ -661,7 +661,7 @@ paths:
               required: [channel]
               additionalProperties: false
               properties:
-                channel: {type: string, enum: [COLLEAGUE, NOVERA, GOOGLE_CHAT, MANAGER, OTHER, SKIPPED]}
+                channel: {type: string, enum: [COLLEAGUE, NOVERA, MANAGER, OTHER, SKIPPED]}
                 referrerId: {type: string, maxLength: 255, description: "The colleague's employeeId from /referral/colleagues; COLLEAGUE only"}
                 otherText: {type: string, maxLength: 200, description: "OTHER only"}
       responses:
@@ -2114,7 +2114,7 @@ components:
       required: [answered, channel, referrerId, referrerName, otherText, answeredAt]
       properties:
         answered: {type: boolean, description: "False until the caller answers or skips; the portal asks only then"}
-        channel: {type: string, nullable: true, enum: [COLLEAGUE, NOVERA, GOOGLE_CHAT, MANAGER, OTHER, SKIPPED]}
+        channel: {type: string, nullable: true, enum: [COLLEAGUE, NOVERA, MANAGER, OTHER, SKIPPED]}
         referrerId: {type: string, nullable: true}
         referrerName: {type: string, nullable: true}
         otherText: {type: string, nullable: true}
@@ -2143,7 +2143,7 @@ components:
             type: object
             required: [channel, count, pct]
             properties:
-              channel: {type: string, enum: [COLLEAGUE, NOVERA, GOOGLE_CHAT, MANAGER, OTHER]}
+              channel: {type: string, enum: [COLLEAGUE, NOVERA, MANAGER, OTHER]}
               count: {type: integer}
               pct: {type: number}
         influencers:
