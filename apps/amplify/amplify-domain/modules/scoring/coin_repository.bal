@@ -97,7 +97,11 @@ public isolated class PgCoinRepository {
         return map from CoinIssue i in rows select [i.employeeId, i];
     }
 
-    public isolated function candidates(time:Utc verifiedSince) returns CoinCandidate[]|error {
+    public isolated function candidates(time:Utc? verifiedSince) returns CoinCandidate[]|error {
+        // Verification off (`()`): every HELD engagement row converts; a reversed one still goes only with its reversal.
+        // On or off, a reversal set action required keeps its original out (the NOT EXISTS below).
+        boolean checkVerification = verifiedSince is time:Utc;
+        string? since = store:ts(verifiedSince is time:Utc ? verifiedSince : time:utcNow());
         // Oldest waiting first: the run cap, when it bites, serves the people who have waited longest. `isConvertible`
         // per row, plus the pairs (V027): a reversed engagement row goes only with its reversal (both HELD and unclaimed,
         // so the pair nets to zero; a reversal set action required keeps the original out too), and a reversal waits
@@ -110,9 +114,12 @@ public isolated class PgCoinRepository {
                        AND EXISTS (SELECT 1 FROM scoring_points_ledger o
                                    WHERE o.reference = l.reverses_reference AND o.status IS NOT NULL))
                    OR (l.source_type = 'ENGAGEMENT'
-                       AND (l.verification = 'PO_CLEARED'
+                       AND NOT EXISTS (SELECT 1 FROM scoring_points_ledger x
+                                       WHERE x.reverses_reference = l.reference AND x.status IS NULL)
+                       AND (NOT ${checkVerification}
+                            OR l.verification = 'PO_CLEARED'
                             OR (l.verification = 'VERIFIED'
-                                AND l.verified_at >= CAST(${store:ts(verifiedSince)} AS timestamptz))
+                                AND l.verified_at >= CAST(${since} AS timestamptz))
                             OR EXISTS (SELECT 1 FROM scoring_points_ledger r
                                        WHERE r.reverses_reference = l.reference
                                          AND r.status = 'HELD' AND r.coin_reference IS NULL))))

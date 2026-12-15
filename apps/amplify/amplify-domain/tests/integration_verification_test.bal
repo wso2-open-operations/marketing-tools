@@ -63,6 +63,18 @@ function testVerificationOutcomesAndTheConversionRule() returns error? {
         where c.employeeId == alice select c.reference;
     test:assertEquals(due.sort(), refs.clone().sort(), "the engagement rows only (same created_at: ordered by reference)");
 
+    // `coin.verification_enabled` off (the default, ADR-048 amendment 2026-12-14): the conversion takes the HELD
+    // engagement rows unverified; on, it waits for the check (only the adjustment converts).
+    scoring:PgCoinRepository unchecked = new (db);
+    string[] noCheck = from scoring:ConvertibleRow r in (<scoring:CoinCandidate>find(check unchecked.candidates(()), alice)).rows
+        select r.reference;
+    string[] all = [...refs, adj.reference];
+    test:assertEquals(noCheck.sort(), all.sort(), "verification off: every HELD row converts");
+    string[] withCheck = from scoring:ConvertibleRow r
+        in (<scoring:CoinCandidate>find(check unchecked.candidates(time:utcAddSeconds(now, -172800)), alice)).rows
+        select r.reference;
+    test:assertEquals(withCheck, [adj.reference], "verification on: unverified engagement rows wait");
+
     check repo.markVerified(refs[0], now);
     check repo.markUnverifiable(refs[1], scoring:VERIFY_NO_TOKEN, now);
     test:assertTrue(check repo.reverseRemoved(refs[2], "it-verify", now));
@@ -105,6 +117,10 @@ function testVerificationOutcomesAndTheConversionRule() returns error? {
     string[] takenNow = from scoring:ConvertibleRow r in c4.rows select r.reference;
     test:assertTrue(takenNow.indexOf(refs[2]) is (), "the removed original waits with its reversal");
     test:assertTrue(takenNow.indexOf(reversal.reference) is ());
+    string[] uncheckedNow = from scoring:ConvertibleRow r
+        in (<scoring:CoinCandidate>find(check coins.candidates(()), alice)).rows select r.reference;
+    test:assertTrue(uncheckedNow.indexOf(refs[2]) is (), "verification off: the removed original waits with its reversal");
+    test:assertTrue(uncheckedNow.indexOf(refs[0]) !is (), "verification off: an unreversed row still converts");
     check po2.updateSettlement(reversal.reference, types:HELD, now);
     scoring:CoinCandidate c5 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
     test:assertEquals(c5.rows.length(), 4, "cleared again: the pair converts together");

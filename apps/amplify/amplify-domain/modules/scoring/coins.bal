@@ -107,6 +107,10 @@ public type CoinSettings record {|
     string schedule = "MONTHLY";
     # `coin.verify_max_age_hours`: an engagement row converts only when verified this recently (V027)
     int verifyMaxAgeHours = DEFAULT_VERIFY_MAX_AGE_HOURS;
+    # `coin.verification_enabled`: whether an engagement row must be verified on LinkedIn (or cleared by a PO) before
+    # it converts. Off by default: LinkedIn doesn't let Amplify read members' posts, so the check could only flag every
+    # row for the PO. Off, HELD rows convert and a PO reverses a post found deleted (ADR-048 amendment 2026-12-14).
+    boolean verificationEnabled = false;
 |};
 
 # A ledger row the conversion may take.
@@ -284,9 +288,10 @@ public type CoinRepository isolated object {
 
     # Employees with convertible rows (`isConvertible`) or a carry, oldest waiting first.
     #
-    # + verifiedSince - An engagement row counts only when verified at or after this (or cleared by a PO)
+    # + verifiedSince - An engagement row counts only when verified at or after this (or cleared by a PO); `()` = no
+    # verification needed (`coin.verification_enabled` off)
     # + return - Candidates, or an error
-    public isolated function candidates(time:Utc verifiedSince) returns CoinCandidate[]|error;
+    public isolated function candidates(time:Utc? verifiedSince) returns CoinCandidate[]|error;
 
     # Coins already committed in the run (SENT, PENDING, UNKNOWN).
     #
@@ -610,7 +615,8 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     decimal runRemaining = settings.maxCoinsPerRun - check repo.committedCoins(run.id);
     CoinPlan[] sends = [];
     CoinPlan[] noWallet = [];
-    foreach CoinCandidate c in check repo.candidates(verifiedSince(settings, now)) {
+    time:Utc? cutoff = settings.verificationEnabled ? verifiedSince(settings, now) : ();
+    foreach CoinCandidate c in check repo.candidates(cutoff) {
         if options.notInDirectory.hasKey(c.employeeId) {
             report.notInDirectory += 1;
             continue;

@@ -226,6 +226,9 @@ isolated function toCoinSettings(store:Setting[] rows) returns scoring:CoinSetti
             "coin.verify_max_age_hours" => {
                 s.verifyMaxAgeHours = v is int && v > 0 ? v : s.verifyMaxAgeHours;
             }
+            "coin.verification_enabled" => {
+                s.verificationEnabled = v == true;
+            }
         }
     }
     return s;

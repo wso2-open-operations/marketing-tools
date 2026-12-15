@@ -30,6 +30,7 @@ Every insert is `ON CONFLICT DO NOTHING`, so an admin's later change is never ov
 - `S021__own_post_photo_settings.sql`: `own_post.max_photos = 5`, the most photos on one own post (V036; LinkedIn takes up to 20; 0 = photos are off). The PO team changes it.
 - `S022__deletion_check_settings.sql`: the deletion check (ADR-053, amplify-jobs `POST /engagement/recheck`), `engagement.recheck_enabled = true`, `engagement.recheck_schedule = "@every 15m"`, `engagement.recheck_interval_minutes = 30`, `engagement.recheck_window_days = 7`, `engagement.recheck_max_per_run = 40` and `engagement.recheck_daily_call_budget = 300` (LinkedIn calls per API per UTC day, below each API's own budget). Admins change them.
 - `S023__mention_settings.sql`: `mention.max_per_post = 5`, the most people or pages one post or one repost's thoughts may tag (ADR-052 amendment 2026-12-14; 1 to 20). The PO team changes it.
+- `S024__coin_verification_setting.sql`: `coin.verification_enabled = false` (ADR-048 amendment 2026-12-14): no pre-coin verification on LinkedIn; HELD points convert and a PO reverses a post found deleted. Admins change it.
 
 - `S015__coin_verify_settings.sql`: pre-coin verification (V027, ADR-048 amendment), `coin.verify_max_age_hours = 48` (an engagement row converts only when its LinkedIn activity was seen this recently) and `coin.verify_member_daily_call_budget = 1000` (reads with employees' own tokens per UTC day). Admins change them.
 
