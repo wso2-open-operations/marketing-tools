@@ -780,9 +780,9 @@ function testCoinsProgressIsTheRestOfTheBlock() {
     json coins = coinsOf(s, {total: 1240, held: 1240, paid: 0, actionRequired: 0}, none);
     test:assertEquals((<map<json>>coins)["pointsTowardNext"], 40, "1,240 points: 12 blocks and 40 toward the next");
     test:assertEquals((<map<json>>coins)["wallet"], (), "no wallet captured");
-    test:assertEquals((<map<json>>coins)["paidPoints"], 0);
+    test:assertEquals((<map<json>>coins)["convertedPoints"], 0);
     json waiting = coinsOf(s, {total: 45, held: 0, paid: 40, actionRequired: 1}, none);
-    test:assertEquals((<map<json>>waiting)["paidPoints"], 40, "converted is PAID only, not the 5 action-required points");
+    test:assertEquals((<map<json>>waiting)["convertedPoints"], 40, "PAID only, not the 5 action-required points");
     json negative = coinsOf(s, {total: -5, held: -5, paid: 0, actionRequired: 0}, none);
     test:assertEquals((<map<json>>negative)["pointsTowardNext"], 0, "a reversal can't make progress negative");
     json carried = coinsOf(s, {total: 300, held: 70, paid: 230, actionRequired: 0},
@@ -791,6 +791,7 @@ function testCoinsProgressIsTheRestOfTheBlock() {
     test:assertEquals([c["carryPoints"], c["pointsTowardNext"], c["coinsReceived"]], [30, 0, 20d],
             "held 70 + carry 30 is a whole block: progress starts again");
     test:assertEquals(c["wallet"], {walletAddress: "0x12ab…9f3c", capturedAt: "2026-12-01T02:00:00Z"});
+    test:assertEquals(c["convertedPoints"], 200, "230 PAID, of which 30 carried over: 200 became Coins");
 }
 
 // Activity's "Post" column showed "—" for an own post: the row now carries the post on LinkedIn.

@@ -2437,7 +2437,7 @@ components:
         coins:
           type: object
           description: Coins for points. Points convert automatically, only in whole blocks; the rest carries over (ADR-048).
-          required: [walletsEnabled, blockPoints, blockCoins, schedule, heldPoints, paidPoints, carryPoints,
+          required: [walletsEnabled, blockPoints, blockCoins, schedule, heldPoints, convertedPoints, carryPoints,
             pointsTowardNext, coinsReceived, wallet]
           properties:
             walletsEnabled: {type: boolean, description: "The automatic conversion sends Coins to captured wallets (false: points keep counting)"}
@@ -2445,7 +2445,7 @@ components:
             blockCoins: {type: number, description: "Coins one block of blockPoints becomes, at most 2 decimal places (1 point = 0.01 Coins is blockPoints 1, blockCoins 0.01)"}
             schedule: {type: string, enum: [MONTHLY, WEEKLY, DAILY]}
             heldPoints: {type: integer, description: "Points not yet paid out"}
-            paidPoints: {type: integer, minimum: 0, description: "Points already converted to Coins (PAID). Points waiting for the PO team (action required) are in neither this nor heldPoints"}
+            convertedPoints: {type: integer, minimum: 0, description: "Points that became Coins: the PAID rows less carryPoints (a part block a conversion carried over). Points waiting for the PO team (action required) are not counted"}
             carryPoints: {type: integer, description: "What the last conversion carried over; counts toward the next block"}
             pointsTowardNext: {type: integer, description: "Progress to the next block (held plus carry)"}
             coinsReceived: {type: number, description: "Coins the conversion has sent to the caller (at most 2 decimal places)"}
