@@ -338,3 +338,22 @@ function testRefusalClassification() {
         test:assertEquals(isRefusal(e), refused, code);
     }
 }
+
+@test:Config
+function testOnlyA400403Or404SkipsOnePost() {
+    foreach int status in [400, 403, 404] {
+        linkedin:ProviderErrorCode code = status == 403 ? linkedin:FORBIDDEN : linkedin:REJECTED;
+        linkedin:ProviderError e = error linkedin:ProviderError("x", code = code, httpStatus = status,
+                serviceErrorCode = (), retryable = false);
+        test:assertEquals(postError(e).detail().reason, "UNREADABLE", status.toString());
+    }
+    // Other refusals the adapter also calls REJECTED still stop the run, as before.
+    foreach int status in [409, 422, 405] {
+        linkedin:ProviderError e = error linkedin:ProviderError("x", code = linkedin:REJECTED, httpStatus = status,
+                serviceErrorCode = (), retryable = false);
+        test:assertEquals(postError(e).detail().reason, "REJECTED", status.toString());
+    }
+    linkedin:ProviderError limited = error linkedin:ProviderError("x", code = linkedin:RATE_LIMITED, httpStatus = 429,
+            serviceErrorCode = (), retryable = true);
+    test:assertEquals(postError(limited).detail().reason, "RATE_LIMITED");
+}

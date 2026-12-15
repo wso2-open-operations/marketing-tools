@@ -342,8 +342,11 @@ isolated function syncPost(EngagementSource linkedIn, SyncStore store, SyncSetti
     string? savedCursor = check store.cursor(c.resourceUrn, endpoint);
     int saved = offsetOf(savedCursor);
     // Start a little behind the saved offset: an earlier item deleted since the last run shifts everything after it
-    // back by one, which would otherwise hide the next new item behind the cursor.
-    int offset = saved > settings.cursorOverlap ? saved - settings.cursorOverlap : 0;
+    // back by one, which would otherwise hide the next new item behind the cursor. Never further back than this run
+    // can read past the saved offset, so each run moves forward by at least a page (with one page per finder there
+    // is no room to look back: the sync then keeps moving, and only a deletion can hide one item).
+    int overlap = int:min(settings.cursorOverlap, cursorRoom(settings));
+    int offset = saved > overlap ? saved - overlap : 0;
     foreach int _ in 0 ..< settings.maxPagesPerFinder {
         if !check store.takeCall(now, settings.dailyBudget) {
             return "BUDGET_REACHED";
@@ -452,6 +455,13 @@ isolated function campaignOf(Observed o, SyncCampaign[] campaigns) returns SyncC
     }
     return ();
 }
+
+# How far a finder run may start behind its saved offset and still read at least one page past it.
+#
+# + settings - Page size and pages per finder
+# + return - Items, at least 0
+isolated function cursorRoom(SyncSettings settings) returns int =>
+    int:max(0, settings.pageSize * settings.maxPagesPerFinder - settings.pageSize);
 
 isolated function offsetOf(string? cursor) returns int {
     if cursor is () {

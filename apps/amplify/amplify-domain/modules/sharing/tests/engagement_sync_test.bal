@@ -320,6 +320,24 @@ function testADeletedEarlierReactionDoesNotHideTheNextOne() returns error? {
 }
 
 @test:Config {}
+function testOnePagePerFinderStillMovesForward() returns error? {
+    // A page of 2 and one page per finder: the overlap can't use up the page, so the third reaction is reached.
+    FakeSource linkedIn = new ([observed("REACTION", MEMBER_A, 1790050000), observed("REACTION", MEMBER_B, 1790050001),
+        observed("REACTION", "urn:li:person:ccc", 1790050002)], [], []);
+    FakeSyncStore store = new ([CAMPAIGN]);
+    SyncSettings onePage = settings();
+    onePage.maxPagesPerFinder = 1;
+    _ = check syncEngagement(linkedIn, store, onePage, SYNC_NOW);
+    test:assertEquals(store.cursorOf(POST + "|REACTIONS"), "2");
+    _ = check syncEngagement(linkedIn, store, onePage, [1790103600, 0]);
+    test:assertEquals(store.cursorOf(POST + "|REACTIONS"), "3", "the next run reads past the saved offset");
+    test:assertEquals(cursorRoom(onePage), 0);
+    SyncSettings threePages = settings();
+    threePages.maxPagesPerFinder = 3;
+    test:assertEquals(cursorRoom(threePages), 4, "two pages of room behind the offset");
+}
+
+@test:Config {}
 function testAnUnreadablePostSkipsOnlyItsCampaign() returns error? {
     SyncCampaign other = {id: "0192f0e0-0000-7000-8000-00000000c002", resourceUrn: "urn:li:share:7002",
         opensAt: CAMPAIGN.opensAt, closesAt: CAMPAIGN.closesAt};

@@ -177,6 +177,9 @@ public isolated class PgShareRepository {
     private isolated function recordPublishTx(PublishResult result, int expectedVersion) returns error? {
         Engagement e = result.engagement;
         transaction {
+            // The sync's native reshare and this publish check the same post for the same employee under different
+            // job locks, maybe on two replicas: both take this lock first, so the second sees the first's row.
+            check lockShareGroup(self.db, e.provider, e.targetResourceUrn, e.employeeId);
             // One share award per post: a share or repost of it the employee already has (a native reshare the
             // engagement sync found first, for example) covers this publish. It is settled like a duplicate publish:
             // linked to that engagement, PUBLISHED, with no new engagement and no `EngagementRecorded`.
@@ -409,3 +412,18 @@ isolated function toShare(ShareRow|error row) returns ShareRequest|error? {
         version: row.version
     };
 }
+
+# Serializes the "one share award per post" check (an employee's shares and reposts of one post) between the publish
+# and the engagement sync: a transaction-level advisory lock on (provider, post, employee), released at commit.
+#
+# + db - Client, inside the caller's transaction
+# + provider - Provider
+# + targetUrn - The campaign post
+# + employeeId - Employee
+# + return - An error on failure
+isolated transactional function lockShareGroup(postgresql:Client db, string provider, string targetUrn,
+        string employeeId) returns error? {
+    string key = string `amplify:share:${provider}|${targetUrn}|${employeeId}`;
+    int _ = check db->queryRow(`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))) l`);
+}
+

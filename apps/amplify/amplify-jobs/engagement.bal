@@ -256,17 +256,18 @@ isolated class CommunitySource {
     }
 }
 
-# Why a failure on one post's reactions or comments stops the sync. A 403 (FORBIDDEN) or a 400/404 (REJECTED) there
-# means the page token can't read that post: `UNREADABLE`, and only that campaign is skipped. A refused token (401),
-# a rate limit or an outage still stops the run.
+# Why a failure on one post's reactions or comments stops the sync. HTTP 400, 403 or 404 there means the page token
+# can't read that post: `UNREADABLE`, and only that campaign is skipped. Anything else (a refused token, a rate limit,
+# an outage, or another refusal such as 409 or 422) still stops the run.
 #
 # + err - Provider error
 # + return - The source error
 isolated function postError(linkedin:ProviderError err) returns sharing:SourceError {
     linkedin:ProviderErrorCode code = err.detail().code;
-    if code == linkedin:FORBIDDEN || code == linkedin:REJECTED {
+    int? status = err.detail().httpStatus;
+    if status == 400 || status == 403 || status == 404 {
         log:printWarn("Engagement sync: the page token can't read a campaign post", errorCode = code,
-                httpStatus = err.detail().httpStatus);
+                httpStatus = status);
         return error sharing:SourceError("LinkedIn refused this post", reason = "UNREADABLE");
     }
     return sourceError(err);
