@@ -248,3 +248,5 @@ tokens as the pre-coin verification and reverses the points of one that is gone.
 the database, restart the Backend (or call `POST /admin/scheduler/sync`) so the scheduler gets it.
 
 **Phase 2–4 release switch ([ADR-049](../../architecture/decisions/ADR-049-phase-2-4-release-switch.md)).** Set `BAL_CONFIG_VAR_PHASE3ENABLED=true` on the Amplify Backend and Amplify Jobs in staging to test phases 2–4. Leave it unset in production until go-live: while it is off, the phase 2–4 API routes answer 404, their settings can't be changed, and the engagement sync, reach refresh and Coins jobs answer `SKIPPED`. The portal has its own flag for the screens.
+
+**Referral switch (#2576).** `BAL_CONFIG_VAR_REFERRALENABLED=true` on the Amplify Backend turns on only the "How did you hear about Amplify?" routes (`/me/referral`, `/referral/colleagues`) and the Influence board (`/dashboards/influence`), with `PHASE3ENABLED` still off. Use it to release them to production ahead of phases 2–4; `PHASE3ENABLED=true` turns them on as well. They need migrations up to V038 (V039 once it is merged). The portal's matching flag is `amplifyReferral`.
