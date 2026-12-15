@@ -26,10 +26,8 @@ import ballerinax/postgresql;
 
 # A colleague told them; `referrerId` names the colleague.
 public const string CHANNEL_COLLEAGUE = "COLLEAGUE";
-# A Novera notification.
+# A Novera notification (Novera's cards arrive in Google Chat; Amplify posts to no Chat space of its own).
 public const string CHANNEL_NOVERA = "NOVERA";
-# A Google Chat announcement.
-public const string CHANNEL_GOOGLE_CHAT = "GOOGLE_CHAT";
 # Their manager or team lead.
 public const string CHANNEL_MANAGER = "MANAGER";
 # Something else; `otherText` may say what.
@@ -38,8 +36,8 @@ public const string CHANNEL_OTHER = "OTHER";
 public const string CHANNEL_SKIPPED = "SKIPPED";
 
 # Every channel, in the order the board lists them.
-public final readonly & string[] REFERRAL_CHANNELS = [CHANNEL_COLLEAGUE, CHANNEL_NOVERA, CHANNEL_GOOGLE_CHAT,
-    CHANNEL_MANAGER, CHANNEL_OTHER, CHANNEL_SKIPPED];
+public final readonly & string[] REFERRAL_CHANNELS = [CHANNEL_COLLEAGUE, CHANNEL_NOVERA, CHANNEL_MANAGER,
+    CHANNEL_OTHER, CHANNEL_SKIPPED];
 
 # Longest "Other" text.
 public const int REFERRAL_OTHER_MAX_LENGTH = 200;

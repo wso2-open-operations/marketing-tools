@@ -28,7 +28,7 @@ final identity:InfluenceReport & readonly SAMPLE_INFLUENCE = {
     newUsers: 48,
     answered: 36,
     skipped: 4,
-    channels: [{channel: "COLLEAGUE", count: 21}, {channel: "NOVERA", count: 7}, {channel: "GOOGLE_CHAT", count: 4},
+    channels: [{channel: "COLLEAGUE", count: 21}, {channel: "NOVERA", count: 11},
         {channel: "MANAGER", count: 3}, {channel: "OTHER", count: 1}, {channel: "SKIPPED", count: 4}],
     influencers: [{employeeId: "e-jordan", displayName: "Jordan Lee", email: "jordan@example.com", namedBy: 6,
         shares: 11}]
@@ -45,7 +45,7 @@ function influenceBoardLeavesSkipsOutOfTheChannels() returns error? {
     test:assertEquals(check board.skipped, 4);
     test:assertEquals(check board.namedColleague, 21);
     json[] channels = <json[]>check board.channels;
-    test:assertEquals(channels.length(), 5, "SKIPPED is counted apart, not as a channel");
+    test:assertEquals(channels.length(), 4, "SKIPPED is counted apart, not as a channel");
     test:assertEquals(check channels[0].channel, "COLLEAGUE");
     test:assertEquals(check channels[0].pct, 58.3d, "21 of 36 answers");
     json[] people = <json[]>check board.influencers;
