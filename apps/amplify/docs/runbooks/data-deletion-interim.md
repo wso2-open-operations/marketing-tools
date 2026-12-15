@@ -31,18 +31,18 @@ Legal / Privacy confirms these targets before go-live.
 3. **Ask Legal / Privacy what to keep.** Default for the pilot: delete the LinkedIn link and token, remove name and email everywhere, keep ledger and audit rows keyed only by the pseudonymous `sub`. Record their answer in the ticket.
 4. **Prepare the call** (below). A second engineer reviews it. Run it in **non-prod first** against a test user.
 5. **Back up** the affected rows to an encrypted file in the restricted project store, kept only until the change is confirmed (max 7 days), then delete it. Note the deletion in the ticket.
-6. **Run in prod** as `amplify_migrate` (the only user allowed to change these columns), inside one transaction, with the second engineer watching.
+6. **Run in prod** as the Amplify database login user (every component uses the same login user and schema, ADR-043), with the second engineer watching. The function is one transaction on its own.
 7. **Check the result** (queries at the end), then confirm to the requester and close the ticket.
 8. **Tell the requester** to also remove the "WSO2 Amplify" app in LinkedIn › Settings › Data privacy › Permitted services. Amplify can't do that from our side.
 
 ## The erase function
 
-Run as `amplify_migrate` (the schema owner). The work is one function, `identity.erase_employee`, added in V018 and
+Run as the Amplify database login user (it owns the schema and the function; `EXECUTE` is revoked from `PUBLIC`). The work is one function, `identity_erase_employee`, added in V018 and
 covered by an integration test, so the manual runbook and the worker's leaver sweep erase exactly the same things.
 Replace `:sub` with the employee's `employee_id`, `:operator_sub` with your own, `:ticket_id` with the ticket.
 
 ```sql
-SELECT identity.erase_employee(:'sub', :'operator_sub', :'ticket_id');
+SELECT identity_erase_employee(:'sub', :'operator_sub', :'ticket_id');
 ```
 
 It runs in one transaction, can be repeated safely (a second call reports zeros), and writes the audit row itself
@@ -63,10 +63,19 @@ It does **not** remove the LinkedIn member URN from the append-only audit log or
 
 The earlier hand-written template tried `email = NULL`, which the schema refuses, and left the member URN behind.
 
+## Non-prod test record
+
+The exception needs one tested run before approval. Run steps 2, 6 and the checks below in staging against a test
+employee (never a real person's account), then fill in this table in the PR that records it.
+
+| Date | Environment | Test employee | Function result | Checks | Run by / reviewed by |
+| --- | --- | --- | --- | --- | --- |
+| _pending_ | staging | | | | |
+
 ## Gotchas
 
 - **If the person is still an employee and opens Amplify again**, `amplify-api` upserts their email and name on the next call. Remove them from the Amplify pilot group in Asgardeo, or agree with them that their next use re-creates a profile.
-- **Recognition rebuild** (`POST /maintenance/rebuild-recognition`) reads names from `identity_employee`, so it keeps the anonymized values. Run it only after step 3.
+- **Recognition rebuild** (`POST /maintenance/rebuild-recognition`) reads names from `identity_employee`, so it keeps the anonymized values. Run it only after step 6.
 - **Backups** still hold the old data until backup retention ends. Say so in the confirmation.
 
 ## Checks after the change
