@@ -23,6 +23,11 @@ import ballerina/http;
 # go-live (`BAL_CONFIG_VAR_PHASE3ENABLED`).
 configurable boolean phase3Enabled = false;
 
+# The "How did you hear about Amplify?" question and the Influence board (#2576) answer when this is true, even
+# with `phase3Enabled` off, so they can go live before the rest of phases 2-4 (`BAL_CONFIG_VAR_REFERRALENABLED`).
+# `phase3Enabled` turns them on as well.
+configurable boolean referralEnabled = false;
+
 # Route prefixes (path segments, `*` matches one segment) that belong to phases 2-4. A path matches when it
 # starts with every segment of one prefix.
 final readonly & string[][] PHASE3_ROUTES = [
@@ -40,10 +45,14 @@ final readonly & string[][] PHASE3_ROUTES = [
     ["me", "own-posts"], // your own posts (phase 3, ADR-051)
     ["me", "mention-consent"], // tagging consent (ADR-052)
     ["mentions"], // who can be tagged (ADR-052)
-    ["me", "referral"], // how you heard about Amplify (#2576)
-    ["referral"], // the Who was it? picker (#2576)
-    ["dashboards", "influence"], // Influence board (#2576)
     ["point-values"] // point values for employees (phase 3)
+];
+
+# Route prefixes of the referral question and the Influence board (#2576). They answer when either switch is on.
+final readonly & string[][] REFERRAL_ROUTES = [
+    ["me", "referral"], // how you heard about Amplify
+    ["referral"], // the Who was it? picker
+    ["dashboards", "influence"] // Influence board
 ];
 
 # Setting keys (exact, or a prefix ending in `.`) that belong to phases 2-4. `PUT /admin/settings` refuses
@@ -59,8 +68,21 @@ final readonly & string[] PHASE3_SETTINGS = [
 #
 # + path - Request path segments
 # + return - True when it starts with one of `PHASE3_ROUTES`
-isolated function isPhase3Route(string[] path) returns boolean {
-    foreach string[] prefix in PHASE3_ROUTES {
+isolated function isPhase3Route(string[] path) returns boolean => startsWithAny(path, PHASE3_ROUTES);
+
+# Whether a request path is a referral route (#2576).
+#
+# + path - Request path segments
+# + return - True when it starts with one of `REFERRAL_ROUTES`
+isolated function isReferralRoute(string[] path) returns boolean => startsWithAny(path, REFERRAL_ROUTES);
+
+# Whether a path starts with every segment of one of the prefixes (`*` matches one segment).
+#
+# + path - Request path segments
+# + prefixes - Route prefixes
+# + return - True on the first prefix that matches
+isolated function startsWithAny(string[] path, readonly & string[][] prefixes) returns boolean {
+    foreach string[] prefix in prefixes {
         if path.length() < prefix.length() {
             continue;
         }
@@ -91,20 +113,24 @@ isolated function isPhase3Setting(string key) returns boolean {
     return false;
 }
 
-# Answers 404 for a phase 2-4 route while `phase3Enabled` is off, before authentication, so the route looks
-# like one that does not exist. Every other request passes.
+# Answers 404 for a phase 2-4 route while `phase3Enabled` is off, and for a referral route while both
+# `phase3Enabled` and `referralEnabled` are off, before authentication, so the route looks like one that does not
+# exist. Every other request passes.
 isolated service class Phase3RouteGate {
     *http:RequestInterceptor;
 
     private final boolean enabled;
+    private final boolean referralOn;
 
-    isolated function init(boolean enabled = phase3Enabled) {
+    isolated function init(boolean enabled = phase3Enabled, boolean referral = referralEnabled) {
         self.enabled = enabled;
+        self.referralOn = enabled || referral;
     }
 
     isolated resource function 'default [string... path](http:RequestContext ctx, http:Request req)
             returns http:NextService|http:NotFound|error? {
-        if self.enabled || !isPhase3Route(path) {
+        boolean blocked = isReferralRoute(path) ? !self.referralOn : !self.enabled && isPhase3Route(path);
+        if !blocked {
             return ctx.next();
         }
         return notFound("No such resource", correlationIdOf(req));

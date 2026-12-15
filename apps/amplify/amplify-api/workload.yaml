@@ -151,6 +151,8 @@ configurations:
       value: "false"
     - name: BAL_CONFIG_VAR_PHASE3ENABLED
       value: "false"
+    - name: BAL_CONFIG_VAR_REFERRALENABLED
+      value: "false"
     - name: BAL_CONFIG_VAR_LINKEDINNONCEMODE
       value: "OFF"
     - name: BAL_CONFIG_VAR_WSO2ORGANIZATIONURN

@@ -31,3 +31,7 @@ employee calling a new route directly, would start them in production before the
   gated; they are backwards compatible with the phase 1 screens.
 - A new phase 2–4 route must be added to `PHASE3_ROUTES` (or the jobs list) until go-live.
 - **Remove the switch after go-live**, with the two gates and their tests, so the list does not outlive its purpose.
+
+## Amendment 2026-12-15: referral switch
+
+The referral question and the Influence board (#2576) go to production before the rest of phases 2–4. amplify-api has a second switch, `configurable boolean referralEnabled = false` (`BAL_CONFIG_VAR_REFERRALENABLED`), for their routes only (`REFERRAL_ROUTES` in `release_gate.bal`). Either switch turns them on; `referralEnabled` opens nothing else. amplify-jobs has no referral work, so it has no such switch. The portal mirrors it with the `amplifyReferral` preview flag. Delete both with `phase3Enabled` at the phase 2–4 go-live.

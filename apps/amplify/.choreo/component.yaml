@@ -376,6 +376,13 @@ configurations:
           displayName: Phase 2–4 features (keep false in prod until go-live; default false)
           type: boolean
           required: false
+    # Referral question and Influence board (#2576) without the rest of phases 2-4. phase3Enabled turns them on too.
+    - name: BAL_CONFIG_VAR_REFERRALENABLED
+      valueFrom:
+        configForm:
+          displayName: How did you hear about Amplify question and Influence board (true/false; default false)
+          type: boolean
+          required: false
     - name: BAL_CONFIG_VAR_LINKEDINNONCEMODE
       valueFrom:
         configForm:

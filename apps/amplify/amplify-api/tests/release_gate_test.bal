@@ -37,6 +37,22 @@ service http:InterceptableService /gateon on gateOnListener {
 
 final http:Client gateOnClient = check new ("http://localhost:19597/gateon");
 
+service http:InterceptableService /referralonly on gateOnListener {
+    public function createInterceptors() returns Phase3RouteGate => new (false, true);
+
+    resource function 'default [string... path]() returns string => "passed";
+}
+
+final http:Client referralOnlyClient = check new ("http://localhost:19597/referralonly");
+
+// Every referral route family (#2576).
+final readonly & [string, string][] REFERRAL_SAMPLES = [
+    ["GET", "/me/referral"],
+    ["PUT", "/me/referral"],
+    ["GET", "/referral/colleagues?q=ann"],
+    ["GET", "/dashboards/influence?days=30"]
+];
+
 // One sample of every gated route family.
 final readonly & [string, string][] PHASE3_SAMPLES = [
     ["GET", "/admin/linkedin-page"],
@@ -80,8 +96,27 @@ function testPhase1RoutesAreNotGated() returns error? {
 }
 
 @test:Config
-function testPhase3RoutesPassWhenTheSwitchIsOn() returns error? {
+function testReferralRoutesFollowTheirOwnSwitch() returns error? {
+    foreach [string, string] [method, path] in REFERRAL_SAMPLES {
+        json? body = method == "GET" ? () : {};
+        // Both switches off: absent.
+        http:Response bothOff = check gateOffClient->execute(method, path, body);
+        test:assertEquals(bothOff.statusCode, 404, string `${method} ${path} with both off`);
+        // Referral on, phase 3 off: the referral routes answer.
+        http:Response referralOn = check referralOnlyClient->execute(method, path, body);
+        test:assertEquals(referralOn.statusCode, 200, string `${method} ${path} with referral on`);
+    }
+    // Referral on does not open phases 2-4.
     foreach [string, string] [method, path] in PHASE3_SAMPLES {
+        http:Response res = check referralOnlyClient->execute(method, path,
+                method == "GET" || method == "DELETE" ? () : {});
+        test:assertEquals(res.statusCode, 404, string `${method} ${path} with referral on`);
+    }
+}
+
+@test:Config
+function testPhase3RoutesPassWhenTheSwitchIsOn() returns error? {
+    foreach [string, string] [method, path] in [...PHASE3_SAMPLES, ...REFERRAL_SAMPLES] {
         http:Response res = check gateOnClient->execute(method, path, method == "GET" || method == "DELETE" ? () : {});
         test:assertEquals(res.statusCode, 200, string `${method} ${path}`);
     }
@@ -104,6 +139,11 @@ function testPhase3RouteAndSettingMatching() {
     test:assertTrue(isPhase3Route(["campaigns", "id", "native-intent"]));
     test:assertFalse(isPhase3Route(["campaigns", "id", "shares"]));
     test:assertFalse(isPhase3Route(["me", "connections"]));
+    test:assertTrue(isReferralRoute(["me", "referral"]));
+    test:assertTrue(isReferralRoute(["referral", "colleagues"]));
+    test:assertTrue(isReferralRoute(["dashboards", "influence"]));
+    test:assertFalse(isReferralRoute(["dashboards", "participation"]));
+    test:assertFalse(isPhase3Route(["me", "referral"]));
     test:assertTrue(isPhase3Setting("coin.block_points"));
     test:assertTrue(isPhase3Setting("sharing.spread_minutes"));
     test:assertFalse(isPhase3Setting("sharing.enabled"));
