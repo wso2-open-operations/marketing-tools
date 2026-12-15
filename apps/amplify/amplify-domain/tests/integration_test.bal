@@ -278,11 +278,13 @@ function testShareRequestRetryAndPublishByJobs() returns error? {
                                            WHERE id = CAST(${req.id} AS uuid) AND commentary IS NULL`), 1);
     string key = "EngagementRecorded:" + published.engagement.id;
     test:assertEquals(check count(jobsDb, `SELECT count(*)::int FROM messaging_outbox WHERE idempotency_key = ${key}`), 1);
-    // Publishing twice is refused by the domain guard and the engagement keys.
-    error? twice = jobsRepo.recordPublish(published, published.request.version);
-    test:assertTrue(twice is error && store:isUniqueViolation(twice), "the engagement key refuses a second publish");
+    // Recording the publish twice settles on the share already recorded (one share award per post): no second
+    // engagement and no second event.
+    check jobsRepo.recordPublish(published, published.request.version);
     test:assertEquals(check count(jobsDb, `SELECT count(*)::int FROM messaging_outbox WHERE idempotency_key = ${key}`), 1,
-            "the refused second publish recorded nothing");
+            "the second record wrote no event");
+    test:assertEquals(check count(jobsDb, `SELECT count(*)::int FROM sharing_engagement
+                                           WHERE id = CAST(${published.engagement.id} AS uuid)`), 1);
     check apiDb.close();
     check jobsDb.close();
 }

@@ -129,6 +129,15 @@ public isolated class PgShareRepository {
         }
     }
 
+    public isolated function hasShareOf(types:EmployeeId employeeId, string provider, string resourceUrn)
+            returns boolean|error {
+        int shares = check self.db->queryRow(`
+            SELECT count(*)::int FROM sharing_engagement
+            WHERE provider = ${provider} AND target_resource_urn = ${resourceUrn} AND employee_id = ${employeeId}
+              AND action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')`);
+        return shares > 0;
+    }
+
     public isolated function insert(ShareRequest request, events:OutboxEvent[] outbox) returns error? {
         final readonly & ShareRequest r = request.cloneReadOnly();
         final readonly & events:OutboxEvent[] queued = outbox.cloneReadOnly();
@@ -168,14 +177,33 @@ public isolated class PgShareRepository {
     private isolated function recordPublishTx(PublishResult result, int expectedVersion) returns error? {
         Engagement e = result.engagement;
         transaction {
-            _ = check self.db->execute(`
+            // The sync's native reshare and this publish check the same post for the same employee under different
+            // job locks, maybe on two replicas: both take this lock first, so the second sees the first's row.
+            check lockShareGroup(self.db, e.provider, e.targetResourceUrn, e.employeeId);
+            // One share award per post: a share or repost of it the employee already has (a native reshare the
+            // engagement sync found first, for example) covers this publish. It is settled like a duplicate publish:
+            // linked to that engagement, PUBLISHED, with no new engagement and no `EngagementRecorded`.
+            string|error covering = self.db->queryRow(`
+                SELECT id::text FROM sharing_engagement
+                WHERE provider = ${e.provider} AND target_resource_urn = ${e.targetResourceUrn}
+                  AND employee_id = ${e.employeeId}
+                  AND action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')
+                ORDER BY observed_at
+                LIMIT 1`);
+            if covering is string {
+                check self.updateRow(check asDuplicatePublish(result, covering), expectedVersion, []);
+            } else if !store:isNoRows(covering) {
+                fail covering;
+            } else {
+                _ = check self.db->execute(`
                 INSERT INTO sharing_engagement (id, provider, provider_api, origin, target_resource_urn, campaign_id,
                     actor_member_urn, employee_id, action, activity_urn, occurred_at, observed_at, last_verified_at,
                     deleted_at)
                 VALUES (CAST(${e.id} AS uuid), ${e.provider}, ${e.providerApi}, ${e.origin}, ${e.targetResourceUrn},
                     CAST(${e.campaignId} AS uuid), ${e.actorMemberUrn}, ${e.employeeId}, ${e.action}, ${e.activityUrn},
                     CAST(${store:ts(e.occurredAt)} AS timestamptz), CAST(${store:ts(e.observedAt)} AS timestamptz), CAST(${store:ts(e.lastVerifiedAt)} AS timestamptz), CAST(${store:ts(e.deletedAt)} AS timestamptz))`);
-            check self.updateRow(result.request, expectedVersion, result.outbox);
+                check self.updateRow(result.request, expectedVersion, result.outbox);
+            }
             check commit;
         }
     }
@@ -202,7 +230,8 @@ public isolated class PgShareRepository {
             string|error existing = self.db->queryRow(`
                 SELECT id::text FROM sharing_engagement
                 WHERE provider = ${e.provider} AND employee_id = ${e.employeeId}
-                  AND ((target_resource_urn = ${e.targetResourceUrn} AND action = ${e.action})
+                  AND ((target_resource_urn = ${e.targetResourceUrn}
+                        AND action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY'))
                        OR activity_urn = ${e.activityUrn})
                 ORDER BY observed_at
                 LIMIT 1`);
@@ -383,3 +412,18 @@ isolated function toShare(ShareRow|error row) returns ShareRequest|error? {
         version: row.version
     };
 }
+
+# Serializes the "one share award per post" check (an employee's shares and reposts of one post) between the publish
+# and the engagement sync: a transaction-level advisory lock on (provider, post, employee), released at commit.
+#
+# + db - Client, inside the caller's transaction
+# + provider - Provider
+# + targetUrn - The campaign post
+# + employeeId - Employee
+# + return - An error on failure
+isolated transactional function lockShareGroup(postgresql:Client db, string provider, string targetUrn,
+        string employeeId) returns error? {
+    string key = string `amplify:share:${provider}|${targetUrn}|${employeeId}`;
+    int _ = check db->queryRow(`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))) l`);
+}
+

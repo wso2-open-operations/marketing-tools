@@ -98,6 +98,8 @@ public isolated class PgEngagementSyncRepository {
         transaction {
             boolean covered = false;
             if reshare {
+                // The same lock the publish takes before its covering check (`lockShareGroup`).
+                check lockShareGroup(self.db, e.provider, e.targetResourceUrn, e.employeeId);
                 int shares = check self.db->queryRow(`
                     SELECT count(*)::int FROM sharing_engagement
                     WHERE provider = ${e.provider} AND target_resource_urn = ${e.targetResourceUrn}

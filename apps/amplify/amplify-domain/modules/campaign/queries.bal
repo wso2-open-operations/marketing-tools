@@ -249,6 +249,10 @@ public type OpenCampaign record {|
     time:Utc opensAt;
     # Window end
     time:Utc closesAt;
+    # Title (the own-words check of a native reshare)
+    string title;
+    # Summary (the own-words check of a native reshare)
+    string? summary;
 |};
 
 # The page's campaigns that are open now (not archived, inside their window), for the Community Management
@@ -260,12 +264,14 @@ public type OpenCampaign record {|
 # + return - Open campaigns, oldest window first, or an error
 public isolated function openCampaignsOf(postgresql:Client db, string ownerUrn, time:Utc now)
         returns OpenCampaign[]|error {
-    stream<record {|string id; string resource_urn; time:Utc opens_at; time:Utc closes_at;|}, error?> rows = db->query(`
-        SELECT id::text AS id, resource_urn, opens_at, closes_at
+    stream<record {|string id; string resource_urn; time:Utc opens_at; time:Utc closes_at; string title;
+            string? summary;|}, error?> rows = db->query(`
+        SELECT id::text AS id, resource_urn, opens_at, closes_at, title, summary
         FROM campaign
         WHERE owner_urn = ${ownerUrn} AND provider = 'linkedin' AND archived_at IS NULL
           AND opens_at <= CAST(${store:ts(now)} AS timestamptz) AND closes_at > CAST(${store:ts(now)} AS timestamptz)
         ORDER BY opens_at, id`);
     return from var r in rows
-        select {id: r.id, resourceUrn: r.resource_urn, opensAt: r.opens_at, closesAt: r.closes_at};
+        select {id: r.id, resourceUrn: r.resource_urn, opensAt: r.opens_at, closesAt: r.closes_at, title: r.title,
+            summary: r.summary};
 }

@@ -128,9 +128,8 @@ function testResealStaleTokensAgainstTheDatabase() returns error? {
     check db.close();
 }
 
-// domain H-5: the engagement unique key fires on publish (this employee already has an engagement for the
-// target); the request settles as PUBLISHED on the existing engagement instead of staying QUEUED, and no
-// second EngagementRecorded is written.
+// domain H-5 and one share award per post: a publish for a post this employee already shared settles as PUBLISHED
+// on the existing engagement instead of staying QUEUED, and no second EngagementRecorded is written.
 @test:Config {groups: ["integration"], enable: itEnabled}
 function testDuplicatePublishSettlesTheShare() returns error? {
     postgresql:Client apiDb = check api();
@@ -145,20 +144,22 @@ function testDuplicatePublishSettlesTheShare() returns error? {
     sharing:ShareRequest first = check sharing:requestShare(apiRepo,
             {id: c.id, provider: c.provider, resourceUrn: c.resourceUrn, open: true}, conn,
             {employeeId: emp, kind: types:REPOST}, time:utcNow());
-    sharing:PublishResult one = check sharing:markPublished(first, "urn:li:share:" + uniq(), conn.memberUrn,
-            types:newUuidV7(), time:utcNow());
-    check jobsRepo.recordPublish(one, first.version);
-
-    // A second request on another campaign row pointing at the same post (same target, employee, action).
+    // A second request on another campaign row pointing at the same post (same target, employee, action), queued
+    // before the first publish lands.
     string otherCampaign = types:newUuidV7();
     sharing:ShareRequest second = check sharing:requestShare(apiRepo,
             {id: otherCampaign, provider: c.provider, resourceUrn: c.resourceUrn, open: true}, conn,
             {employeeId: emp, kind: types:REPOST}, time:utcNow());
+    sharing:PublishResult one = check sharing:markPublished(first, "urn:li:share:" + uniq(), conn.memberUrn,
+            types:newUuidV7(), time:utcNow());
+    check jobsRepo.recordPublish(one, first.version);
+    // One share award per post: the second publish settles on the share already recorded.
     sharing:PublishResult two = check sharing:markPublished(second, "urn:li:share:" + uniq(), conn.memberUrn,
             types:newUuidV7(), time:utcNow());
-    error? clash = jobsRepo.recordPublish(two, second.version);
-    test:assertTrue(clash is error && store:isUniqueViolation(clash), "the engagement unique key fires");
-    test:assertTrue(check jobsRepo.recordDuplicatePublish(two, second.version));
+    check jobsRepo.recordPublish(two, second.version);
+    // Once the post is shared, a request for it on yet another campaign row is refused up front.
+    assertCode(sharing:requestShare(apiRepo, {id: types:newUuidV7(), provider: c.provider, resourceUrn: c.resourceUrn,
+            open: true}, conn, {employeeId: emp, kind: types:REPOST}, time:utcNow()), types:ERR_SHARE_ALREADY_PUBLISHED);
 
     sharing:ShareRequest? settled = check jobsRepo.findByCampaignAndEmployee(otherCampaign, emp);
     if settled is () {
