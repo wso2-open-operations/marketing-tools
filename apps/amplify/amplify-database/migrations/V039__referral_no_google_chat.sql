@@ -18,6 +18,9 @@
 -- announcement channel and its cards arrive in Google Chat, so the answer overlapped "Novera notification". An
 -- answer already given keeps what the person said: it becomes Other, "Google Chat".
 
+-- Blocks new answers until the constraint is replaced, so one the old backend saves mid-run can't fail the ALTER.
+LOCK TABLE identity_referral_answer IN SHARE ROW EXCLUSIVE MODE;
+
 UPDATE identity_referral_answer
    SET channel = 'OTHER', other_text = coalesce(other_text, 'Google Chat')
  WHERE channel = 'GOOGLE_CHAT';
