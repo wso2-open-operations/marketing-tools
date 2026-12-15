@@ -631,6 +631,71 @@ paths:
         "400": {$ref: "#/components/responses/Problem"}
         "401": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /me/referral:
+    get:
+      tags: [Identity]
+      operationId: getReferralAnswer
+      x-access: EMPLOYEE
+      description: "How the caller heard about Amplify (#2576). `answered` false means the portal should ask, once, in the dialog after the caller's next Amplify. Skipping is an answer (`SKIPPED`)."
+      parameters: [{$ref: "#/components/parameters/CorrelationId"}]
+      responses:
+        "200":
+          description: The caller's answer, if any
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ReferralAnswer"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+    put:
+      tags: [Identity]
+      operationId: setReferralAnswer
+      x-access: EMPLOYEE
+      description: "Records how the caller heard about Amplify, audited (`ReferralAnswered`; the Other text is never audited). The first answer stands: a later call returns it unchanged. A named colleague must be an Amplify user other than the caller (422 `REFERRER_UNKNOWN`); a colleague only with COLLEAGUE and text only with OTHER (422 `INVALID_REFERRAL`). Only dashboard users see who named whom."
+      parameters: [{$ref: "#/components/parameters/CorrelationId"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel]
+              additionalProperties: false
+              properties:
+                channel: {type: string, enum: [COLLEAGUE, NOVERA, GOOGLE_CHAT, MANAGER, OTHER, SKIPPED]}
+                referrerId: {type: string, maxLength: 255, description: "The colleague's employeeId from /referral/colleagues; COLLEAGUE only"}
+                otherText: {type: string, maxLength: 200, description: "OTHER only"}
+      responses:
+        "200":
+          description: The stored answer (the first one, when the caller had answered already)
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ReferralAnswer"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "422": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+  /referral/colleagues:
+    get:
+      tags: [Identity]
+      operationId: listReferralColleagues
+      x-access: EMPLOYEE
+      description: "Colleagues for the \"Who was it?\" picker: Amplify users whose name contains `q`, names starting with it first, never the caller or an erased person. Names and teams only, never an email."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: q, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 50}, description: "Part of a name"}
+      responses:
+        "200":
+          description: Up to 8 colleagues
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/ReferralColleague"}}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /me/external-shares:
     get:
       tags: [S3 External Sharing]
@@ -1324,6 +1389,26 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/DashboardGlance"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+  /dashboards/influence:
+    get:
+      tags: [S6 Dashboards]
+      operationId: getDashboardInfluence
+      x-access: CAN_DASHBOARD
+      description: "Influence (#2576): how people heard about Amplify in the last `days` days. New users (first share request in the period), answers by channel (skips apart) and the colleagues named most, with how many shares the people who named them have had published (all time). Names are for dashboard users only. Cached 60 s."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: days, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 366, default: 30}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DashboardInfluence"}
         "400": {$ref: "#/components/responses/Problem"}
         "401": {$ref: "#/components/responses/Problem"}
         "403": {$ref: "#/components/responses/Problem"}
@@ -2024,6 +2109,55 @@ components:
         allowed: {type: boolean, description: "Colleagues may tag the caller. False until the caller turns it on"}
         decidedAt: {type: string, format: date-time, nullable: true}
         version: {type: integer, description: "0 = never decided"}
+    ReferralAnswer:
+      type: object
+      required: [answered, channel, referrerId, referrerName, otherText, answeredAt]
+      properties:
+        answered: {type: boolean, description: "False until the caller answers or skips; the portal asks only then"}
+        channel: {type: string, nullable: true, enum: [COLLEAGUE, NOVERA, GOOGLE_CHAT, MANAGER, OTHER, SKIPPED]}
+        referrerId: {type: string, nullable: true}
+        referrerName: {type: string, nullable: true}
+        otherText: {type: string, nullable: true}
+        answeredAt: {type: string, format: date-time, nullable: true}
+    ReferralColleague:
+      type: object
+      required: [employeeId, displayName]
+      properties:
+        employeeId: {type: string}
+        displayName: {type: string}
+        team: {type: string, nullable: true}
+    DashboardInfluence:
+      type: object
+      required: [days, asOf, newUsers, answered, skipped, namedColleague, channels, influencers]
+      properties:
+        days: {type: integer}
+        asOf: {type: string, format: date-time}
+        newUsers: {type: integer, description: "People whose first share request was in the period"}
+        answered: {type: integer, description: "Answers in the period, skips left out"}
+        skipped: {type: integer}
+        namedColleague: {type: integer}
+        channels:
+          type: array
+          description: "Every channel except SKIPPED, in a fixed order, with its share of `answered`"
+          items:
+            type: object
+            required: [channel, count, pct]
+            properties:
+              channel: {type: string, enum: [COLLEAGUE, NOVERA, GOOGLE_CHAT, MANAGER, OTHER]}
+              count: {type: integer}
+              pct: {type: number}
+        influencers:
+          type: array
+          description: "Up to 10, most named first"
+          items:
+            type: object
+            required: [employeeId, displayName, namedBy, shares]
+            properties:
+              employeeId: {type: string}
+              displayName: {type: string}
+              team: {type: string, nullable: true}
+              namedBy: {type: integer}
+              shares: {type: integer, description: "Shares published by the people who named them, all time"}
     MentionSuggestion:
       type: object
       required: [ref, kind, displayName]

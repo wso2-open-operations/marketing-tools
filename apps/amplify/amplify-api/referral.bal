@@ -1,0 +1,160 @@
+// Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+// How the caller heard about Amplify (#2576): the one-time question after an Amplify, the "Who was it?" picker,
+// and the Influence board for dashboard users. Only dashboard users see who named whom.
+
+import amplify_api.auth;
+import amplify_common.types;
+import amplify_domain.identity;
+
+import ballerina/http;
+import ballerina/time;
+
+# Longest picker query.
+const int COLLEAGUE_QUERY_MAX_LENGTH = 50;
+# Longest Influence period.
+const int INFLUENCE_MAX_DAYS = 366;
+
+# `PUT /me/referral` body.
+type ReferralBody record {|
+    # One of `identity:REFERRAL_CHANNELS`
+    string channel;
+    # The colleague named, for COLLEAGUE
+    string? referrerId = ();
+    # What "Other" was, for OTHER
+    string? otherText = ();
+|};
+
+# The caller's answer (`GET /me/referral`). `answered` false: ask them.
+#
+# + p - Caller
+# + correlationId - Correlation id
+# + return - The answer, or problem details
+isolated function referralAnswer(auth:Principal p, string? correlationId) returns json|ProblemResponse {
+    do {
+        identity:ReferralAnswer? a = check identity:referralAnswerOf(check db(), p.employeeId);
+        return check referralBody(a);
+    } on fail error e {
+        return failure(e, correlationId, "Read referral answer");
+    }
+}
+
+# Records the caller's answer (`PUT /me/referral`), audited. The first answer stands.
+#
+# + p - Caller
+# + correlationId - Correlation id
+# + body - The answer
+# + return - The stored answer, or problem details (422 `INVALID_REFERRAL`, `REFERRER_UNKNOWN`)
+isolated function setReferralAnswer(auth:Principal p, string? correlationId, ReferralBody body)
+        returns json|ProblemResponse {
+    do {
+        identity:ReferralAnswer a = check identity:saveReferralAnswer(check db(), p.employeeId, body.channel,
+                body.referrerId, body.otherText, time:utcNow(), actorOf(p, correlationId));
+        return check referralBody(a);
+    } on fail error e {
+        return failure(e, correlationId, "Save referral answer");
+    }
+}
+
+isolated function referralBody(identity:ReferralAnswer? a) returns json|error {
+    if a is () {
+        return {answered: false, channel: (), referrerId: (), referrerName: (), otherText: (), answeredAt: ()};
+    }
+    string? referrerName = ();
+    string? referrer = a.referrerId;
+    if referrer is string {
+        referrerName = check employeeName(referrer);
+    }
+    return {answered: true, channel: a.channel, referrerId: a.referrerId, referrerName: referrerName,
+        otherText: a.otherText, answeredAt: ts(a.answeredAt)};
+}
+
+# Colleagues for the "Who was it?" picker (`GET /referral/colleagues?q=`): names and teams, never an email.
+#
+# + p - Caller
+# + correlationId - Correlation id
+# + q - Part of a name
+# + return - `{items}`, or problem details
+isolated function referralColleagues(auth:Principal p, string? correlationId, string? q) returns json|ProblemResponse {
+    string query = (q ?: "").trim();
+    if query.length() < identity:SEARCH_MIN_LENGTH || query.length() > COLLEAGUE_QUERY_MAX_LENGTH {
+        return badRequest(string `q must be ${identity:SEARCH_MIN_LENGTH} to ${COLLEAGUE_QUERY_MAX_LENGTH} characters`,
+                correlationId);
+    }
+    do {
+        identity:Colleague[] found = check identity:searchColleagues(check db(), query, p.employeeId);
+        // The team is a nicety: a directory that can't be read leaves it out, never the colleagues.
+        DirectoryIndex|error directory = directoryIndex(correlationId);
+        json[] items = from identity:Colleague c in found
+            select {employeeId: c.employeeId, displayName: c.displayName, team: teamFor(directory, c.email)};
+        return {items};
+    } on fail error e {
+        return failure(e, correlationId, "Search colleagues");
+    }
+}
+
+# The Influence board (`GET /dashboards/influence?days=`).
+#
+# + correlationId - Correlation id
+# + days - Period, 1 to `INFLUENCE_MAX_DAYS`
+# + return - The board, or problem details
+isolated function dashboardInfluence(string? correlationId, int days) returns http:Response|ProblemResponse|error {
+    if days < 1 || days > INFLUENCE_MAX_DAYS {
+        return badRequest(string `days must be 1-${INFLUENCE_MAX_DAYS}`, correlationId);
+    }
+    do {
+        time:Utc now = time:utcNow();
+        identity:InfluenceReport r = check influenceOf(time:utcAddSeconds(now, -86400d * <decimal>days));
+        DirectoryIndex|error directory = directoryIndex(correlationId);
+        return boardResponse(influenceBoard(r, days, now, directory));
+    } on fail error e {
+        return failure(e, correlationId, "Influence board");
+    }
+}
+
+# The board's body. Pure, for tests.
+#
+# + r - Report
+# + days - Period
+# + asOf - When it was read
+# + directory - Directory index for teams, or the error that it couldn't load
+# + return - The board
+isolated function influenceBoard(identity:InfluenceReport r, int days, time:Utc asOf,
+        DirectoryIndex|error directory = error("no directory")) returns json {
+    int named = 0;
+    json[] channels = [];
+    foreach identity:ChannelCount c in r.channels {
+        if c.channel == identity:CHANNEL_SKIPPED {
+            continue;
+        }
+        if c.channel == identity:CHANNEL_COLLEAGUE {
+            named = c.count;
+        }
+        channels.push({channel: c.channel, count: c.count, pct: pct(c.count, r.answered)});
+    }
+    json[] influencers = from identity:Influencer i in r.influencers
+        select {employeeId: i.employeeId, displayName: i.displayName, team: teamFor(directory, i.email),
+            namedBy: i.namedBy, shares: i.shares};
+    return {days, asOf: ts(asOf), newUsers: r.newUsers, answered: r.answered, skipped: r.skipped,
+        namedColleague: named, channels, influencers};
+}
+
+isolated function employeeName(types:EmployeeId employeeId) returns string?|error =>
+    identity:displayNameOf(check db(), employeeId);
+
+isolated function influenceOf(time:Utc since) returns identity:InfluenceReport|error =>
+    identity:influenceReport(check db(), since);

@@ -40,6 +40,9 @@ final readonly & string[][] PHASE3_ROUTES = [
     ["me", "own-posts"], // your own posts (phase 3, ADR-051)
     ["me", "mention-consent"], // tagging consent (ADR-052)
     ["mentions"], // who can be tagged (ADR-052)
+    ["me", "referral"], // how you heard about Amplify (#2576)
+    ["referral"], // the Who was it? picker (#2576)
+    ["dashboards", "influence"], // Influence board (#2576)
     ["point-values"] // point values for employees (phase 3)
 ];
 

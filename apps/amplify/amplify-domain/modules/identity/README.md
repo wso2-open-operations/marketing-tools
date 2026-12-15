@@ -48,3 +48,12 @@ None. `identity.bal` holds `MODULE` for log context.
 ## Tests
 
 `modules/identity/tests/identity_test.bal` uses an in-memory repository. Integration tests are in the package `tests/` directory (see the component README).
+
+## How people heard about Amplify
+
+File: `modules/identity/referral.bal` (V038, #2576). Table: `identity_referral_answer`.
+
+- `referralAnswerOf(db, employeeId)` is the caller's answer, `()` when not asked yet.
+- `saveReferralAnswer(db, employeeId, channel, referrerId, otherText, now, actor)` saves it with an audit row (`ReferralAnswered`, never the Other text). The first answer stands; a later call returns it unchanged. `validateReferral` holds the rules (`INVALID_REFERRAL`, `REFERRER_UNKNOWN`).
+- `searchColleagues(db, text, callerId)` is the "Who was it?" picker: Amplify users by name, never the caller or an erased person.
+- `influenceReport(db, since)` is the Influence board: new users, answers by channel, and the colleagues named most. It reads `sharing_share_request` read-only.
