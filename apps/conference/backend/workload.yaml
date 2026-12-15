@@ -1,0 +1,12 @@
+apiVersion: openchoreo.dev/v1alpha1
+metadata:
+  name: wso2con-app-backend-v2
+endpoints:
+- name: conference-backend-v2
+  displayName: Conference Backend V2
+  port: 8080
+  type: HTTP
+  basePath: /
+  visibility:
+  - external
+  schemaFile: openapi.yaml
