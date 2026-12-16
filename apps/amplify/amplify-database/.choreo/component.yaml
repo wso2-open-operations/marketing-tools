@@ -37,6 +37,14 @@ configurations:
           displayName: DB schema (empty = the login user name)
           type: string
           required: false
+    # amplify-api's least-privilege login (AMP-R16, V040), created by the DBA. When set, each run ends by granting it
+    # what amplify-api needs. Empty = no grant.
+    - name: BAL_CONFIG_VAR_APILOGIN
+      valueFrom:
+        configForm:
+          displayName: amplify-api DB login to grant (empty = none)
+          type: string
+          required: false
     # Managed Postgres CA: mount the CA PEM as a Choreo file mount (console: Configs & Secrets > File Mount,
     # e.g. /home/choreo/db-ca/ca.pem) and put that path here. dbSslMode defaults to VERIFY_FULL, which checks
     # the server certificate against it and the host name.

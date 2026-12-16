@@ -11,7 +11,7 @@ who to ask. Findings that are infrastructure or process cannot be closed from th
 | Chat webhook key and token on amplify-jobs trace spans (`http.url`), upstream PR 232 review | Medium | `googlechat` no longer uses `ballerina/http`: it posts through the JDK `java.net.http` client by Java interop (`amplify-common/modules/googlechat/transport.bal`), which opens no span, adds no metric label and logs nothing. Reproduced with an OTLP collector before the change, absent after. `scripts/check-chat-transport.sh` (in `make check`) fails if the module creates an `http:Client` or logs. Supersedes the accepted-risk row from fork PR 27: when both PRs are merged, delete that row |
 | Interim deletion script fails (`email` is NOT NULL UNIQUE) and keeps the member URN | Medium | `identity.erase_employee` (V018), integration-tested; the runbook calls it |
 | No outbox queue monitoring | Medium | Gauges, `/ready` block, warning log; alert rules in `operations.md` section 11 |
-| `amplify_api` has broad grants on `provider_token` | Low | V017: API loses UPDATE, jobs loses INSERT. API keeps SELECT (revoke at LinkedIn) |
+| `amplify_api` has broad grants on `provider_token` | Low | V017 (30 Oct) narrowed them; ADR-043 (2 Nov) removed every role, so it was lost. Restored with AMP-R16 by V040 (16 Dec): amplify-api connects as its own login with no UPDATE on tokens, no TRUNCATE/DDL/triggers, and no PAID on the ledger. Needs the DBA to create the login per environment |
 | Leavers keep tokens, rows and leaderboard entries | Medium | Directory sweep in jobs, off by default, DRY_RUN first, hard limits (ADR-040) |
 
 ## Needs an owner (not code)

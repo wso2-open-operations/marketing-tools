@@ -42,9 +42,13 @@ final boolean itEnabled = os:getEnv("AMPLIFY_IT") == "true";
 final string dbHost = envOr("AMPLIFY_IT_DB_HOST", "localhost");
 final int dbPort = checkpanic int:fromString(envOr("AMPLIFY_IT_DB_PORT", "5432"));
 final string dbName = envOr("AMPLIFY_IT_DB_NAME", "amplify_it");
-// The one database login every component uses (ADR-043); the database tests create it.
+// The owner login (ADR-043): the migrate task and amplify-jobs; the database tests create it.
 final string loginUser = envOr("AMPLIFY_IT_LOGIN_USER", "amplify_it_user");
 final string loginPassword = envOr("AMPLIFY_IT_LOGIN_PASSWORD", "it-login-password-0001");
+// amplify-api's least-privilege login (AMP-R16, V040), when the run sets one: `api()` then connects as it, so the
+// API's paths run with the API's grants. Unset = the owner login, as every component used before.
+final string apiUser = envOr("AMPLIFY_IT_API_USER", loginUser);
+final string apiPassword = envOr("AMPLIFY_IT_API_PASSWORD", loginPassword);
 final postgresql:SSLMode dbSslMode = os:getEnv("AMPLIFY_IT_DB_SSL") == "require" ? postgresql:REQUIRE : postgresql:DISABLE;
 
 function envOr(string name, string fallback) returns string {
@@ -58,7 +62,7 @@ function connect(string user, string password) returns postgresql:Client|error =
     store:newClient({host: dbHost, port: dbPort, database: dbName, user, password, sslMode: dbSslMode,
         maxOpenConnections: 3});
 
-function api() returns postgresql:Client|error => connect(loginUser, loginPassword);
+function api() returns postgresql:Client|error => connect(apiUser, apiPassword);
 
 function jobs() returns postgresql:Client|error => connect(loginUser, loginPassword);
 

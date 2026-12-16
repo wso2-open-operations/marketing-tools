@@ -38,7 +38,7 @@ configurable string dbHost = "localhost";
 configurable int dbPort = 5432;
 # Database name.
 configurable string dbName = "amplify";
-# Login user: the one database user Amplify gets (set per environment in config). It owns every object and every component connects as it (ADR-043); see `checks/d3_single_user.sql`.
+# Login user: the owner login (set per environment in config). It owns every object; the migrate task and amplify-jobs connect as it (ADR-043); see `checks/d3_single_user.sql`.
 configurable string dbUser = "amplify";
 # Login password (secret).
 configurable string dbPassword = "";
@@ -52,6 +52,10 @@ configurable postgresql:SSLMode dbSslMode = DEFAULT_SSL_MODE;
 # PEM file with the CA that signs the managed Postgres certificate (Choreo file mount, set per environment
 # through `BAL_CONFIG_VAR_DBSSLROOTCERT`). Empty = the driver default `~/.postgresql/root.crt`.
 configurable string dbSslRootCert = "";
+# amplify-api's least-privilege login (AMP-R16, V040), created by the DBA. When set, every run ends by granting it
+# what amplify-api needs (`db_grant_api_login`), so tables a migration adds are granted too. Empty = no grant (every
+# component still connects as the owner, as before).
+configurable string apiLogin = "";
 
 final regexp:RegExp MIGRATION_FILE = re `V[0-9]{3}__[a-z0-9_]+\.sql`;
 final regexp:RegExp SEED_FILE = re `S[0-9]{3}__[a-z0-9_]+\.sql`;
@@ -111,8 +115,34 @@ public function main() returns error? {
         check db.close();
         return summary;
     }
-    check db.close();
     log:printInfo(string `Migration run done: ${summary.applied.length()} applied, ${summary.skipped} already current`);
+    string|error? granted = grantApiLogin(db, schema, apiLogin);
+    check db.close();
+    if granted is error {
+        log:printError("Granting the API login failed", granted);
+        return granted;
+    }
+    if granted is string {
+        log:printInfo(granted);
+    }
+}
+
+# Grants amplify-api's login what it needs (`db_grant_api_login`, V040), after the migrations so new tables are
+# included. One statement under the migrate lock, so it is all or nothing and never races another runner. The login
+# is bound, never spliced into SQL; the function checks it exists, isn't the owner and holds no other attributes.
+#
+# + db - Client connected as the owner login
+# + schema - Schema every table lives in
+# + login - The API login; blank = nothing to grant
+# + return - What was granted, `()` when no login is set, or an error
+public function grantApiLogin(postgresql:Client db, string schema, string login) returns string|error? {
+    string name = login.trim();
+    if name == "" {
+        return ();
+    }
+    check useSchema(db, schema, false);
+    return check db->queryRow(`SELECT db_grant_api_login(${name})
+                                 FROM (SELECT pg_advisory_xact_lock(${MIGRATE_LOCK_KEY})) l`);
 }
 
 # The `ssl` client option: the root certificate is passed only when the mode verifies the server and a
