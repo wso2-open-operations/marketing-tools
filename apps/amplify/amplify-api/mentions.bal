@@ -18,9 +18,11 @@
 // the typeahead of who can be tagged, and the check that every tag in a post names someone who allows it.
 
 import amplify_api.auth;
+import amplify_common.linkedin;
 import amplify_common.types;
 import amplify_domain.connection;
 import amplify_domain.sharing;
+import amplify_domain.store;
 
 import ballerina/http;
 import ballerina/log;
@@ -68,7 +70,8 @@ isolated function mentionConsent(auth:Principal p, string? correlationId) return
 }
 
 # Records the caller's tagging decision (`PUT /me/mention-consent`), audited. Off again at any time; posts already
-# published stay as they are.
+# published stay as they are. Turning it on also fills in the caller's LinkedIn name when Amplify has none (people who
+# linked before names were kept), so their tags link; best effort, the decision is saved either way.
 #
 # + p - Caller
 # + correlationId - Correlation id
@@ -81,12 +84,82 @@ isolated function setMentionConsent(auth:Principal p, string? correlationId, Men
         if version is int && version < 0 {
             return badRequest("version must be 0 or more", correlationId);
         }
-        connection:MentionConsent c = check connection:setMentionConsent(check db(), p.employeeId, body.allowed,
-                version, time:utcNow(), actorOf(p, correlationId));
+        connection:MentionConsent c = check storeMentionConsent(p.employeeId, body.allowed, version, time:utcNow(),
+                actorOf(p, correlationId));
+        if c.allowed {
+            fillMemberName(p, correlationId);
+        }
         return mentionConsentBody(c);
     } on fail error e {
         return failure(e, correlationId, "Save tagging consent");
     }
+}
+
+# Test seam: saves a tagging decision.
+#
+# + employeeId - Employee
+# + allowed - The decision
+# + version - Version read, `()` = the last decision wins
+# + now - Decision time
+# + actor - Who decided, for the audit
+# + return - The stored decision, or an error (version conflict included)
+isolated function storeMentionConsent(types:EmployeeId employeeId, boolean allowed, int? version, time:Utc now,
+        store:Actor actor) returns connection:MentionConsent|error =>
+    connection:setMentionConsent(check db(), employeeId, allowed, version, now, actor);
+
+# Test seam: the caller as a tag would name them (consent on, link good), with the LinkedIn name Amplify holds.
+#
+# + employeeId - Employee
+# + return - The member, `()` when they can't be tagged, or an error
+isolated function mentionableSelf(types:EmployeeId employeeId) returns connection:MentionableMember?|error {
+    connection:MentionableMember[] found = check connection:mentionableByIds(check db(), [employeeId]);
+    return found.length() == 0 ? () : found[0];
+}
+
+# Fills in the caller's LinkedIn name for tags when Amplify has none. LinkedIn links a tag only when its text is one
+# of the member's names, and names are kept only from the LinkedIn link onward (V037), so people who linked before
+# would be tagged as plain text. Best effort: a failure is logged, never returned, and is tried again the next time
+# they turn tagging on or reconnect.
+#
+# + p - Caller
+# + correlationId - Correlation id
+isolated function fillMemberName(auth:Principal p, string? correlationId) {
+    error? filled = fillMemberNameOrError(p, correlationId);
+    if filled is error {
+        log:printWarn("Could not fill the LinkedIn name for tags", errorKind = errorKind(filled),
+                correlationId = correlationId);
+    }
+}
+
+isolated function fillMemberNameOrError(auth:Principal p, string? correlationId) returns error? {
+    connection:MentionableMember? me = check mentionableSelf(p.employeeId);
+    // Can't be tagged (no good link), or the name is already there: nothing to ask LinkedIn.
+    if me is () || types:trimToNil(me.memberName) is string {
+        return;
+    }
+    linkedin:ProviderAdapter? adapter = linkedInProvider();
+    var sealer = cipher();
+    if adapter is () || sealer is () {
+        return error("LinkedIn or the token cipher is not configured");
+    }
+    connection:LinkedInConnection? linked = check (check connectionRepository(actorOf(p, correlationId)))
+        .findByEmployee(p.employeeId, types:LINKEDIN);
+    connection:TokenRef? ref = linked is () ? () : linked.currentToken;
+    if linked is () || ref is () {
+        return;
+    }
+    connection:StoredToken? token = check (check tokenRepository()).find(ref);
+    if token is () {
+        return;
+    }
+    // Plaintext lives only in this frame, only for the call. Never logged.
+    string bearer = check connection:openToken(sealer, token);
+    linkedin:MemberProfile profile = check adapter.userInfo(bearer);
+    // The token must name the member the link holds; anything else is not their name.
+    if profile.memberUrn != linked.memberUrn {
+        return error("LinkedIn userinfo names another member than the link");
+    }
+    check saveMemberName(p.employeeId, profile.name);
 }
 
 isolated function mentionConsentBody(connection:MentionConsent c) returns json => {
