@@ -533,9 +533,18 @@ isolated class FakeLinkedIn {
             idToken: nextIdToken()};
     }
 
-    public isolated function userInfo(string accessToken) returns linkedin:MemberProfile|linkedin:ProviderError =>
-        {sub: "li-" + accessToken, memberUrn: "urn:li:person:" + accessToken.substring(accessToken.length() - 6),
-            name: (), email: ()};
+    // A token starting `li-token-named` comes back with a name; one containing `-down` finds LinkedIn down.
+    public isolated function userInfo(string accessToken) returns linkedin:MemberProfile|linkedin:ProviderError {
+        lock {
+            userInfoCalls += 1;
+        }
+        if accessToken.includes("-down") {
+            return error linkedin:ProviderError("down", code = linkedin:UNAVAILABLE, httpStatus = 503,
+                serviceErrorCode = (), retryable = true);
+        }
+        return {sub: "li-" + accessToken, memberUrn: "urn:li:person:" + accessToken.substring(accessToken.length() - 6),
+            name: accessToken.startsWith("li-token-named") ? "Named Colleague" : (), email: ()};
+    }
 
     public isolated function revokeToken(string accessToken) returns linkedin:ProviderError? {
         if currentLinkedInMode() == "REVOKE_DOWN" {
@@ -554,6 +563,15 @@ isolated class FakeLinkedIn {
 }
 
 final FakeLinkedIn fakeLinkedIn = new;
+
+// How often the fake's userInfo was called.
+isolated int userInfoCalls = 0;
+
+isolated function userInfoCallCount() returns int {
+    lock {
+        return userInfoCalls;
+    }
+}
 
 // ID token the fake's next code exchange returns (`()` = none, as LinkedIn without `openid`).
 isolated string? idTokenOnExchange = ();
