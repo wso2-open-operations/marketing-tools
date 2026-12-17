@@ -100,6 +100,7 @@ final Rule[] & readonly MATRIX_PART_2 = [
     {method: "GET", path: "/dashboards/glance", requires: CAN_DASHBOARD, capability: "dashboards.glance.read", useCase: "At a glance numbers"},
     {method: "GET", path: "/dashboards/scorecard", requires: CAN_DASHBOARD, capability: "dashboards.scorecard.read", useCase: "Scorecard against the scorecard.* targets"},
     {method: "GET", path: "/dashboards/influence", requires: CAN_DASHBOARD, capability: "dashboards.influence.read", useCase: "Influence board: channels and who named whom, dashboard users only (#2576)"},
+    {method: "GET", path: "/dashboards/influence/export", requires: CAN_EXPORT, capability: "dashboards.influence.export.read", useCase: "Every influencer (rank, name, email, named by, their shares) as CSV; the board shows the top 10 (#2576)"},
     {method: "GET", path: "/me/points", requires: EMPLOYEE, capability: "points.read_own"},
     {method: "POST", path: "/me/coins/wallet", requires: EMPLOYEE, capability: "coins.wallet", useCase: "Own; the caller's default WSO2 Coins wallet via GET /wallets/me with their own JWT (ADR-048); 404 NO_WALLET, 503 COINS_UNAVAILABLE"},
     {method: "GET", path: "/team", requires: EMPLOYEE, capability: "team.read", useCase: "Roster team or company per ADR-014/ADR-019; CAN_ADJUST_POINTS company"},

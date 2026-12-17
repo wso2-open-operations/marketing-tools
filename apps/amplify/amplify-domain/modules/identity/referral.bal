@@ -297,11 +297,13 @@ type InfluencerRow record {|
 #
 # + db - Client
 # + since - Start of the period
-# + 'limit - Most influencers
+# + 'limit - Most influencers; `()` lists every one (the CSV export)
 # + return - The report, or an error
-public isolated function influenceReport(postgresql:Client db, time:Utc since, int 'limit = INFLUENCER_LIMIT)
+public isolated function influenceReport(postgresql:Client db, time:Utc since, int? 'limit = INFLUENCER_LIMIT)
         returns InfluenceReport|error {
     string? fromTs = store:ts(since);
+    // NULL is no limit in PostgreSQL.
+    int? capped = 'limit is int ? ('limit < 1 ? 1 : 'limit) : ();
     int newUsers = check db->queryRow(`
         SELECT count(*)::int FROM (
             SELECT employee_id FROM sharing_share_request GROUP BY employee_id
@@ -332,7 +334,7 @@ public isolated function influenceReport(postgresql:Client db, time:Utc since, i
         LEFT JOIN sharing_share_request s ON s.employee_id = n.employee_id AND s.published_at IS NOT NULL
         GROUP BY n.referrer_id, e.display_name, e.email
         ORDER BY count(DISTINCT n.employee_id) DESC, count(s.id) DESC, display_name, n.referrer_id
-        LIMIT ${'limit < 1 ? 1 : 'limit}`);
+        LIMIT CAST(${capped} AS bigint)`);
     Influencer[] influencers = check from InfluencerRow r in rows
         select {employeeId: r.employee_id, displayName: r.display_name, email: r.email, namedBy: r.named_by,
             shares: r.shares};

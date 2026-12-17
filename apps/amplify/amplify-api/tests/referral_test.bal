@@ -37,6 +37,79 @@ final identity:InfluenceReport & readonly SAMPLE_INFLUENCE = {
 @test:Mock {functionName: "influenceOf"}
 isolated function fakeInfluence(time:Utc since) returns identity:InfluenceReport|error => SAMPLE_INFLUENCE;
 
+// Twelve influencers, so the export shows it lists more than the board's ten; one name starts with "=".
+final identity:InfluenceReport & readonly MANY_INFLUENCERS = {
+    newUsers: 0,
+    answered: 0,
+    skipped: 0,
+    channels: [],
+    influencers: [
+        {employeeId: "e-1", displayName: "=HYPERLINK(\"x\")", email: "one@example.com", namedBy: 9, shares: 3},
+        {employeeId: "e-2", displayName: "Lee, Jordan", email: "two@example.com", namedBy: 8, shares: 20},
+        {employeeId: "e-3", displayName: "C", email: (), namedBy: 7, shares: 0},
+        {employeeId: "e-4", displayName: "D", email: "d@example.com", namedBy: 6, shares: 1},
+        {employeeId: "e-5", displayName: "E", email: "e@example.com", namedBy: 5, shares: 1},
+        {employeeId: "e-6", displayName: "F", email: "f@example.com", namedBy: 4, shares: 1},
+        {employeeId: "e-7", displayName: "G", email: "g@example.com", namedBy: 3, shares: 1},
+        {employeeId: "e-8", displayName: "H", email: "h@example.com", namedBy: 2, shares: 1},
+        {employeeId: "e-9", displayName: "I", email: "i@example.com", namedBy: 1, shares: 5},
+        {employeeId: "e-10", displayName: "J", email: "j@example.com", namedBy: 1, shares: 4},
+        {employeeId: "e-11", displayName: "K", email: "k@example.com", namedBy: 1, shares: 2},
+        {employeeId: "e-12", displayName: "L", email: "l@example.com", namedBy: 1, shares: 0}
+    ]
+};
+
+@test:Mock {functionName: "allInfluenceOf"}
+isolated function fakeAllInfluence(time:Utc since) returns identity:InfluenceReport|error => MANY_INFLUENCERS;
+
+@test:Config
+function influenceCsvListsEveryInfluencerInOrder() {
+    string csv = influenceCsv(MANY_INFLUENCERS.influencers);
+    string[] lines = re `\r\n`.split(csv);
+    test:assertEquals(lines[0], "rank,name,email,named_by,their_shares");
+    test:assertEquals(lines.length(), 14, "header, 12 rows, and the empty string after the last CRLF");
+    test:assertEquals(lines[13], "", "ends with CRLF");
+    test:assertEquals(lines[1], "1,\"'=HYPERLINK(\"\"x\"\")\",one@example.com,9,3", "a formula is defused and quoted");
+    test:assertEquals(lines[2], "2,\"Lee, Jordan\",two@example.com,8,20", "a comma is quoted");
+    test:assertEquals(lines[3], "3,C,,7,0", "no email: an empty cell");
+    test:assertEquals(lines[12], "12,L,l@example.com,1,0", "past the board's ten, rank is the row");
+}
+
+@test:Config
+function influenceCsvNameCarriesPeriodAndDate() {
+    test:assertEquals(influenceCsvName(30, [1765929600, 0]), "amplify-influence-30d-2025-12-17.csv");
+}
+
+@test:Config
+function influenceExportChecksThePeriodAndDownloads() returns error? {
+    http:Response|ProblemResponse|error tooLong = dashboardInfluenceExport("corr-1", 367);
+    test:assertTrue(tooLong is http:BadRequest);
+    http:Response|ProblemResponse|error none = dashboardInfluenceExport("corr-1", 0);
+    test:assertTrue(none is http:BadRequest);
+    http:Response|ProblemResponse|error ok = dashboardInfluenceExport("corr-1", 90);
+    test:assertTrue(ok is http:Response);
+    if ok is http:Response {
+        test:assertTrue(ok.getContentType().startsWith("text/csv"));
+        string disposition = check ok.getHeader("Content-Disposition");
+        test:assertTrue(re `attachment; filename="amplify-influence-90d-\d{4}-\d{2}-\d{2}\.csv"`.isFullMatch(disposition),
+                disposition);
+        string body = check ok.getTextPayload();
+        test:assertTrue(body.startsWith("rank,name,email,named_by,their_shares\r\n"));
+        test:assertTrue(body.includes("12,L,l@example.com,1,0"), "every influencer, not the top 10");
+    }
+}
+
+@test:Config
+function influenceExportNeedsTheExportGrant() {
+    auth:Rule? rule = auth:findRule("GET", ["dashboards", "influence", "export"]);
+    test:assertTrue(rule is auth:Rule);
+    if rule is auth:Rule {
+        test:assertEquals(rule.requires, auth:CAN_EXPORT);
+        test:assertFalse(auth:isAllowed(rule, [auth:EMPLOYEE, auth:CAN_DASHBOARD]), "the board alone isn't enough");
+        test:assertTrue(auth:isAllowed(rule, [auth:EMPLOYEE, auth:CAN_EXPORT]));
+    }
+}
+
 @test:Config
 function influenceBoardLeavesSkipsOutOfTheChannels() returns error? {
     json board = influenceBoard(SAMPLE_INFLUENCE, 30, [1760000000, 0]);

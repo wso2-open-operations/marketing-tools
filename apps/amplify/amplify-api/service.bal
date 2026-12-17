@@ -836,6 +836,14 @@ service http:InterceptableService / on apiListener {
     resource function get dashboards/influence(http:RequestContext ctx, int days = 30)
             returns http:Response|ProblemResponse|error => dashboardInfluence(cid(ctx), days);
 
+    # The whole influencer list as CSV, for people who may export (names and emails).
+    #
+    # + ctx - Request context
+    # + days - Period, 1-366 (default 30)
+    # + return - The CSV, or problem details
+    resource function get dashboards/influence/export(http:RequestContext ctx, int days = 30)
+            returns http:Response|ProblemResponse|error => dashboardInfluenceExport(cid(ctx), days);
+
     # Own points, rank and monthly history.
     #
     # + ctx - Request context
