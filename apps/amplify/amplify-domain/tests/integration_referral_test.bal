@@ -134,3 +134,45 @@ function testInfluenceCountsNewcomersOnly() returns error? {
     test:assertEquals(later.influencers.filter(i => i.employeeId == star).length(), 0, "no newcomer named them");
     test:assertEquals(later.newUsers, 0, "nobody is first seen after the cutoff yet");
 }
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testInfluenceDatesFirstAndLastNamed() returns error? {
+    postgresql:Client db = check api();
+    string tag = uniq();
+    string star = "refdstar-" + tag;
+    string early = "refdearly-" + tag;
+    string late = "refdlate-" + tag;
+    string single = "refdsingle-" + tag;
+    string solo = "refdsolo-" + tag;
+    string old = "refdold-" + tag;
+    check amplifyUser(db, star, "Dtq Star " + tag);
+    check amplifyUser(db, early, "Dtq Early " + tag);
+    check amplifyUser(db, late, "Dtq Late " + tag);
+    check amplifyUser(db, single, "Dtq Single " + tag);
+    check amplifyUser(db, solo, "Dtq Solo " + tag);
+    check oldAmplifyUser(db, old, "Dtq Old " + tag);
+    time:Utc now = time:utcNow();
+    time:Utc since = time:utcAddSeconds(now, -5d * 86400d);
+    time:Utc newFrom = time:utcAddSeconds(now, -3600);
+    time:Utc twoDaysAgo = time:utcAddSeconds(now, -2d * 86400d);
+    time:Utc threeDaysAgo = time:utcAddSeconds(now, -3d * 86400d);
+
+    // Named on two days by newcomers; a phase 1 user's earlier answer must not move the first date.
+    _ = check identity:saveReferralAnswer(db, early, identity:CHANNEL_COLLEAGUE, star, (), twoDaysAgo);
+    _ = check identity:saveReferralAnswer(db, late, identity:CHANNEL_COLLEAGUE, star, (), now);
+    _ = check identity:saveReferralAnswer(db, old, identity:CHANNEL_COLLEAGUE, star, (), threeDaysAgo);
+    // Named once: first and last are the same day.
+    _ = check identity:saveReferralAnswer(db, single, identity:CHANNEL_COLLEAGUE, solo, (), now);
+
+    identity:InfluenceReport report = check identity:influenceReport(db, since, newFrom, ());
+    identity:Influencer[] starRow = report.influencers.filter(i => i.employeeId == star);
+    test:assertEquals(starRow.length(), 1);
+    test:assertEquals(starRow[0].namedBy, 2, "only the newcomers' answers");
+    test:assertEquals(starRow[0].firstNamedOn, time:utcToString(twoDaysAgo).substring(0, 10),
+            "first: the earlier newcomer answer, not the phase 1 user's");
+    test:assertEquals(starRow[0].lastNamedOn, time:utcToString(now).substring(0, 10), "last: the latest answer");
+    identity:Influencer[] soloRow = report.influencers.filter(i => i.employeeId == solo);
+    test:assertEquals(soloRow.length(), 1);
+    test:assertEquals([soloRow[0].firstNamedOn, soloRow[0].lastNamedOn],
+            [time:utcToString(now).substring(0, 10), time:utcToString(now).substring(0, 10)], "named on one day");
+}
