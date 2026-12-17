@@ -50,7 +50,8 @@ final readonly & [string, string][] REFERRAL_SAMPLES = [
     ["GET", "/me/referral"],
     ["PUT", "/me/referral"],
     ["GET", "/referral/colleagues?q=ann"],
-    ["GET", "/dashboards/influence?days=30"]
+    ["GET", "/dashboards/influence?days=30"],
+    ["GET", "/dashboards/influence/export?days=30"]
 ];
 
 // One sample of every gated route family.

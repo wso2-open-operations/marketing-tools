@@ -83,4 +83,11 @@ function testColleaguePickerAndInfluenceReport() returns error? {
     test:assertEquals(mine[0].displayName, "Qwz Star " + tag);
     test:assertTrue(report.skipped >= 1, "skips counted apart");
     test:assertEquals(report.channels.length(), identity:REFERRAL_CHANNELS.length(), "every channel listed");
+
+    // The board's cap and the export's none.
+    identity:InfluenceReport one = check identity:influenceReport(db, since, 1);
+    test:assertEquals(one.influencers.length(), 1, "the limit caps the list");
+    identity:InfluenceReport all = check identity:influenceReport(db, since, ());
+    test:assertTrue(all.influencers.length() >= report.influencers.length(), "no limit lists every influencer");
+    test:assertEquals(all.influencers.filter(i => i.employeeId == star).length(), 1);
 }

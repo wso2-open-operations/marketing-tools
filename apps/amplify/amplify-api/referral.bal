@@ -153,8 +153,60 @@ isolated function influenceBoard(identity:InfluenceReport r, int days, time:Utc 
         namedColleague: named, channels, influencers};
 }
 
+# The Influence CSV's columns, in order.
+const string[] INFLUENCE_CSV_COLUMNS = ["rank", "name", "email", "named_by", "their_shares"];
+
+# The whole influencer list as CSV (`GET /dashboards/influence/export?days=`, `CAN_EXPORT`): every influencer in the
+# board's order, not only the board's top 10. Same period rules as the board.
+#
+# + correlationId - Correlation id
+# + days - Period, 1 to `INFLUENCE_MAX_DAYS`
+# + return - The CSV, or problem details
+isolated function dashboardInfluenceExport(string? correlationId, int days) returns http:Response|ProblemResponse|error {
+    if days < 1 || days > INFLUENCE_MAX_DAYS {
+        return badRequest(string `days must be 1-${INFLUENCE_MAX_DAYS}`, correlationId);
+    }
+    do {
+        time:Utc now = time:utcNow();
+        identity:InfluenceReport r = check allInfluenceOf(time:utcAddSeconds(now, -86400d * <decimal>days));
+        http:Response res = new;
+        res.setTextPayload(influenceCsv(r.influencers), "text/csv; charset=utf-8");
+        res.setHeader("Content-Disposition", string `attachment; filename="${influenceCsvName(days, now)}"`);
+        return res;
+    } on fail error e {
+        return failure(e, correlationId, "Influence export");
+    }
+}
+
+# The Influence CSV, header first, CRLF line ends: rank (1-based row), name, email, named by, their shares. Names and
+# emails go through `csvCell` (quoting, formula guard). Pure, for tests.
+#
+# + influencers - Influencers, in the board's order
+# + return - CSV
+isolated function influenceCsv(identity:Influencer[] influencers) returns string {
+    string[] lines = [string:'join(",", ...INFLUENCE_CSV_COLUMNS)];
+    int rank = 0;
+    foreach identity:Influencer i in influencers {
+        rank += 1;
+        lines.push(string:'join(",", rank.toString(), csvCell(i.displayName), csvCell(i.email), i.namedBy.toString(),
+                i.shares.toString()));
+    }
+    return string:'join("\r\n", ...lines) + "\r\n";
+}
+
+# The download's file name, e.g. `amplify-influence-30d-2026-12-17.csv` (UTC date).
+#
+# + days - Period
+# + asOf - When it was read
+# + return - The file name
+isolated function influenceCsvName(int days, time:Utc asOf) returns string =>
+    string `amplify-influence-${days}d-${time:utcToString(asOf).substring(0, 10)}.csv`;
+
 isolated function employeeName(types:EmployeeId employeeId) returns string?|error =>
     identity:displayNameOf(check db(), employeeId);
 
 isolated function influenceOf(time:Utc since) returns identity:InfluenceReport|error =>
     identity:influenceReport(check db(), since);
+
+isolated function allInfluenceOf(time:Utc since) returns identity:InfluenceReport|error =>
+    identity:influenceReport(check db(), since, ());

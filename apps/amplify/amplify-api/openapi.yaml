@@ -1414,6 +1414,26 @@ paths:
         "403": {$ref: "#/components/responses/Problem"}
         "404": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /dashboards/influence/export:
+    get:
+      tags: [S6 Dashboards]
+      operationId: getDashboardInfluenceExport
+      x-access: CAN_EXPORT
+      description: "Every influencer for the last `days` days as a CSV download (the board shows the top 10), in the board's order: most named first, then most shares. Columns: rank (1-based row), name, email, named_by (colleagues who named them in the period), their_shares (shares those colleagues have had published, all time). Names and emails, so `CAN_EXPORT` only; text cells are formula-guarded. File name `amplify-influence-<days>d-<YYYY-MM-DD>.csv` (UTC). Not cached. Behind the referral release switch like the board."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: days, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 366, default: 30}}
+      responses:
+        "200":
+          description: OK
+          content:
+            text/csv:
+              schema: {type: string}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /dashboards/scorecard:
     get:
       tags: [S6 Dashboards]

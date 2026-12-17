@@ -463,10 +463,11 @@ modules = [
 [[package]]
 org = "wso2"
 name = "amplify_domain"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
 	{org = "ballerina", name = "file"},
 	{org = "ballerina", name = "io"},
+	{org = "ballerina", name = "lang.int"},
 	{org = "ballerina", name = "lang.regexp"},
 	{org = "ballerina", name = "lang.runtime"},
 	{org = "ballerina", name = "lang.value"},
