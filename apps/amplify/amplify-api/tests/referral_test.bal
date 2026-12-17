@@ -155,7 +155,56 @@ function colleaguePickerNeedsTwoToFiftyCharacters() {
 
 @test:Config
 function notAskedYetIsAnEmptyAnswer() returns error? {
-    json body = check referralBody(());
-    test:assertEquals(check body.answered, false);
+    json body = check referralBody((), true);
+    test:assertEquals(check body.answered, false, "a newcomer with no answer is asked");
+    test:assertEquals(check body.newcomer, true);
     test:assertEquals(check body.channel, ());
+}
+
+@test:Config
+function someoneWhoUsedAmplifyBeforeIsNeverAsked() returns error? {
+    json body = check referralBody((), false);
+    test:assertEquals(check body.answered, true, "not a newcomer: the portal doesn't ask");
+    test:assertEquals(check body.newcomer, false);
+    test:assertEquals(check body.channel, (), "nothing was answered");
+}
+
+@test:Config
+function aNewcomersAnswerIsAnswered() returns error? {
+    identity:ReferralAnswer stored = {channel: identity:CHANNEL_SKIPPED, referrerId: (), otherText: (),
+        answeredAt: time:utcNow()};
+    json body = check referralBody(stored, true);
+    test:assertEquals(check body.answered, true);
+    test:assertEquals(check body.newcomer, true);
+    test:assertEquals(check body.channel, identity:CHANNEL_SKIPPED);
+}
+
+@test:Config
+function newcomersAreFirstSeenOnOrAfterTheCutoff() returns error? {
+    time:Utc cutoff = check time:utcFromString("2026-12-17T00:00:00Z");
+    test:assertTrue(isNewcomer(cutoff, cutoff), "first seen at the cutoff is new");
+    test:assertTrue(isNewcomer(time:utcAddSeconds(cutoff, 60), cutoff));
+    test:assertFalse(isNewcomer(time:utcAddSeconds(cutoff, -1), cutoff), "a second before is not");
+    test:assertTrue(isNewcomer((), cutoff), "never seen yet is new");
+}
+
+@test:Config
+function theDefaultCutoffIsGoLive() returns error? {
+    test:assertEquals(check referralNewFromUtc(), check time:utcFromString("2026-12-17T00:00:00Z"));
+}
+
+// Phase 1 users were first seen long before the cutoff; anyone else here is new.
+@test:Mock {functionName: "employeeFirstSeen"}
+isolated function fakeFirstSeen(string employeeId) returns time:Utc?|error {
+    if employeeId == "e-phase1" {
+        return check time:utcFromString("2026-10-20T08:00:00Z");
+    }
+    return employeeId == "e-new" ? time:utcNow() : ();
+}
+
+@test:Config
+function callerIsNewcomerByFirstSeen() returns error? {
+    test:assertFalse(check callerIsNewcomer("e-phase1"), "used Amplify in phase 1");
+    test:assertTrue(check callerIsNewcomer("e-new"), "first seen today");
+    test:assertTrue(check callerIsNewcomer("e-unknown"), "no employee row yet");
 }

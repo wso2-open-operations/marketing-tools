@@ -14,8 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// How the caller heard about Amplify (#2576): the one-time question after an Amplify, the "Who was it?" picker,
-// and the Influence board for dashboard users. Only dashboard users see who named whom.
+// How the caller heard about Amplify (#2576): the one-time question for newcomers, the "Who was it?" picker, and
+// the Influence board for dashboard users. Only dashboard users see who named whom. Only newcomers are asked and
+// counted (2026-12-17): people Amplify first saw on or after `referralNewFrom`; anyone who used it before is not.
 
 import amplify_api.auth;
 import amplify_common.types;
@@ -29,6 +30,37 @@ const int COLLEAGUE_QUERY_MAX_LENGTH = 50;
 # Longest Influence period.
 const int INFLUENCE_MAX_DAYS = 366;
 
+# Newcomers (#2576, 2026-12-17): only people Amplify first saw on or after this instant
+# (`identity_employee.first_seen_at`) are asked how they heard about Amplify and counted on the Influence board.
+# Anyone who used Amplify before (phase 1) never is. RFC 3339; `BAL_CONFIG_VAR_REFERRALNEWFROM`. Checked at startup.
+configurable string referralNewFrom = "2026-12-17T00:00:00Z";
+
+# The newcomer cutoff, from `referralNewFrom`.
+#
+# + return - The instant, or an error naming the bad value
+isolated function referralNewFromUtc() returns time:Utc|error {
+    time:Utc|error cutoff = time:utcFromString(referralNewFrom.trim());
+    if cutoff is error {
+        return error(string `referralNewFrom must be an RFC 3339 time such as 2026-12-17T00:00:00Z, got "${referralNewFrom}"`);
+    }
+    return cutoff;
+}
+
+# Whether someone first seen at `firstSeen` is a newcomer. Never seen yet (no employee row) counts as new.
+#
+# + firstSeen - When Amplify first saw them, `()` when never
+# + cutoff - The newcomer cutoff
+# + return - True for a newcomer
+isolated function isNewcomer(time:Utc? firstSeen, time:Utc cutoff) returns boolean =>
+    firstSeen is () || time:utcDiffSeconds(firstSeen, cutoff) >= 0d;
+
+# Whether the caller is a newcomer.
+#
+# + employeeId - Caller
+# + return - True for a newcomer, or an error
+isolated function callerIsNewcomer(types:EmployeeId employeeId) returns boolean|error =>
+    isNewcomer(check employeeFirstSeen(employeeId), check referralNewFromUtc());
+
 # `PUT /me/referral` body.
 type ReferralBody record {|
     # One of `identity:REFERRAL_CHANNELS`
@@ -39,7 +71,8 @@ type ReferralBody record {|
     string? otherText = ();
 |};
 
-# The caller's answer (`GET /me/referral`). `answered` false: ask them.
+# The caller's answer (`GET /me/referral`). `answered` false: ask them, which happens only for a newcomer who
+# hasn't answered.
 #
 # + p - Caller
 # + correlationId - Correlation id
@@ -47,13 +80,14 @@ type ReferralBody record {|
 isolated function referralAnswer(auth:Principal p, string? correlationId) returns json|ProblemResponse {
     do {
         identity:ReferralAnswer? a = check identity:referralAnswerOf(check db(), p.employeeId);
-        return check referralBody(a);
+        return check referralBody(a, check callerIsNewcomer(p.employeeId));
     } on fail error e {
         return failure(e, correlationId, "Read referral answer");
     }
 }
 
-# Records the caller's answer (`PUT /me/referral`), audited. The first answer stands.
+# Records the caller's answer (`PUT /me/referral`), audited. The first answer stands. An answer from someone who
+# isn't a newcomer is stored but never counted on the Influence board.
 #
 # + p - Caller
 # + correlationId - Correlation id
@@ -64,22 +98,29 @@ isolated function setReferralAnswer(auth:Principal p, string? correlationId, Ref
     do {
         identity:ReferralAnswer a = check identity:saveReferralAnswer(check db(), p.employeeId, body.channel,
                 body.referrerId, body.otherText, time:utcNow(), actorOf(p, correlationId));
-        return check referralBody(a);
+        return check referralBody(a, check callerIsNewcomer(p.employeeId));
     } on fail error e {
         return failure(e, correlationId, "Save referral answer");
     }
 }
 
-isolated function referralBody(identity:ReferralAnswer? a) returns json|error {
+# The `GET`/`PUT /me/referral` body. `answered` is false only for a newcomer with no answer: the portal asks
+# exactly then. Someone who used Amplify before is never asked, so it is true for them without an answer.
+#
+# + a - The stored answer, `()` when none
+# + newcomer - The caller is a newcomer
+# + return - The body, or an error reading the colleague's name
+isolated function referralBody(identity:ReferralAnswer? a, boolean newcomer) returns json|error {
     if a is () {
-        return {answered: false, channel: (), referrerId: (), referrerName: (), otherText: (), answeredAt: ()};
+        return {answered: !newcomer, newcomer, channel: (), referrerId: (), referrerName: (), otherText: (),
+            answeredAt: ()};
     }
     string? referrerName = ();
     string? referrer = a.referrerId;
     if referrer is string {
         referrerName = check employeeName(referrer);
     }
-    return {answered: true, channel: a.channel, referrerId: a.referrerId, referrerName: referrerName,
+    return {answered: true, newcomer, channel: a.channel, referrerId: a.referrerId, referrerName: referrerName,
         otherText: a.otherText, answeredAt: ts(a.answeredAt)};
 }
 
@@ -205,8 +246,11 @@ isolated function influenceCsvName(int days, time:Utc asOf) returns string =>
 isolated function employeeName(types:EmployeeId employeeId) returns string?|error =>
     identity:displayNameOf(check db(), employeeId);
 
+isolated function employeeFirstSeen(types:EmployeeId employeeId) returns time:Utc?|error =>
+    identity:firstSeenOf(check db(), employeeId);
+
 isolated function influenceOf(time:Utc since) returns identity:InfluenceReport|error =>
-    identity:influenceReport(check db(), since);
+    identity:influenceReport(check db(), since, check referralNewFromUtc());
 
 isolated function allInfluenceOf(time:Utc since) returns identity:InfluenceReport|error =>
-    identity:influenceReport(check db(), since, ());
+    identity:influenceReport(check db(), since, check referralNewFromUtc(), ());

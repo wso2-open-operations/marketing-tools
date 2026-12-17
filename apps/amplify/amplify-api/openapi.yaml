@@ -636,7 +636,7 @@ paths:
       tags: [Identity]
       operationId: getReferralAnswer
       x-access: EMPLOYEE
-      description: "How the caller heard about Amplify (#2576). `answered` false means the portal should ask, once, in the dialog after the caller's next Amplify. Skipping is an answer (`SKIPPED`)."
+      description: "How the caller heard about Amplify (#2576). Only newcomers are asked (2026-12-17): people Amplify first saw on or after `referralNewFrom` (default 2026-12-17T00:00:00Z); anyone who used Amplify before is never asked. `answered` false means the portal should ask, once; it is false only for a newcomer with no answer. Skipping is an answer (`SKIPPED`)."
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       responses:
         "200":
@@ -650,7 +650,7 @@ paths:
       tags: [Identity]
       operationId: setReferralAnswer
       x-access: EMPLOYEE
-      description: "Records how the caller heard about Amplify, audited (`ReferralAnswered`; the Other text is never audited). The first answer stands: a later call returns it unchanged. A named colleague must be an Amplify user other than the caller (422 `REFERRER_UNKNOWN`); a colleague only with COLLEAGUE and text only with OTHER (422 `INVALID_REFERRAL`). Only dashboard users see who named whom."
+      description: "Records how the caller heard about Amplify, audited (`ReferralAnswered`; the Other text is never audited). The first answer stands: a later call returns it unchanged. An answer from someone who isn't a newcomer is stored but never counted on the Influence board. A named colleague must be an Amplify user other than the caller (422 `REFERRER_UNKNOWN`); a colleague only with COLLEAGUE and text only with OTHER (422 `INVALID_REFERRAL`). Only dashboard users see who named whom."
       parameters: [{$ref: "#/components/parameters/CorrelationId"}]
       requestBody:
         required: true
@@ -1399,7 +1399,7 @@ paths:
       tags: [S6 Dashboards]
       operationId: getDashboardInfluence
       x-access: CAN_DASHBOARD
-      description: "Influence (#2576): how people heard about Amplify in the last `days` days. New users (first share request in the period), answers by channel (skips apart) and the colleagues named most, with how many shares the people who named them have had published (all time). Names are for dashboard users only. Cached 60 s."
+      description: "Influence (#2576): how newcomers heard about Amplify in the last `days` days. Only newcomers count: people Amplify first saw on or after `referralNewFrom` (default 2026-12-17T00:00:00Z). New users (newcomers first seen in the period), newcomers' answers by channel (skips apart) and the colleagues newcomers named most, with how many shares the people who named them have had published (all time). Names are for dashboard users only. Cached 60 s."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {name: days, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 366, default: 30}}
@@ -1419,7 +1419,7 @@ paths:
       tags: [S6 Dashboards]
       operationId: getDashboardInfluenceExport
       x-access: CAN_EXPORT
-      description: "Every influencer for the last `days` days as a CSV download (the board shows the top 10), in the board's order: most named first, then most shares. Columns: rank (1-based row), name, email, named_by (colleagues who named them in the period), their_shares (shares those colleagues have had published, all time). Names and emails, so `CAN_EXPORT` only; text cells are formula-guarded. File name `amplify-influence-<days>d-<YYYY-MM-DD>.csv` (UTC). Not cached. Behind the referral release switch like the board."
+      description: "Every influencer for the last `days` days as a CSV download (the board shows the top 10), in the board's order: most named first, then most shares. Columns: rank (1-based row), name, email, named_by (newcomers who named them in the period), their_shares (shares those colleagues have had published, all time). Names and emails, so `CAN_EXPORT` only; text cells are formula-guarded. File name `amplify-influence-<days>d-<YYYY-MM-DD>.csv` (UTC). Not cached. Behind the referral release switch like the board."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {name: days, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 366, default: 30}}
@@ -2131,9 +2131,10 @@ components:
         version: {type: integer, description: "0 = never decided"}
     ReferralAnswer:
       type: object
-      required: [answered, channel, referrerId, referrerName, otherText, answeredAt]
+      required: [answered, newcomer, channel, referrerId, referrerName, otherText, answeredAt]
       properties:
-        answered: {type: boolean, description: "False until the caller answers or skips; the portal asks only then"}
+        answered: {type: boolean, description: "False only for a newcomer who hasn't answered or skipped; the portal asks only then. True for anyone who used Amplify before the newcomer cutoff, answered or not"}
+        newcomer: {type: boolean, description: "Amplify first saw the caller on or after the newcomer cutoff (`referralNewFrom`)"}
         channel: {type: string, nullable: true, enum: [COLLEAGUE, NOVERA, MANAGER, OTHER, SKIPPED]}
         referrerId: {type: string, nullable: true}
         referrerName: {type: string, nullable: true}
@@ -2152,8 +2153,8 @@ components:
       properties:
         days: {type: integer}
         asOf: {type: string, format: date-time}
-        newUsers: {type: integer, description: "People whose first share request was in the period"}
-        answered: {type: integer, description: "Answers in the period, skips left out"}
+        newUsers: {type: integer, description: "Newcomers: people Amplify first saw in the period, on or after the newcomer cutoff"}
+        answered: {type: integer, description: "Newcomers' answers in the period, skips left out"}
         skipped: {type: integer}
         namedColleague: {type: integer}
         channels:

@@ -153,6 +153,9 @@ configurations:
       value: "false"
     - name: BAL_CONFIG_VAR_REFERRALENABLED
       value: "false"
+    # Newcomer cutoff for the referral question (RFC 3339); only people first seen on or after it are asked and counted.
+    - name: BAL_CONFIG_VAR_REFERRALNEWFROM
+      value: "2026-12-17T00:00:00Z"
     - name: BAL_CONFIG_VAR_LINKEDINNONCEMODE
       value: "OFF"
     - name: BAL_CONFIG_VAR_WSO2ORGANIZATIONURN
