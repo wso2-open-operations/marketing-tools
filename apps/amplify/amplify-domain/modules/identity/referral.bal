@@ -98,6 +98,10 @@ public type Influencer record {|
     int namedBy;
     # Shares those people have had published, all time
     int shares;
+    # UTC date (`YYYY-MM-DD`) of the first answer in the period that named them
+    string firstNamedOn;
+    # UTC date (`YYYY-MM-DD`) of the latest answer in the period that named them
+    string lastNamedOn;
 |};
 
 # The Influence board's numbers for one period.
@@ -289,6 +293,8 @@ type InfluencerRow record {|
     string? email;
     int named_by;
     int shares;
+    string first_named_on;
+    string last_named_on;
 |};
 
 # When Amplify first saw the employee (`identity_employee.first_seen_at`, set once when the row is created and never
@@ -345,14 +351,16 @@ public isolated function influenceReport(postgresql:Client db, time:Utc since, t
     }
     stream<InfluencerRow, error?> rows = db->query(`
         WITH named AS (
-            SELECT a.referrer_id, a.employee_id
+            SELECT a.referrer_id, a.employee_id, a.answered_at
             FROM identity_referral_answer a
             JOIN identity_employee ne ON ne.employee_id = a.employee_id
             WHERE a.referrer_id IS NOT NULL AND a.answered_at >= CAST(${fromTs} AS timestamptz)
               AND ne.first_seen_at >= CAST(${newTs} AS timestamptz))
         SELECT n.referrer_id AS employee_id, coalesce(e.display_name, n.referrer_id) AS display_name,
                e.email::text AS email, count(DISTINCT n.employee_id)::int AS named_by,
-               count(s.id)::int AS shares
+               count(s.id)::int AS shares,
+               to_char(min(n.answered_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS first_named_on,
+               to_char(max(n.answered_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS last_named_on
         FROM named n
         LEFT JOIN identity_employee e ON e.employee_id = n.referrer_id
         LEFT JOIN sharing_share_request s ON s.employee_id = n.employee_id AND s.published_at IS NOT NULL
@@ -361,7 +369,7 @@ public isolated function influenceReport(postgresql:Client db, time:Utc since, t
         LIMIT CAST(${capped} AS bigint)`);
     Influencer[] influencers = check from InfluencerRow r in rows
         select {employeeId: r.employee_id, displayName: r.display_name, email: r.email, namedBy: r.named_by,
-            shares: r.shares};
+            shares: r.shares, firstNamedOn: r.first_named_on, lastNamedOn: r.last_named_on};
     return {newUsers, answered, skipped, channels, influencers};
 }
 

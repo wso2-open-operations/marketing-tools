@@ -195,7 +195,8 @@ isolated function influenceBoard(identity:InfluenceReport r, int days, time:Utc 
 }
 
 # The Influence CSV's columns, in order.
-const string[] INFLUENCE_CSV_COLUMNS = ["rank", "name", "email", "named_by", "their_shares"];
+const string[] INFLUENCE_CSV_COLUMNS = ["rank", "name", "email", "named_by", "their_shares", "first_named_on",
+        "last_named_on"];
 
 # The whole influencer list as CSV (`GET /dashboards/influence/export?days=`, `CAN_EXPORT`): every influencer in the
 # board's order, not only the board's top 10. Same period rules as the board.
@@ -219,8 +220,9 @@ isolated function dashboardInfluenceExport(string? correlationId, int days) retu
     }
 }
 
-# The Influence CSV, header first, CRLF line ends: rank (1-based row), name, email, named by, their shares. Names and
-# emails go through `csvCell` (quoting, formula guard). Pure, for tests.
+# The Influence CSV, header first, CRLF line ends: rank (1-based row), name, email, named by, their shares, and the
+# UTC dates (`YYYY-MM-DD`) of the first and latest answers in the period that named them. Names and emails go through
+# `csvCell` (quoting, formula guard). Pure, for tests.
 #
 # + influencers - Influencers, in the board's order
 # + return - CSV
@@ -230,7 +232,7 @@ isolated function influenceCsv(identity:Influencer[] influencers) returns string
     foreach identity:Influencer i in influencers {
         rank += 1;
         lines.push(string:'join(",", rank.toString(), csvCell(i.displayName), csvCell(i.email), i.namedBy.toString(),
-                i.shares.toString()));
+                i.shares.toString(), csvCell(i.firstNamedOn), csvCell(i.lastNamedOn)));
     }
     return string:'join("\r\n", ...lines) + "\r\n";
 }

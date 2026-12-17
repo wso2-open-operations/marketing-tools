@@ -31,7 +31,7 @@ final identity:InfluenceReport & readonly SAMPLE_INFLUENCE = {
     channels: [{channel: "COLLEAGUE", count: 21}, {channel: "NOVERA", count: 11},
         {channel: "MANAGER", count: 3}, {channel: "OTHER", count: 1}, {channel: "SKIPPED", count: 4}],
     influencers: [{employeeId: "e-jordan", displayName: "Jordan Lee", email: "jordan@example.com", namedBy: 6,
-        shares: 11}]
+        shares: 11, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"}]
 };
 
 @test:Mock {functionName: "influenceOf"}
@@ -44,18 +44,19 @@ final identity:InfluenceReport & readonly MANY_INFLUENCERS = {
     skipped: 0,
     channels: [],
     influencers: [
-        {employeeId: "e-1", displayName: "=HYPERLINK(\"x\")", email: "one@example.com", namedBy: 9, shares: 3},
-        {employeeId: "e-2", displayName: "Lee, Jordan", email: "two@example.com", namedBy: 8, shares: 20},
-        {employeeId: "e-3", displayName: "C", email: (), namedBy: 7, shares: 0},
-        {employeeId: "e-4", displayName: "D", email: "d@example.com", namedBy: 6, shares: 1},
-        {employeeId: "e-5", displayName: "E", email: "e@example.com", namedBy: 5, shares: 1},
-        {employeeId: "e-6", displayName: "F", email: "f@example.com", namedBy: 4, shares: 1},
-        {employeeId: "e-7", displayName: "G", email: "g@example.com", namedBy: 3, shares: 1},
-        {employeeId: "e-8", displayName: "H", email: "h@example.com", namedBy: 2, shares: 1},
-        {employeeId: "e-9", displayName: "I", email: "i@example.com", namedBy: 1, shares: 5},
-        {employeeId: "e-10", displayName: "J", email: "j@example.com", namedBy: 1, shares: 4},
-        {employeeId: "e-11", displayName: "K", email: "k@example.com", namedBy: 1, shares: 2},
-        {employeeId: "e-12", displayName: "L", email: "l@example.com", namedBy: 1, shares: 0}
+        {employeeId: "e-1", displayName: "=HYPERLINK(\"x\")", email: "one@example.com", namedBy: 9, shares: 3,
+            firstNamedOn: "2026-12-17", lastNamedOn: "2026-12-19"},
+        {employeeId: "e-2", displayName: "Lee, Jordan", email: "two@example.com", namedBy: 8, shares: 20, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-3", displayName: "C", email: (), namedBy: 7, shares: 0, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-4", displayName: "D", email: "d@example.com", namedBy: 6, shares: 1, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-5", displayName: "E", email: "e@example.com", namedBy: 5, shares: 1, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-6", displayName: "F", email: "f@example.com", namedBy: 4, shares: 1, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-7", displayName: "G", email: "g@example.com", namedBy: 3, shares: 1, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-8", displayName: "H", email: "h@example.com", namedBy: 2, shares: 1, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-9", displayName: "I", email: "i@example.com", namedBy: 1, shares: 5, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-10", displayName: "J", email: "j@example.com", namedBy: 1, shares: 4, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-11", displayName: "K", email: "k@example.com", namedBy: 1, shares: 2, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"},
+        {employeeId: "e-12", displayName: "L", email: "l@example.com", namedBy: 1, shares: 0, firstNamedOn: "2026-12-18", lastNamedOn: "2026-12-18"}
     ]
 };
 
@@ -66,13 +67,14 @@ isolated function fakeAllInfluence(time:Utc since) returns identity:InfluenceRep
 function influenceCsvListsEveryInfluencerInOrder() {
     string csv = influenceCsv(MANY_INFLUENCERS.influencers);
     string[] lines = re `\r\n`.split(csv);
-    test:assertEquals(lines[0], "rank,name,email,named_by,their_shares");
+    test:assertEquals(lines[0], "rank,name,email,named_by,their_shares,first_named_on,last_named_on");
     test:assertEquals(lines.length(), 14, "header, 12 rows, and the empty string after the last CRLF");
     test:assertEquals(lines[13], "", "ends with CRLF");
-    test:assertEquals(lines[1], "1,\"'=HYPERLINK(\"\"x\"\")\",one@example.com,9,3", "a formula is defused and quoted");
-    test:assertEquals(lines[2], "2,\"Lee, Jordan\",two@example.com,8,20", "a comma is quoted");
-    test:assertEquals(lines[3], "3,C,,7,0", "no email: an empty cell");
-    test:assertEquals(lines[12], "12,L,l@example.com,1,0", "past the board's ten, rank is the row");
+    test:assertEquals(lines[1], "1,\"'=HYPERLINK(\"\"x\"\")\",one@example.com,9,3,2026-12-17,2026-12-19",
+            "a formula is defused and quoted; named on two days: first and latest");
+    test:assertEquals(lines[2], "2,\"Lee, Jordan\",two@example.com,8,20,2026-12-18,2026-12-18", "a comma is quoted; named on one day");
+    test:assertEquals(lines[3], "3,C,,7,0,2026-12-18,2026-12-18", "no email: an empty cell");
+    test:assertEquals(lines[12], "12,L,l@example.com,1,0,2026-12-18,2026-12-18", "past the board's ten, rank is the row");
 }
 
 @test:Config
@@ -94,8 +96,8 @@ function influenceExportChecksThePeriodAndDownloads() returns error? {
         test:assertTrue(re `attachment; filename="amplify-influence-90d-\d{4}-\d{2}-\d{2}\.csv"`.isFullMatch(disposition),
                 disposition);
         string body = check ok.getTextPayload();
-        test:assertTrue(body.startsWith("rank,name,email,named_by,their_shares\r\n"));
-        test:assertTrue(body.includes("12,L,l@example.com,1,0"), "every influencer, not the top 10");
+        test:assertTrue(body.startsWith("rank,name,email,named_by,their_shares,first_named_on,last_named_on\r\n"));
+        test:assertTrue(body.includes("12,L,l@example.com,1,0,2026-12-18,2026-12-18"), "every influencer, not the top 10");
     }
 }
 
