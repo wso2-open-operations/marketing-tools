@@ -57,6 +57,8 @@ listener http:Listener apiListener = new (port, requestLimits = {maxEntityBodySi
 
 function init() returns error? {
     check checkApiKeys(jobsUrl, schedulerUrl, internalApiKey, schedulerApiKey);
+    // Fails fast: a bad newcomer cutoff would ask (or skip) the wrong people.
+    _ = check referralNewFromUtc();
     log:printInfo(string `${COMPONENT} starting on port ${port}`);
     string? tls = store:tlsWarning(dbConfig());
     if tls is string {

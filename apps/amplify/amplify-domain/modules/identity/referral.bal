@@ -102,9 +102,9 @@ public type Influencer record {|
 
 # The Influence board's numbers for one period.
 public type InfluenceReport record {|
-    # People whose first Amplify was in the period
+    # Newcomers first seen in the period: Amplify first saw them in it, on or after the newcomer cutoff
     int newUsers;
-    # Answers in the period, skips left out
+    # Newcomers' answers in the period, skips left out
     int answered;
     # Skips in the period
     int skipped;
@@ -291,27 +291,48 @@ type InfluencerRow record {|
     int shares;
 |};
 
-# The Influence board for answers given since `since`: new users (first share request in the period), answers by
-# channel, and the colleagues named most. Reads `sharing_share_request` read-only for each person's first share request and the shares
-# published by the people each colleague brought in (all time).
+# When Amplify first saw the employee (`identity_employee.first_seen_at`, set once when the row is created and never
+# changed), or `()` when it never has. Newcomers (#2576, 2026-12-17) are the people first seen on or after the
+# cutoff the API is configured with: only they are asked how they heard about Amplify.
+#
+# + db - Client
+# + employeeId - Employee
+# + return - When they were first seen, `()`, or an error
+public isolated function firstSeenOf(postgresql:Client db, types:EmployeeId employeeId) returns time:Utc?|error {
+    record {|time:Utc first_seen_at;|}|error seen = db->queryRow(`
+        SELECT first_seen_at FROM identity_employee WHERE employee_id = ${employeeId}`);
+    if seen is error {
+        return store:isNoRows(seen) ? () : seen;
+    }
+    return seen.first_seen_at;
+}
+
+# The Influence board for newcomers' answers given since `since`: new users, answers by channel, and the colleagues
+# named most. Only newcomers count (#2576, 2026-12-17): people Amplify first saw on or after `newFrom`
+# (`identity_employee.first_seen_at`). Someone who used Amplify before is never asked, and an answer they gave
+# anyway isn't counted. New users are the newcomers first seen in the period. Reads `sharing_share_request`
+# read-only for the shares published by the people each colleague brought in (all time).
 #
 # + db - Client
 # + since - Start of the period
+# + newFrom - The newcomer cutoff
 # + 'limit - Most influencers; `()` lists every one (the CSV export)
 # + return - The report, or an error
-public isolated function influenceReport(postgresql:Client db, time:Utc since, int? 'limit = INFLUENCER_LIMIT)
-        returns InfluenceReport|error {
+public isolated function influenceReport(postgresql:Client db, time:Utc since, time:Utc newFrom,
+        int? 'limit = INFLUENCER_LIMIT) returns InfluenceReport|error {
     string? fromTs = store:ts(since);
+    string? newTs = store:ts(newFrom);
     // NULL is no limit in PostgreSQL.
     int? capped = 'limit is int ? ('limit < 1 ? 1 : 'limit) : ();
     int newUsers = check db->queryRow(`
-        SELECT count(*)::int FROM (
-            SELECT employee_id FROM sharing_share_request GROUP BY employee_id
-            HAVING min(requested_at) >= CAST(${fromTs} AS timestamptz)) f`);
+        SELECT count(*)::int FROM identity_employee
+        WHERE first_seen_at >= GREATEST(CAST(${fromTs} AS timestamptz), CAST(${newTs} AS timestamptz))`);
     stream<ChannelRow, error?> channelRows = db->query(`
-        SELECT channel, count(*)::int AS count FROM identity_referral_answer
-        WHERE answered_at >= CAST(${fromTs} AS timestamptz)
-        GROUP BY channel`);
+        SELECT a.channel, count(*)::int AS count
+        FROM identity_referral_answer a
+        JOIN identity_employee e ON e.employee_id = a.employee_id
+        WHERE a.answered_at >= CAST(${fromTs} AS timestamptz) AND e.first_seen_at >= CAST(${newTs} AS timestamptz)
+        GROUP BY a.channel`);
     map<int> byChannel = {};
     check from ChannelRow r in channelRows do {
         byChannel[r.channel] = r.count;
@@ -324,8 +345,11 @@ public isolated function influenceReport(postgresql:Client db, time:Utc since, i
     }
     stream<InfluencerRow, error?> rows = db->query(`
         WITH named AS (
-            SELECT referrer_id, employee_id FROM identity_referral_answer
-            WHERE referrer_id IS NOT NULL AND answered_at >= CAST(${fromTs} AS timestamptz))
+            SELECT a.referrer_id, a.employee_id
+            FROM identity_referral_answer a
+            JOIN identity_employee ne ON ne.employee_id = a.employee_id
+            WHERE a.referrer_id IS NOT NULL AND a.answered_at >= CAST(${fromTs} AS timestamptz)
+              AND ne.first_seen_at >= CAST(${newTs} AS timestamptz))
         SELECT n.referrer_id AS employee_id, coalesce(e.display_name, n.referrer_id) AS display_name,
                e.email::text AS email, count(DISTINCT n.employee_id)::int AS named_by,
                count(s.id)::int AS shares

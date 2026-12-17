@@ -383,6 +383,13 @@ configurations:
           displayName: How did you hear about Amplify question and Influence board (true/false; default false)
           type: boolean
           required: false
+    # Only newcomers are asked and counted: people Amplify first saw on or after this time. Set it only to move the cutoff.
+    - name: BAL_CONFIG_VAR_REFERRALNEWFROM
+      valueFrom:
+        configForm:
+          displayName: Referral question newcomer cutoff, RFC 3339 (default 2026-12-17T00:00:00Z)
+          type: string
+          required: false
     - name: BAL_CONFIG_VAR_LINKEDINNONCEMODE
       valueFrom:
         configForm:
