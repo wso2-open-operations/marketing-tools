@@ -9,7 +9,7 @@ The runner starts, applies what is pending, and exits. Nothing calls it while it
 - Compose: the `amplify-db-migrate` one-shot runs it before amplify-api and amplify-jobs start. `make seed` reruns it.
 - Choreo: run the Manual Task from the console on each deploy (`docs/runbooks/choreo-deploy.md`).
 
-It connects as the one Amplify login user (`dbUser`; staging `amplify_stg_user`) and puts one schema first on the `search_path` (`dbSchema`, default the user name). There are no roles: that user owns every object and every component connects as it (ADR-043). The DBA creates the login, the schema and the extensions before the first run (`local/db-init/10-amplify-dba-setup.sh` does it locally). The server must be PostgreSQL 15 or later; the runner checks this before any script runs (ADR-044).
+It connects as the owner login (`dbUser`; staging `amplify_stg_user`) and puts one schema first on the `search_path` (`dbSchema`, default the user name). That login owns every object; the migrate task and amplify-jobs connect as it (ADR-043). amplify-api connects as a second, least-privilege login the DBA creates (AMP-R16), which this runner grants after every run (`apiLogin`, V040). The DBA creates the login, the schema and the extensions before the first run (`local/db-init/10-amplify-dba-setup.sh` does it locally). The server must be PostgreSQL 15 or later; the runner checks this before any script runs (ADR-044).
 
 ## What a run does
 
@@ -32,6 +32,7 @@ All are `configurable` in `main.bal`. In Choreo they arrive as `BAL_CONFIG_VAR_*
 | `dbHost`, `dbPort`, `dbName` | `localhost`, 5432, `amplify` | The server and database |
 | `dbUser` | `amplify` | The login user |
 | `dbPassword` | empty | The login password (secret) |
+| `apiLogin` | empty | amplify-api's least-privilege login (V040). When set, every run ends with `db_grant_api_login`, so new tables are granted too. Empty = no grant |
 | `dbSchema` | empty (the user name) | The schema every table lives in. It must exist |
 | `dbSslMode` | `VERIFY_FULL` | TLS mode. `DISABLE` only for local Compose and the integration tests. The runner warns at start-up when a remote host is not verified |
 | `dbSslRootCert` | empty | Path of the CA PEM (Choreo file mount, `BAL_CONFIG_VAR_DBSSLROOTCERT`) |
@@ -58,6 +59,7 @@ Run by hand, once per server or environment. The runner never runs them.
 
 - `d2_extensions.sql`: lists `citext`, `pg_trgm`, `pg_partman`, `pg_cron`, `pgaudit` and `SELECT version()`. `citext` and `pg_trgm` are required. Run on each new server (plan D2, `docs/runbooks/choreo-deploy.md`).
 - `d3_single_user.sql`: run as the login user. Checks that the schema named after the user exists and that the single login can run Amplify. Every row should say `OK`.
+- `d4_api_login.sql`: run as the owner login with `-v api_login=<name>` after the migrate task has granted it. Checks the API login's attributes and the grants that matter (AMP-R16). Every row should say `OK`.
 
 ### tests/
 
@@ -851,19 +853,37 @@ The stored `messaging_outbox.idempotency_key` is `<event_type>:` + the key parts
 
 ## Database login and grants
 
-Since ADR-043 there is **one login** that owns the database, **one schema** (the login's name, `dbSchema` overrides),
-**no roles and no grants**. Every component (api, jobs, migrate) connects as that login, and every table is
-named `<context>_<name>`. A context reads and writes only its own tables (ADR-005); that is a convention the
-database doesn't enforce. The old `amplify_api`, `amplify_jobs`, `amplify_readonly` and `amplify_migrate` roles
-and the per-context grant matrix no longer exist.
+Since ADR-043 there is **one owner login** that owns the database objects and **one schema** (the login's name,
+`dbSchema` overrides); every table is named `<context>_<name>`. The migrate task and amplify-jobs connect as the
+owner. **amplify-api connects as a second login** (AMP-R16, ADR-054) that owns nothing and holds
+only the grants `db_grant_api_login` (V040) gives it. A context reads and writes only its own tables (ADR-005); that
+is a convention the database doesn't enforce.
 
-What the database still enforces: V021 triggers keep the points ledger from being deleted or changed beyond its
-settlement columns, and keep the audit log from being updated or deleted. Partition maintenance runs through
-`SECURITY DEFINER` functions that pin the `search_path` with `SET search_path FROM CURRENT`. Enums are `text` +
-`CHECK`, and `*_v` views are `security_invoker`. `sharing_share_request_v` leaves out `commentary`.
+What the database enforces:
+- **The API login** can't TRUNCATE, create or alter objects, touch triggers, update a token, mark points PAID, change
+  or delete audit rows, write the Coins run and issue tables, delete outbox rows, or run the maintenance, erase or
+  partition functions (V040).
+- V021 triggers keep the points ledger from being deleted or changed beyond its settlement and verification columns,
+  and keep the audit log from being updated or deleted (for every login).
+- Partition maintenance runs through `SECURITY DEFINER` functions that pin the `search_path` with
+  `SET search_path FROM CURRENT`, revoked from PUBLIC. Enums are `text` + `CHECK`, and `*_v` views are
+  `security_invoker`. `sharing_share_request_v` leaves out `commentary`.
+
+**Setting up the API login (once per environment):**
+1. The DBA creates it, with no attribute beyond LOGIN and no membership of the owner:
+   `CREATE ROLE amplify_api_<env>_user LOGIN PASSWORD '<secret>'; GRANT CONNECT ON DATABASE <db> TO amplify_api_<env>_user;`
+2. The migrate task runs with `BAL_CONFIG_VAR_APILOGIN=amplify_api_<env>_user` (and keeps it set, so later
+   migrations grant new tables). `checks/d4_api_login.sql` confirms the result.
+3. amplify-api: `BAL_CONFIG_VAR_DBUSER=amplify_api_<env>_user`, `BAL_CONFIG_VAR_DBPASSWORD` (secret) and
+   `BAL_CONFIG_VAR_DBSCHEMA=<owner login>` (the schema is the owner's, not named after the API login).
+   amplify-jobs keeps the owner login.
+4. Roll back by pointing amplify-api's `DBUSER`/`DBPASSWORD` at the owner again; nothing else changes.
+
+A migration that adds a table the API must not write in full adds it to the narrowed list in `db_grant_api_login`
+(a later migration replaces the function); otherwise the table gets the default grants.
 
 The tables below describe V011-V020 as they were first written; where they name a role or a grant, read it as
-history. The scripts as they stand carry neither.
+history.
 
 **As built after M3 (V011–V014):**
 
@@ -896,9 +916,10 @@ history. The scripts as they stand carry neither.
 | `V037__mention_consent.sql` | Tagging colleagues with their consent (ADR-052): `connection_mention_consent` (one row per employee, `allowed`, `decided_at`, `version`; no row = not allowed, tagging is opt-in) and `connection_member_connection.member_name` (the LinkedIn name from connect, the text a mention carries). `identity_erase_employee` also deletes the consent row (`mentionConsents` in its result); `member_name` goes with the connection row |
 | `V038__referral_answer.sql` | How an employee heard about Amplify (#2576): `identity_referral_answer` (one row per employee; `channel` COLLEAGUE, NOVERA, GOOGLE_CHAT, MANAGER, OTHER or SKIPPED; `referrer_id` only for COLLEAGUE and never the person; `other_text` only for OTHER). `identity_erase_employee` also deletes the person's own answer (`referralAnswers` in its result) |
 | `V039__referral_no_google_chat.sql` | Drops the GOOGLE_CHAT answer (#2596): Amplify posts to no Chat space and Novera's cards already arrive in Google Chat. Existing GOOGLE_CHAT answers become OTHER with the text "Google Chat"; the channel check then allows COLLEAGUE, NOVERA, MANAGER, OTHER and SKIPPED |
+| `V040__api_login_grants.sql` | amplify-api's least-privilege login (AMP-R16, ADR-054): `db_grant_api_login(login)` (owner only) starts from nothing and grants SELECT/INSERT/UPDATE/DELETE on every table and SELECT on every view, narrower where only the worker writes: `connection_provider_token` no UPDATE; `scoring_points_ledger` UPDATE only `status`, `status_changed_at`, `verification`, `verified_at`, `verification_reason` (never `paid_at`/`coin_reference`); `audit_log` SELECT, INSERT; `scoring_coin_run`/`_issue` SELECT; `messaging_outbox` no DELETE; `schema_version` nothing; EXECUTE only on `recognition_apply_ledger_entry`, `recognition_rerank`, `config_int_setting`. Never ownership, CREATE, TRUNCATE or TRIGGER. Refuses the owner, a missing login, one with any attribute beyond LOGIN, or a member of the owner. The runner calls it after every run when `apiLogin` is set |
 
 
-There are no grants to change since ADR-043. The review proposals about `REVOKE` on app roles (jobs-db review D4/D5, H3) no longer apply; V021 covers the ledger and the audit log, and `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC` is a DBA decision.
+Grants are only the API login's (V040). The review proposals about `REVOKE` on the old app roles (jobs-db review D4/D5, H3) no longer apply; V021 covers the ledger and the audit log, V040 the API login, and `REVOKE TEMPORARY ON DATABASE <db> FROM PUBLIC` is a DBA decision.
 
 ## Decisions from review (2026-10-16)
 

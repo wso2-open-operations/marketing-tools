@@ -25,3 +25,6 @@ configurations:
       value: ""
     - name: BAL_CONFIG_VAR_DBSCHEMA
       value: ""
+    # amplify-api's least-privilege login to grant after each run (AMP-R16, V040); empty = none.
+    - name: BAL_CONFIG_VAR_APILOGIN
+      value: ""

@@ -53,6 +53,7 @@ One file per decision, dated, short format (Status, Date, Context, Decision, Con
 | [ADR-051](ADR-051-own-posts-written-in-amplify.md) | Employees write their own post in Amplify (`POST /own-posts`); Amplify publishes it and awards `OWN_POST` with no review; pasting a link is retired | Accepted |
 | [ADR-052](ADR-052-tagging-colleagues-with-consent.md) | Tagging colleagues and the company page in posts: opt-in consent (`connection_mention_consent`), `GET /mentions`, tokens checked on submit and resolved again at publish | Proposed |
 | [ADR-053](ADR-053-frequent-deletion-check.md) | A deletion check every few minutes (`POST /engagement/recheck`) reverses points soon after a post is deleted on LinkedIn; rows that can't be checked are left for the pre-coin verification | Accepted |
+| [ADR-054](ADR-054-least-privilege-api-login.md) | amplify-api connects as its own least-privilege database login (AMP-R16); V040 `db_grant_api_login`, run by the migrate task, gives it no DDL, TRUNCATE, triggers, token updates, PAID or audit changes. amplify-jobs and the migrate task keep the owner | Accepted |
 
 ## D-number to ADR map (resolves audit B1)
 

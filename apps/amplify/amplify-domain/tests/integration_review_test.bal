@@ -295,7 +295,10 @@ function testAnnouncementSendQueuesAnUnannouncedCampaign() returns error? {
 
     // Missing: written as PENDING.
     _ = check db->execute(`DELETE FROM announcement WHERE campaign_id = CAST(${c.id} AS uuid)`);
-    _ = check db->execute(`DELETE FROM messaging_outbox WHERE idempotency_key = ${key}`);
+    // Set up as the owner: the API's login can't delete outbox rows (the worker purges them, V040).
+    postgresql:Client owner = check jobs();
+    _ = check owner->execute(`DELETE FROM messaging_outbox WHERE idempotency_key = ${key}`);
+    check owner.close();
     check repo.send(c.id, ev);
     string status = check db->queryRow(`SELECT status FROM messaging_outbox WHERE idempotency_key = ${key}`);
     test:assertEquals(status, "PENDING");
