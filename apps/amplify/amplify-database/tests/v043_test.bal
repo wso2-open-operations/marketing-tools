@@ -54,6 +54,31 @@ function testV043MonthlyCoinsThreshold() returns error? {
     sql:ExecutionResult|sql:Error notBlocks = insertRatedIssue(admin, runId, "m-f", "CNV-m-f", 150, 15, 0, 100, 10);
     test:assertTrue(notBlocks is sql:Error, "a BLOCKS issue still converts whole blocks only");
 
+    // The one catch-up run: period CATCHUP with its cutover (and nothing else may say CATCHUP); removed again so the
+    // domain tests on this database record their own.
+    _ = check admin->execute(`INSERT INTO scoring_coin_run (period, status, started_at, covers_before)
+                              VALUES ('CATCHUP', 'RUNNING', now(), '2031-01-01T00:00:00Z')`);
+    sql:ExecutionResult|sql:Error second = admin->execute(`INSERT INTO scoring_coin_run (period, status, started_at)
+                                    VALUES ('CATCHUP', 'RUNNING', now())`);
+    test:assertTrue(second is sql:Error, "one catch-up only");
+    sql:ExecutionResult|sql:Error monthWithCutover = admin->execute(`INSERT INTO scoring_coin_run (period, status,
+            started_at, covers_before) VALUES ('2031-04', 'RUNNING', now(), now())`);
+    test:assertTrue(monthWithCutover is sql:Error, "only the catch-up has a cutover");
+    string catchUpRun = check admin->queryRow(`SELECT id::text FROM scoring_coin_run WHERE period = 'CATCHUP'`);
+    // A catch-up issue counts an old carry in: 80 points + 30 carried at 100 = 10 are 11 Coins.
+    _ = check admin->execute(`INSERT INTO scoring_coin_issue (run_id, employee_id, points_in, carry_in, coins, carry_out,
+            block_points, block_coins, rule, wallet_address, reference, status, created_at, updated_at)
+        VALUES (CAST(${catchUpRun} AS uuid), 'c-a', 80, 30, 11, 0, 100, 10, 'CATCH_UP', '0xwallet',
+            'CNV-EARLIER-c-a', 'PENDING', now(), now())`);
+    sql:ExecutionResult|sql:Error tooMuch = admin->execute(`INSERT INTO scoring_coin_issue (run_id, employee_id,
+            points_in, carry_in, coins, carry_out, block_points, block_coins, rule, wallet_address, reference, status,
+            created_at, updated_at)
+        VALUES (CAST(${catchUpRun} AS uuid), 'c-b', 80, 30, 12, 0, 100, 10, 'CATCH_UP', '0xwallet',
+            'CNV-EARLIER-c-b', 'PENDING', now(), now())`);
+    test:assertTrue(tooMuch is sql:Error, "more than the bucket at the rate");
+    _ = check admin->execute(`DELETE FROM scoring_coin_issue WHERE run_id = CAST(${catchUpRun} AS uuid)`);
+    _ = check admin->execute(`DELETE FROM scoring_coin_run WHERE period = 'CATCHUP'`);
+
     // A closed month's leftover rows (coin_reference 'EXP-YYYY-MM') have their own index.
     int idx = check admin->queryRow(`SELECT count(*)::int FROM pg_indexes
                                      WHERE indexname = 'points_ledger_expired_idx'`);

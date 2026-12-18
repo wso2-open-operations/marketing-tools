@@ -259,7 +259,8 @@ isolated function logCoinConversion(scoring:CoinRunReport|CoinsSkipped result, s
             skippedNoWallet = result.skippedNoWallet, passedOver = result.passedOver,
             notInDirectory = result.notInDirectory,
             reconciledSent = result.reconciledSent, reconciledNotSent = result.reconciledNotSent,
-            stillOpen = result.stillOpen, expired = result.expired, correlationId = correlationId);
+            stillOpen = result.stillOpen, expired = result.expired, catchUp = result.catchUp,
+            catchUpSent = result.catchUpSent, correlationId = correlationId);
 }
 
 # Breaker state of the Coins client, for `/ready` and the gauge.

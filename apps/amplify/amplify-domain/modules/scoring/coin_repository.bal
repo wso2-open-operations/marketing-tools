@@ -106,29 +106,11 @@ public isolated class PgCoinRepository {
         // stays in one month. Oldest waiting first: the run cap, when it bites, serves them first.
         boolean checkVerification = verifiedSince is time:Utc;
         string? since = store:ts(verifiedSince is time:Utc ? verifiedSince : time:utcNow());
-        stream<record {|string employee_id; string reference; int points;|}, error?> rows = self.db->query(`
-            SELECT l.employee_id, l.reference, l.points FROM scoring_points_ledger l
-            LEFT JOIN scoring_points_ledger m ON m.reference = l.reverses_reference
-            WHERE l.status = 'HELD' AND l.coin_reference IS NULL
-              AND (CASE WHEN l.source_type = 'REVERSAL' AND m.reference IS NOT NULL AND m.status IS DISTINCT FROM 'PAID'
-                        THEN m.created_at ELSE l.created_at END) >= CAST(${store:ts(month.'start)} AS timestamptz)
-              AND (CASE WHEN l.source_type = 'REVERSAL' AND m.reference IS NOT NULL AND m.status IS DISTINCT FROM 'PAID'
-                        THEN m.created_at ELSE l.created_at END) < CAST(${store:ts(month.end)} AS timestamptz)
-              AND (l.source_type IN ('EXTERNAL_SHARE', 'ADJUSTMENT')
-                   OR (l.source_type = 'REVERSAL'
-                       AND EXISTS (SELECT 1 FROM scoring_points_ledger o
-                                   WHERE o.reference = l.reverses_reference AND o.status IS NOT NULL))
-                   OR (l.source_type = 'ENGAGEMENT'
-                       AND NOT EXISTS (SELECT 1 FROM scoring_points_ledger x
-                                       WHERE x.reverses_reference = l.reference AND x.status IS NULL)
-                       AND (NOT ${checkVerification}
-                            OR l.verification = 'PO_CLEARED'
-                            OR (l.verification = 'VERIFIED'
-                                AND l.verified_at >= CAST(${since} AS timestamptz))
-                            OR EXISTS (SELECT 1 FROM scoring_points_ledger r
-                                       WHERE r.reverses_reference = l.reference
-                                         AND r.status = 'HELD' AND r.coin_reference IS NULL))))
-            ORDER BY l.created_at, l.reference`);
+        stream<record {|string employee_id; string reference; int points;|}, error?> rows = self.db->query(
+                sql:queryConcat(convertibleRows(checkVerification, since), `
+              AND `, earnedAt(), ` >= CAST(${store:ts(month.'start)} AS timestamptz)
+              AND `, earnedAt(), ` < CAST(${store:ts(month.end)} AS timestamptz)
+            ORDER BY l.created_at, l.reference`));
         map<CoinCandidate> byEmployee = {};
         string[] arrival = [];
         check from var r in rows
@@ -142,6 +124,15 @@ public isolated class PgCoinRepository {
                     c.rows.push({reference: r.reference, points: r.points});
                 }
             };
+        check self.addWallets(byEmployee);
+        return from string id in arrival select <CoinCandidate>byEmployee[id];
+    }
+
+    # Sets each candidate's captured wallet.
+    #
+    # + byEmployee - Candidates by employee, updated here
+    # + return - An error on failure
+    private isolated function addWallets(map<CoinCandidate> byEmployee) returns error? {
         stream<record {|string employee_id; string wallet_address;|}, error?> wallets = self.db->query(`
             SELECT employee_id, wallet_address FROM scoring_coin_wallet`);
         check from var w in wallets
@@ -151,7 +142,80 @@ public isolated class PgCoinRepository {
                     c.walletAddress = w.wallet_address;
                 }
             };
-        return from string id in arrival select <CoinCandidate>byEmployee[id];
+    }
+
+    public isolated function openCatchUp(time:Utc coversBefore, time:Utc now) returns CatchUp|error {
+        // The first call records the cutover; every later one reads it back unchanged (one row, period CATCHUP).
+        _ = check self.db->execute(`
+            INSERT INTO scoring_coin_run (period, status, started_at, covers_before)
+            VALUES (${CATCH_UP_PERIOD}, 'RUNNING', CAST(${store:ts(now)} AS timestamptz),
+                    CAST(${store:ts(coversBefore)} AS timestamptz))
+            ON CONFLICT (period) DO NOTHING`);
+        record {|string id; time:Utc covers_before;|} row = check self.db->queryRow(`
+            SELECT id::text AS id, covers_before FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD}`);
+        return {id: row.id, coversBefore: row.covers_before};
+    }
+
+    public isolated function catchUpCandidates(time:Utc before, time:Utc? verifiedSince)
+            returns CoinCandidate[]|error {
+        boolean checkVerification = verifiedSince is time:Utc;
+        string? since = store:ts(verifiedSince is time:Utc ? verifiedSince : time:utcNow());
+        stream<record {|string employee_id; string reference; int points;|}, error?> rows = self.db->query(
+                sql:queryConcat(convertibleRows(checkVerification, since), `
+              AND `, earnedAt(), ` < CAST(${store:ts(before)} AS timestamptz)
+            ORDER BY l.created_at, l.reference`));
+        map<CoinCandidate> byEmployee = {};
+        string[] arrival = [];
+        check from var r in rows
+            do {
+                CoinCandidate? c = byEmployee[r.employee_id];
+                if c is () {
+                    byEmployee[r.employee_id] = {employeeId: r.employee_id, carryIn: 0,
+                        rows: [{reference: r.reference, points: r.points}], walletAddress: ()};
+                    arrival.push(r.employee_id);
+                } else {
+                    c.rows.push({reference: r.reference, points: r.points});
+                }
+            };
+        // An old carry: the carry_out of the employee's last paid conversion under the block rule (V026), counted in.
+        stream<record {|string employee_id; int carry_out;|}, error?> carries = self.db->query(`
+            SELECT DISTINCT ON (employee_id) employee_id, carry_out FROM scoring_coin_issue
+            WHERE status = 'SENT' AND rule = 'BLOCKS' ORDER BY employee_id, sent_at DESC, created_at DESC`);
+        string[] carryOnly = [];
+        check from var r in carries
+            do {
+                if r.carry_out > 0 {
+                    CoinCandidate? c = byEmployee[r.employee_id];
+                    if c is CoinCandidate {
+                        c.carryIn = r.carry_out;
+                    } else {
+                        byEmployee[r.employee_id] = {employeeId: r.employee_id, carryIn: r.carry_out, rows: [],
+                            walletAddress: ()};
+                        carryOnly.push(r.employee_id);
+                    }
+                }
+            };
+        check self.addWallets(byEmployee);
+        return from string id in [...carryOnly, ...arrival] select <CoinCandidate>byEmployee[id];
+    }
+
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided, time:Utc now)
+            returns int|error {
+        final readonly & time:Utc b = before.cloneReadOnly();
+        final readonly & string[] keep = undecided.cloneReadOnly();
+        final readonly & time:Utc at = now.cloneReadOnly();
+        anydata|error n = store:inTransactionValue(isolated function () returns int|error =>
+                self.expireTx(sql:queryConcat(`
+                    e.earned_at < CAST(${store:ts(b)} AS timestamptz)
+                    AND NOT (e.employee_id = ANY(CAST(${store:arrayLiteral(keep)} AS text[])))
+                    AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue i
+                                    WHERE i.employee_id = e.employee_id
+                                      AND ((i.run_id = CAST(${runId} AS uuid) AND i.status <> 'SENT')
+                                           OR i.status IN ('PENDING', 'UNKNOWN')
+                                           OR (i.status = 'FAILED'
+                                               AND i.next_attempt_at > CAST(${store:ts(at)} AS timestamptz))))`),
+                    "catch-up", time:utcToString(b), at));
+        return n is error ? n : n.ensureType();
     }
 
     public isolated function expireBefore(time:Utc before, time:Utc now) returns int|error {
@@ -197,7 +261,10 @@ public isolated class PgCoinRepository {
         transaction {
             sql:ExecutionResult r = check self.db->execute(sql:queryConcat(`
                 UPDATE scoring_points_ledger l
-                   SET coin_reference = ${EXPIRED_PREFIX} || to_char(e.earned_at AT TIME ZONE 'UTC', 'YYYY-MM')
+                   SET coin_reference = CASE
+                           WHEN e.earned_at < (SELECT covers_before FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD})
+                           THEN ${EXPIRED_EARLIER}
+                           ELSE ${EXPIRED_PREFIX} || to_char(e.earned_at AT TIME ZONE 'UTC', 'YYYY-MM') END
                   FROM (SELECT u.reference, u.employee_id,
                                CASE WHEN u.source_type = 'REVERSAL' AND o.reference IS NOT NULL
                                          AND o.status IS DISTINCT FROM 'PAID'
@@ -251,7 +318,7 @@ public isolated class PgCoinRepository {
                     block_coins, rule, wallet_address, reference, status, attempts, attempted_at, created_at, updated_at)
                 VALUES (CAST(${runId} AS uuid), ${plan.employeeId}, ${plan.pointsIn}, ${plan.carryIn}, ${plan.coins},
                     ${plan.carryOut}, ${plan.blockPoints}, ${plan.blockCoins}, ${plan.rule}, ${wallet},
-                    ${newCoinReference()}, 'PENDING', 1, CAST(${store:ts(now)} AS timestamptz),
+                    ${newIssueReference(plan.rule)}, 'PENDING', 1, CAST(${store:ts(now)} AS timestamptz),
                     CAST(${store:ts(now)} AS timestamptz), CAST(${store:ts(now)} AS timestamptz))
                 ON CONFLICT (run_id, employee_id) DO UPDATE
                     SET points_in = EXCLUDED.points_in, carry_in = EXCLUDED.carry_in, coins = EXCLUDED.coins,
@@ -284,7 +351,7 @@ public isolated class PgCoinRepository {
             INSERT INTO scoring_coin_issue (run_id, employee_id, points_in, carry_in, coins, carry_out, block_points,
                 block_coins, rule, wallet_address, reference, status, attempts, created_at, updated_at)
             VALUES (CAST(${runId} AS uuid), ${plan.employeeId}, ${plan.pointsIn}, ${plan.carryIn}, ${plan.coins},
-                ${plan.carryOut}, ${plan.blockPoints}, ${plan.blockCoins}, ${plan.rule}, NULL, ${newCoinReference()},
+                ${plan.carryOut}, ${plan.blockPoints}, ${plan.blockCoins}, ${plan.rule}, NULL, ${newIssueReference(plan.rule)},
                 'SKIPPED_NO_WALLET', 0, CAST(${store:ts(now)} AS timestamptz), CAST(${store:ts(now)} AS timestamptz))
             ON CONFLICT (run_id, employee_id) DO UPDATE
                 SET points_in = EXCLUDED.points_in, carry_in = EXCLUDED.carry_in, coins = EXCLUDED.coins,
@@ -515,3 +582,38 @@ isolated function toIssue(IssueRow r) returns CoinIssue|error => {
     nextAttemptAt: r.next_attempt_at,
     attemptedAt: r.attempted_at
 };
+
+# The convertible-row query up to its month bounds: today's eligibility, unchanged (`isConvertible` per row, and the
+# V027 pairs: a reversed engagement row goes only with its reversal, both HELD and unclaimed, so the pair nets to zero;
+# a reversal set action required keeps the original out; a reversal waits while the row it reverses is action
+# required; verification off means every HELD engagement row converts). `m` is the row a reversal reverses.
+#
+# + checkVerification - Whether an engagement row needs a recent verification
+# + since - The verification cutoff
+# + return - The query, ending in its WHERE clause
+isolated function convertibleRows(boolean checkVerification, string? since) returns sql:ParameterizedQuery => `
+            SELECT l.employee_id, l.reference, l.points FROM scoring_points_ledger l
+            LEFT JOIN scoring_points_ledger m ON m.reference = l.reverses_reference
+            WHERE l.status = 'HELD' AND l.coin_reference IS NULL
+              AND (l.source_type IN ('EXTERNAL_SHARE', 'ADJUSTMENT')
+                   OR (l.source_type = 'REVERSAL'
+                       AND EXISTS (SELECT 1 FROM scoring_points_ledger o
+                                   WHERE o.reference = l.reverses_reference AND o.status IS NOT NULL))
+                   OR (l.source_type = 'ENGAGEMENT'
+                       AND NOT EXISTS (SELECT 1 FROM scoring_points_ledger x
+                                       WHERE x.reverses_reference = l.reference AND x.status IS NULL)
+                       AND (NOT ${checkVerification}
+                            OR l.verification = 'PO_CLEARED'
+                            OR (l.verification = 'VERIFIED'
+                                AND l.verified_at >= CAST(${since} AS timestamptz))
+                            OR EXISTS (SELECT 1 FROM scoring_points_ledger r
+                                       WHERE r.reverses_reference = l.reference
+                                         AND r.status = 'HELD' AND r.coin_reference IS NULL))))`;
+
+# When `l` (with `m`, the row it reverses) was earned: its own `created_at`, or for a reversal of points not paid, the
+# reversed row's, so the pair stays in one month.
+#
+# + return - The expression
+isolated function earnedAt() returns sql:ParameterizedQuery =>
+    `(CASE WHEN l.source_type = 'REVERSAL' AND m.reference IS NOT NULL AND m.status IS DISTINCT FROM 'PAID'
+           THEN m.created_at ELSE l.created_at END)`;

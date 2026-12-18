@@ -225,8 +225,14 @@ Decided by the product owner: Coins reward a month of activity, not a running to
   expired row is never paid (every conversion query takes rows without a coin_reference), the PO can no longer settle
   it, history shows it as `EXPIRED` and `GET /me/points` counts it in `expiredPoints`. Each expiry writes a
   `CoinPointsExpired` audit row.
-- **Rollout.** Existing carry balances (the `carry_out` of BLOCKS issues) are dropped: they are no longer read. The
-  first run after deploy decides the month before it, and marks expired every unpaid row of earlier months. In
-  production no conversion has run yet (wallets are off), so every point earned before that month (phase 1 included)
-  is closed without Coins at the first run. This needs the PO team's sign-off before `coin.wallets_enabled` is turned
-  on.
+- **Rollout: a one-time catch-up** (product owner's decision, 2026-12-18). The first run that decides a month (with
+  wallets on) records that month as the **cutover**: a run of its own, period `CATCHUP`, with
+  `covers_before` = the month's start (V043; one row ever, so the cutover never moves and is recorded, not a
+  setting). In that month's window, before the month itself, each employee's eligible points earned before the
+  cutover (phase 1 included, every earlier month), plus the `carry_out` of their last paid block-rule conversion,
+  are one bucket under the same threshold and rate: at or above it all of it converts (`rule = 'CATCH_UP'`,
+  reference `CNV-EARLIER-…`, the carry as `carry_in`), same caps, all-or-nothing balance check, retries and
+  reconciles; below it, it closes as `EXP-EARLIER`. Issues are unique per run and employee, so a rerun pays nobody
+  twice; after that window earlier points that still turn up close as `EXP-EARLIER` with the next month's run.
+  History labels them "Converted: earlier points" or "Not converted: earlier points under the target"
+  (`earlierPoints` on the history row). From then on only the monthly rule runs.

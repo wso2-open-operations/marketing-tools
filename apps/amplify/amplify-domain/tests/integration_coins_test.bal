@@ -253,6 +253,66 @@ function testAMonthCountsWhereItWasEarnedAndClosesWhenDecided() returns error? {
     check db.close();
 }
 
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
+    postgresql:Client db = check jobs();
+    string po = check newEmployee(db, "catch-po");
+    string fay = check newEmployee(db, "catch-fay");
+    string gus = check newEmployee(db, "catch-gus");
+    string hal = check newEmployee(db, "catch-hal");
+    scoring:PgLedgerRepository ledger = new (db, poActor(po));
+    scoring:PgCoinRepository repo = new (db);
+    // The shared database's cutover sits in 1985, before every other test's rows, and never moves once recorded.
+    time:Utc cutover = utcAt("1985-01-01T00:00:00Z");
+    scoring:CatchUp first = check repo.openCatchUp(cutover, utcAt("1985-01-05T00:00:00Z"));
+    test:assertEquals(first.coversBefore, cutover);
+    scoring:CatchUp again = check repo.openCatchUp(utcAt("2026-11-01T00:00:00Z"), utcAt("2026-12-05T00:00:00Z"));
+    test:assertEquals([again.id, again.coversBefore], [first.id, cutover], "recorded once, never moved");
+
+    types:LedgerEntry f1 = check scoring:adjustPoints(ledger, fay, 150, "it", po, (), (), utcAt("1984-05-10T10:00:00Z"));
+    types:LedgerEntry g1 = check scoring:adjustPoints(ledger, gus, 60, "it", po, (), (), utcAt("1984-06-10T10:00:00Z"));
+    types:LedgerEntry h1 = check scoring:adjustPoints(ledger, hal, 40, "it", po, (), (), utcAt("1984-07-10T10:00:00Z"));
+    // Gus's last paid conversion under the block rule left 50 points carried.
+    scoring:CoinRun old = check repo.openRun(check itPeriod(), utcAt("1984-08-01T00:00:00Z"));
+    scoring:CoinIssue blocks = check repo.begin({employeeId: gus, pointsIn: 150, carryIn: 0, coins: 10, carryOut: 50,
+        blockPoints: 100, blockCoins: 10, references: [], walletAddress: "0xgus", rule: scoring:RULE_BLOCKS}, old.id,
+        utcAt("1984-08-01T00:00:00Z"));
+    check repo.markSent(blocks, "tx-old-" + gus, utcAt("1984-08-01T00:00:00Z"));
+
+    scoring:CoinCandidate[] all = check repo.catchUpCandidates(cutover, ());
+    scoring:CoinCandidate fc = <scoring:CoinCandidate>find(all, fay);
+    scoring:CoinCandidate gc = <scoring:CoinCandidate>find(all, gus);
+    test:assertEquals(from scoring:ConvertibleRow r in fc.rows select r.reference, [f1.reference]);
+    test:assertEquals([gc.carryIn, gc.rows.length()], [50, 1], "the old carry counts in");
+    scoring:CoinSettings settings = {walletsEnabled: true};
+    scoring:CoinPlan pf = <scoring:CoinPlan>scoring:planCatchUp(fc, settings, ());
+    scoring:CoinPlan pg = <scoring:CoinPlan>scoring:planCatchUp(gc, settings, ());
+    test:assertEquals([pf.coins, pg.coins, pg.carryIn], [15d, 11d, 50], "60 + 50 carried = 110 points");
+    test:assertEquals(scoring:planCatchUp(<scoring:CoinCandidate>find(all, hal), settings, ()), (), "40 is under the target");
+
+    pf.walletAddress = "0xfay";
+    pg.walletAddress = "0xgus";
+    scoring:CoinIssue fi = check repo.begin(pf, first.id, utcAt("1985-01-05T00:00:00Z"));
+    test:assertTrue(fi.reference.startsWith(scoring:CATCH_UP_REFERENCE_PREFIX));
+    scoring:CoinIssue gi = check repo.begin(pg, first.id, utcAt("1985-01-05T00:00:00Z"));
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_issue
+        WHERE id = CAST(${gi.id} AS uuid) AND rule = 'CATCH_UP' AND carry_in = 50`), 1);
+    check repo.markSent(fi, "tx-catch-" + fay, utcAt("1985-01-05T00:00:00Z"));
+    check repo.markSent(gi, "tx-catch-" + gus, utcAt("1985-01-05T00:00:00Z"));
+    test:assertEquals(check ledgerStatus(db, g1.reference), ["PAID", gi.reference]);
+
+    // Everyone the catch-up decided: what is left closes as earlier points.
+    int closed = check repo.expireCatchUp(first.id, cutover, [], utcAt("1985-01-05T00:00:00Z"));
+    test:assertTrue(closed >= 1);
+    test:assertEquals(check ledgerStatus(db, h1.reference), ["HELD", scoring:EXPIRED_EARLIER]);
+    test:assertTrue(find(check repo.catchUpCandidates(cutover, ()), fay) is (), "paid once");
+    // A later month's run closes earlier points that turn up after the window as earlier points too.
+    types:LedgerEntry late = check scoring:adjustPoints(ledger, hal, 500, "it", po, (), (), utcAt("1984-09-10T10:00:00Z"));
+    _ = check repo.expireBefore(utcAt("1985-02-01T00:00:00Z"), utcAt("1985-03-05T00:00:00Z"));
+    test:assertEquals(check ledgerStatus(db, late.reference), ["HELD", scoring:EXPIRED_EARLIER]);
+    check db.close();
+}
+
 function itPeriod() returns string|error {
     int n = check int:fromHexString(uniq().substring(0, 4));
     return string `2092-${(n / 100 % 100).toString().padZero(2)}-${(n % 100).toString().padZero(2)}`;
