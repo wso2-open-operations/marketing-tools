@@ -97,6 +97,9 @@ type OwnPostBody record {|
     OwnPostPhotoBody[]? photos = ();
     # One photo, for clients that send a single one (the same as `photos` with one item); not with `photos`
     OwnPostPhotoBody? photo = ();
+    # What the post is about: an active category code (`GET /categories`, the PO team's campaign categories). Optional
+    # until every portal sends it; when sent it must be active (422 `INVALID_CATEGORY`)
+    string? categoryCode = ();
 |};
 
 # An own post's photo: the id `POST /own-posts/photos` returned, and its alt text.
@@ -208,6 +211,8 @@ type OwnPostDto record {|
     int photoCount = 0;
     # Whether LinkedIn refused it with its photo (the photo may have expired): post it again
     boolean photoRefused = false;
+    # What it is about (a category code), `()` for one written before categories
+    string? categoryCode = ();
 |};
 
 # The own-post rules, with what the caller has used of the weekly limit (`GET /me/own-posts`).
@@ -360,7 +365,8 @@ isolated function ownPostDto(sharing:ShareRequest r) returns OwnPostDto => {
     failedAt: tsOpt(r.failedAt),
     linkedinUrl: (),
     hasPhoto: r.photos.length() > 0,
-    photoCount: r.photos.length()
+    photoCount: r.photos.length(),
+    categoryCode: r.categoryCode
 };
 
 isolated function ownPostViewDto(sharing:OwnPostView v) returns OwnPostDto {
@@ -375,7 +381,8 @@ isolated function ownPostViewDto(sharing:OwnPostView v) returns OwnPostDto {
         linkedinUrl: urn is () ? () : linkedin:postUrl(urn),
         hasPhoto: v.hasPhoto,
         photoCount: v.photoCount,
-        photoRefused: v.photoRefused
+        photoRefused: v.photoRefused,
+        categoryCode: v.categoryCode
     };
 }
 

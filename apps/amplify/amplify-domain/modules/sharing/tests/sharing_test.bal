@@ -366,6 +366,16 @@ function ownPostIsQueuedWithoutCampaign() returns error? {
 }
 
 @test:Config
+function ownPostCarriesWhatItIsAbout() returns error? {
+    ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1",
+        text: "We were at the summit #ChoreoLabs", categoryCode: "EVENT"}, OWN_RULES, "o1", T0);
+    test:assertEquals(r.categoryCode, "EVENT");
+    ShareRequest none = check newOwnPost(ACTIVE_CONNECTION, ownPost("We shipped the new designer #choreolabs"),
+            OWN_RULES, "o2", T0);
+    test:assertEquals(none.categoryCode, (), "a client that doesn't ask sends none");
+}
+
+@test:Config
 function ownPostCarriesItsPhotosUntilPublishedThenDropsTheAltText() returns error? {
     ShareRequest r = check newOwnPost(ACTIVE_CONNECTION, {employeeId: "emp-1",
         text: "We shipped the new designer #ChoreoLabs", photos: [{imageUrn: " urn:li:image:C4E10AQF_1 ",
