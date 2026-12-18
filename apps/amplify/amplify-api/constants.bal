@@ -131,12 +131,15 @@ const string SETTING_MENTION_MAX_PER_POST = "mention.max_per_post";
 const int MENTION_MAX_PER_POST_LIMIT = 20;
 # Retired with pasting post links (ADR-051): still seeded, no longer read or listed
 const string SETTING_EXTERNAL_SHARE_DAILY_LIMIT = "external_share.daily_limit";
-# Coins (phase 2, ADR-048): points per block and Coins per block (only whole blocks convert), how often points convert,
-# and whether Coins are sent to wallets (the automatic conversion runs only when true)
+# Coins (phase 2, ADR-048): the rate (block_points points = block_coins Coins), and whether Coins are sent to wallets
+# (the automatic conversion runs only when true)
 const string SETTING_COIN_BLOCK_POINTS = "coin.block_points";
 const string SETTING_COIN_BLOCK_COINS = "coin.block_coins";
-const string SETTING_COIN_SCHEDULE = "coin.schedule";
 const string SETTING_COIN_WALLETS_ENABLED = "coin.wallets_enabled";
+# The monthly rule (ADR-048 amendment 2026-12-18, V043, S025): points a month must reach to convert (all of them do),
+# and the day of the next month (1-28, 00:00 UTC) the month is decided. `coin.schedule` is no longer read.
+const string SETTING_COIN_MONTH_THRESHOLD = "coin.month_threshold_points";
+const string SETTING_COIN_CONVERSION_DAY = "coin.conversion_day";
 # Whether shares are verified on LinkedIn before they convert (off by default; ADR-048 amendment 2026-12-14).
 const string SETTING_COIN_VERIFICATION_ENABLED = "coin.verification_enabled";
 # Safety caps of the automatic conversion (S014, ADR-048): Coins one person gets in one run, Coins one period's run sends

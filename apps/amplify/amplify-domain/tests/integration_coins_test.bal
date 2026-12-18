@@ -14,10 +14,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// The Coins conversion repositories against PostgreSQL (V026, ADR-048): begin tags exactly the planned rows, SENT pays
-// them (and they are final), FAILED gives them back, a retry reuses the issue, the run totals, the carry, the wallet,
-// and the Coins summary. The database is shared with the other integration tests, so every read is filtered to this
-// test's employees and period.
+// The Coins conversion repositories against PostgreSQL (V026, ADR-048, monthly rule V043): begin tags exactly the
+// planned rows, SENT pays them (and they are final), FAILED gives them back, a retry reuses the issue, the run totals,
+// the wallet, the Coins summary, the month a row counts in and the expiry of a closed month. The database is shared
+// with the other integration tests, so every read is filtered to this test's employees and period, and the expiry
+// only ever touches months no other test writes.
 
 import amplify_common.types;
 import amplify_domain.scoring;
@@ -33,6 +34,16 @@ function find(scoring:CoinCandidate[] all, string employeeId) returns scoring:Co
         }
     }
     return ();
+}
+
+// The calendar month (UTC) that contains `t`, as a run decides it.
+function monthAround(time:Utc t) returns scoring:CoinMonth {
+    time:Civil c = time:utcToCivil(t);
+    int y = c.month == 12 ? c.year + 1 : c.year;
+    int m = c.month == 12 ? 1 : c.month + 1;
+    time:Utc nextFirst = checkpanic time:utcFromCivil({year: y, month: m, day: 1, hour: 0, minute: 0, second: 0,
+        utcOffset: {hours: 0, minutes: 0}});
+    return <scoring:CoinMonth>scoring:conversionMonth(nextFirst, 1);
 }
 
 function ledgerStatus(postgresql:Client db, string reference) returns [string?, string?]|error {
@@ -79,20 +90,23 @@ function testCoinRepositoryRoundTrip() returns error? {
     scoring:CoinRun reopened = check repo.openRun(period, now);
     test:assertEquals(reopened.id, run.id, "one run per period");
 
-    scoring:CoinCandidate ca = <scoring:CoinCandidate>find(check repo.candidates(now), alice);
+    scoring:CoinCandidate ca = <scoring:CoinCandidate>find(check repo.candidates(monthAround(now), now), alice);
     test:assertEquals(ca.walletAddress, "0xalice1111bbbb");
     test:assertEquals(ca.carryIn, 0);
     test:assertEquals(from scoring:ConvertibleRow r in ca.rows select r.reference, [a1.reference, a2.reference]);
-    scoring:CoinCandidate cb = <scoring:CoinCandidate>find(check repo.candidates(now), bob);
+    scoring:CoinCandidate cb = <scoring:CoinCandidate>find(check repo.candidates(monthAround(now), now), bob);
     test:assertEquals(cb.walletAddress, ());
 
     scoring:CoinSettings settings = {walletsEnabled: true};
-    scoring:CoinPlan pa = <scoring:CoinPlan>scoring:planConversion(ca, settings, 1000);
+    scoring:CoinPlan pa = <scoring:CoinPlan>scoring:planMonth(ca, settings, 1000);
     scoring:CoinIssue ia = check repo.begin(pa, run.id, now);
-    test:assertEquals([ia.status, ia.attempts, ia.coins, ia.carryOut], [scoring:COIN_PENDING, 1, 20d, 30]);
+    test:assertEquals([ia.status, ia.attempts, ia.coins, ia.carryOut], [scoring:COIN_PENDING, 1, 23d, 0],
+            "all 230 of the month's points at 100 = 10");
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_issue
+        WHERE id = CAST(${ia.id} AS uuid) AND rule = 'MONTHLY_THRESHOLD'`), 1);
     test:assertEquals(check ledgerStatus(db, a1.reference), ["HELD", ia.reference], "tagged, still HELD");
-    test:assertEquals(check repo.committedCoins(run.id), 20d);
-    test:assertTrue(find(check repo.candidates(now), alice) is (), "tagged rows are no longer convertible");
+    test:assertEquals(check repo.committedCoins(run.id), 23d);
+    test:assertTrue(find(check repo.candidates(monthAround(now), now), alice) is (), "tagged rows are no longer convertible");
     error? heldDuringTransfer = ledger.updateSettlement(a1.reference, (), now);
     test:assertTrue(heldDuringTransfer is types:DomainError && heldDuringTransfer.detail().code == types:ERR_ALREADY_PAID,
             "a row a conversion has claimed can't be set action required mid-transfer");
@@ -127,28 +141,27 @@ function testCoinRepositoryRoundTrip() returns error? {
         AND action IN ('CoinIssueFailed', 'CoinIssueUnknown', 'CoinsIssued')`), 3);
 
     // Bob has no wallet: skipped, his row untouched; a second skip updates the same issue.
-    scoring:CoinPlan pb = <scoring:CoinPlan>scoring:planConversion(cb, settings, ());
+    scoring:CoinPlan pb = <scoring:CoinPlan>scoring:planMonth(cb, settings, ());
     check repo.skipNoWallet(pb, run.id, now);
     check repo.skipNoWallet(pb, run.id, now);
     test:assertEquals(check ledgerStatus(db, b1.reference), ["HELD", ()]);
     test:assertEquals((<scoring:CoinIssue>(check repo.issuesOf(run.id))[bob]).status, scoring:COIN_SKIPPED_NO_WALLET);
 
     scoring:CoinRunTotals totals = check repo.finishRun(run.id, scoring:RUN_DONE, (), now);
-    scoring:CoinRunTotals expectedTotals = {issuesSent: 1, coinsSent: 20, issuesFailed: 0, issuesUnknown: 0, issuesSkipped: 1};
+    scoring:CoinRunTotals expectedTotals = {issuesSent: 1, coinsSent: 23, issuesFailed: 0, issuesUnknown: 0, issuesSkipped: 1};
     test:assertEquals(totals, expectedTotals);
     _ = check repo.finishRun(run.id, scoring:RUN_STOPPED, scoring:STOP_INSUFFICIENT_BALANCE, now);
     test:assertTrue(repo.finishRun(run.id, scoring:RUN_STOPPED, (), now) is error, "STOPPED needs a reason");
 
-    // The carry feeds the next run; the summary shows what the person got.
-    scoring:CoinCandidate? carryOnly = find(check repo.candidates(now), alice);
-    test:assertEquals(carryOnly, {employeeId: alice, carryIn: 30, rows: [], walletAddress: "0xalice1111bbbb"});
+    // Nothing carries: alice has nothing left to convert; the summary shows what she got.
+    test:assertTrue(find(check repo.candidates(monthAround(now), now), alice) is (), "no carry");
     scoring:CoinSummary summary = check scoring:coinSummaryOf(db, alice);
-    test:assertEquals([summary.coinsReceived, summary.carryPoints], [20d, 30]);
+    test:assertEquals(summary.coinsReceived, 23d);
     test:assertEquals(summary.walletAddress, "0xalice1111bbbb");
     scoring:PointsSummary points = check scoring:pointsSummaryOf(db, alice);
     test:assertEquals([points.held, points.paid], [0, 230]);
     scoring:CoinSummary none = check scoring:coinSummaryOf(db, bob);
-    test:assertEquals([none.coinsReceived, none.carryPoints], [0d, 0]);
+    test:assertEquals(none.coinsReceived, 0d);
     test:assertEquals(none.walletAddress, ());
 
     // History: the conversion is a row of its own next to the ledger rows; a skipped issue moved nothing and is not.
@@ -157,7 +170,7 @@ function testCoinRepositoryRoundTrip() returns error? {
     scoring:CoinConversion[] conversions = from scoring:TimelineEntry e in timeline.items
         where e is scoring:CoinConversion select e;
     test:assertEquals(conversions.length(), 1);
-    test:assertEquals([conversions[0].points, conversions[0].coins], [200, 20d], "blocks x block points, not points in");
+    test:assertEquals([conversions[0].points, conversions[0].coins], [230, 23d], "the month's points, all converted");
     test:assertEquals(conversions[0].status, scoring:COIN_SENT);
     test:assertEquals(conversions[0].transferReference, "tx-it-" + alice);
     test:assertEquals(conversions[0].reference, ia.reference);
@@ -170,75 +183,79 @@ function testCoinRepositoryRoundTrip() returns error? {
     check db.close();
 }
 
+// A month far in the past that no other test writes: the expiry closes everything earned before a bound.
+function utcAt(string iso) returns time:Utc => checkpanic time:utcFromString(iso);
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testAMonthCountsWhereItWasEarnedAndClosesWhenDecided() returns error? {
+    postgresql:Client db = check jobs();
+    string po = check newEmployee(db, "month-po");
+    string carol = check newEmployee(db, "month-carol");
+    string dan = check newEmployee(db, "month-dan");
+    scoring:PgLedgerRepository ledger = new (db, poActor(po));
+    // March 1991: carol earns 150 + 30, dan 40; dan also has 50 left from February.
+    types:LedgerEntry c1 = check scoring:adjustPoints(ledger, carol, 150, "it", po, (), (), utcAt("1991-03-10T10:00:00Z"));
+    types:LedgerEntry c2 = check scoring:adjustPoints(ledger, carol, 30, "it", po, (), (), utcAt("1991-03-20T10:00:00Z"));
+    types:LedgerEntry d1 = check scoring:adjustPoints(ledger, dan, 40, "it", po, (), (), utcAt("1991-03-12T10:00:00Z"));
+    types:LedgerEntry d0 = check scoring:adjustPoints(ledger, dan, 50, "it", po, (), (), utcAt("1991-02-12T10:00:00Z"));
+    // April 2nd: carol's 30 is reversed before March is decided. The reversal counts in March, with its row.
+    types:LedgerEntry rev = check scoring:reverseEntry(ledger, c2.reference, "it", po, (), utcAt("1991-04-02T10:00:00Z"));
+    // April's own row is not March's.
+    types:LedgerEntry april = check scoring:adjustPoints(ledger, carol, 500, "it", po, (), (), utcAt("1991-04-03T10:00:00Z"));
+
+    scoring:PgCoinRepository repo = new (db);
+    scoring:CoinMonth march = <scoring:CoinMonth>scoring:conversionMonth(utcAt("1991-04-05T00:00:00Z"), 5);
+    test:assertEquals(march.period, "1991-03");
+    scoring:CoinCandidate[] all = check repo.candidates(march, ());
+    scoring:CoinCandidate cc = <scoring:CoinCandidate>find(all, carol);
+    string[] carolRows = from scoring:ConvertibleRow r in cc.rows select r.reference;
+    test:assertEquals(carolRows.sort(),
+            (<string[]>[c1.reference, c2.reference, rev.reference]).sort(),
+            "March's rows and the reversal of one of them");
+    scoring:CoinSettings settings = {walletsEnabled: true};
+    scoring:CoinPlan pc = <scoring:CoinPlan>scoring:planMonth(cc, settings, ());
+    test:assertEquals([pc.pointsIn, pc.coins], [150, 15d], "150 points at 100 = 10");
+    scoring:CoinCandidate dc = <scoring:CoinCandidate>find(all, dan);
+    test:assertEquals(from scoring:ConvertibleRow r in dc.rows select r.reference, [d1.reference],
+            "February is not March's");
+    test:assertEquals(scoring:planMonth(dc, settings, ()), (), "40 is below the threshold");
+
+    // Closing February marks dan's leftover; nothing of March or later moves.
+    int before = check repo.expireBefore(march.'start, utcAt("1991-04-05T00:00:00Z"));
+    test:assertTrue(before >= 1);
+    test:assertEquals(check ledgerStatus(db, d0.reference), ["HELD", "EXP-1991-02"]);
+    test:assertEquals(check ledgerStatus(db, d1.reference), ["HELD", ()]);
+
+    // March decided: carol has an issue, dan none. Dan's March closes; carol's issue keeps hers until it settles.
+    scoring:CoinRun run = check repo.openRun(check itPeriod(), utcAt("1991-04-05T00:00:00Z"));
+    check repo.skipNoWallet(pc, run.id, utcAt("1991-04-05T00:00:00Z"));
+    int closed = check repo.expireMonth(march, run.id, [], utcAt("1991-04-05T00:00:00Z"));
+    test:assertTrue(closed >= 1);
+    test:assertEquals(check ledgerStatus(db, d1.reference), ["HELD", "EXP-1991-03"]);
+    test:assertEquals(check ledgerStatus(db, c1.reference), ["HELD", ()], "a skipped issue keeps the month open");
+    test:assertEquals(check ledgerStatus(db, april.reference), ["HELD", ()], "April is not decided");
+    test:assertTrue(check count(db, `SELECT count(*)::int FROM audit_log WHERE action = 'CoinPointsExpired'
+        AND after->>'bound' = '1991-03'`) >= 1, "the expiry is audited");
+
+    // An expired row is never paid: it is no candidate, and the PO can't settle it either.
+    test:assertTrue(find(check repo.candidates(march, ()), dan) is ());
+    error? settled = ledger.updateSettlement(d1.reference, (), utcAt("1991-04-06T00:00:00Z"));
+    test:assertTrue(settled is types:DomainError && settled.detail().code == types:ERR_ALREADY_PAID);
+    scoring:PointsSummary danPoints = check scoring:pointsSummaryOf(db, dan);
+    test:assertEquals([danPoints.held, danPoints.expired], [0, 90]);
+
+    // The next month's run closes what March left, carol's skipped rows included.
+    int may = check repo.expireBefore(utcAt("1991-04-01T00:00:00Z"), utcAt("1991-05-05T00:00:00Z"));
+    test:assertTrue(may >= 3);
+    test:assertEquals(check ledgerStatus(db, c1.reference), ["HELD", "EXP-1991-03"]);
+    test:assertEquals(check ledgerStatus(db, rev.reference), ["HELD", "EXP-1991-03"], "a reversal closes with its row");
+    test:assertEquals(check ledgerStatus(db, april.reference), ["HELD", ()]);
+    check db.close();
+}
+
 function itPeriod() returns string|error {
     int n = check int:fromHexString(uniq().substring(0, 4));
     return string `2092-${(n / 100 % 100).toString().padZero(2)}-${(n % 100).toString().padZero(2)}`;
-}
-
-// CodeRabbit on #318: a FAILED issue retried after a later issue of another run was paid keeps its first `created_at`.
-// Once it is the last SENT issue, the later one must not count as having taken its carry, or that employee's carry
-// could never convert again. An issue still open from another run does block it.
-@test:Config {groups: ["integration"], enable: itEnabled}
-function testACarryStillConvertsAfterARetryIsPaidLast() returns error? {
-    postgresql:Client db = check jobs();
-    string po = check newEmployee(db, "carry-po");
-    string alice = check newEmployee(db, "carry-alice");
-    scoring:PgLedgerRepository ledger = new (db, poActor(po));
-    scoring:PgCoinWalletRepository wallets = new (db, poActor(alice));
-    _ = check wallets.saveWallet(alice, "0xcarry000aaaa", time:utcNow());
-    scoring:PgCoinRepository repo = new (db);
-    scoring:CoinSettings settings = {walletsEnabled: true};
-    time:Utc t0 = time:utcNow();
-
-    function (int, time:Utc) returns scoring:CoinPlan|error planAt = function(int points, time:Utc at)
-            returns scoring:CoinPlan|error {
-        _ = check scoring:adjustPoints(ledger, alice, points, "it", po, (), (), at);
-        scoring:CoinCandidate c = <scoring:CoinCandidate>find(check repo.candidates(at), alice);
-        return <scoring:CoinPlan>scoring:planConversion(c, settings, 1000);
-    };
-
-    // A first conversion leaves a carry of 30.
-    scoring:CoinRun r0 = check repo.openRun(check itPeriod(), t0);
-    scoring:CoinIssue s0 = check repo.begin(check planAt(130, t0), r0.id, t0);
-    check repo.markSent(s0, "tx-c0-" + alice, t0);
-
-    // M (run 1) takes the carry and is refused; D (run 2) takes it again and is paid.
-    time:Utc t1 = time:utcAddSeconds(t0, 60);
-    scoring:CoinRun r1 = check repo.openRun(check itPeriod(), t1);
-    scoring:CoinPlan m = check planAt(80, t1);
-    test:assertEquals(m.carryIn, 30);
-    scoring:CoinIssue mIssue = check repo.begin(m, r1.id, t1);
-    check repo.markFailed(mIssue, "RECIPIENT_NOT_FOUND", time:utcAddSeconds(t1, 900), t1);
-    time:Utc t2 = time:utcAddSeconds(t0, 120);
-    scoring:CoinRun r2 = check repo.openRun(check itPeriod(), t2);
-    scoring:CoinIssue d = check repo.begin(<scoring:CoinPlan>scoring:planConversion(
-            <scoring:CoinCandidate>find(check repo.candidates(t2), alice), settings, 1000), r2.id, t2);
-    check repo.markSent(d, "tx-c2-" + alice, t2);
-
-    // M is retried in its own run from D's carry and paid last: it is now the last SENT issue, created before D.
-    time:Utc t3 = time:utcAddSeconds(t0, 180);
-    scoring:CoinPlan again = check planAt(95, t3);
-    test:assertEquals(again.carryIn, d.carryOut);
-    scoring:CoinIssue mRetried = check repo.begin(again, r1.id, t3);
-    test:assertEquals(mRetried.id, mIssue.id, "the same issue, tried again");
-    check repo.markSent(mRetried, "tx-c1-" + alice, t3);
-
-    // The next conversion takes M's carry: D was paid before M, so it didn't take this carry.
-    time:Utc t4 = time:utcAddSeconds(t0, 240);
-    scoring:CoinPlan next = check planAt(100, t4);
-    test:assertEquals(next.carryIn, mRetried.carryOut);
-    scoring:CoinRun r3 = check repo.openRun(check itPeriod(), t4);
-    scoring:CoinIssue started = check repo.begin(next, r3.id, t4);
-    test:assertEquals(started.status, scoring:COIN_PENDING, "the carry converts");
-
-    // While that issue is open, another run planned from the same carry is refused.
-    scoring:CoinRun r4 = check repo.openRun(check itPeriod(), t4);
-    scoring:CoinPlan twin = next.clone();
-    twin.references = [];
-    scoring:CoinIssue|error second = repo.begin(twin, r4.id, t4);
-    test:assertTrue(second is error && second.message().includes("Another conversion already took this carry"),
-            second is error ? second.message() : "begun twice");
-    check db.close();
 }
 
 @test:Config {groups: ["integration"], enable: itEnabled}

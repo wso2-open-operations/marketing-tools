@@ -23,6 +23,7 @@
 import amplify_api.auth;
 import amplify_api.scheduler;
 import amplify_common.resilience;
+import amplify_domain.scoring;
 import amplify_domain.store;
 
 import ballerina/http;
@@ -172,8 +173,10 @@ isolated function desiredJobs(Settings s) returns scheduler:JobSpec[] {
         {
             id: JOB_COINS_CONVERT,
             name: "Amplify Coins conversion",
-            schedule: coinCron(s.coinSchedule),
-            // Off until an admin turns wallets on; amplify-jobs checks the setting again (ADR-048).
+            schedule: coinCron(s.coinConversionDay),
+            // Off until an admin turns wallets on; amplify-jobs checks the setting again (ADR-048). The first run of a
+            // month decides the month just ended; the daily runs after it only finish that month (retries, reconciles,
+            // wallets captured since), and a run before the conversion day does nothing (NOT_DUE).
             enabled: s.coinWalletsEnabled,
             uri: base + "/coins/convert",
             // A re-run of the period is safe (SENT issues send nothing; UNKNOWN ones are reconciled, never resent), so
@@ -188,7 +191,7 @@ isolated function desiredJobs(Settings s) returns scheduler:JobSpec[] {
             name: "Amplify pre-coin verification",
             // An hour before the conversion (V027, ADR-048 amendment): the conversion takes an engagement row only when
             // this run, or one within `coin.verify_max_age_hours`, saw its LinkedIn activity.
-            schedule: coinVerifyCron(s.coinSchedule),
+            schedule: coinVerifyCron(s.coinConversionDay),
             // Off unless `coin.verification_enabled` (ADR-048 amendment 2026-12-14): LinkedIn refuses member-post reads.
             enabled: s.coinWalletsEnabled && s.coinVerificationEnabled,
             uri: base + "/coins/verify",
@@ -229,20 +232,27 @@ isolated function desiredJobs(Settings s) returns scheduler:JobSpec[] {
     ];
 }
 
-# The scheduler expression of the pre-coin verification: an hour before `coinCron`, 01:00 UTC on the same day.
+# The scheduler expression of the pre-coin verification: an hour before `coinCron`, 01:00 UTC on the same days.
 #
-# + schedule - `coin.schedule`
+# + conversionDay - `coin.conversion_day`
 # + return - Cron expression (UTC)
-isolated function coinVerifyCron(string schedule) returns string =>
-    schedule == "DAILY" ? "0 1 * * *" : schedule == "WEEKLY" ? "0 1 * * 1" : "0 1 1 * *";
+isolated function coinVerifyCron(int conversionDay) returns string =>
+    string `0 1 ${conversionDayOf(conversionDay)}-${scoring:LAST_CONVERSION_DAY} * *`;
 
-# The scheduler expression for `coin.schedule`, 02:00 UTC like the daily maintenance: `MONTHLY` the 1st of the month,
-# `WEEKLY` Mondays, `DAILY` every day.
+# The scheduler expression of the Coins conversion, 02:00 UTC like the daily maintenance: every day from
+# `coin.conversion_day` to the 28th. The first of those runs decides the month just ended (V043); the others finish it.
 #
-# + schedule - `coin.schedule`
+# + conversionDay - `coin.conversion_day`
 # + return - Cron expression (UTC)
-isolated function coinCron(string schedule) returns string =>
-    schedule == "DAILY" ? "0 2 * * *" : schedule == "WEEKLY" ? "0 2 * * 1" : "0 2 1 * *";
+isolated function coinCron(int conversionDay) returns string =>
+    string `0 2 ${conversionDayOf(conversionDay)}-${scoring:LAST_CONVERSION_DAY} * *`;
+
+# A usable conversion day: 1 to 28, else the default.
+#
+# + day - `coin.conversion_day`
+# + return - The day
+isolated function conversionDayOf(int day) returns int =>
+    day >= 1 && day <= scoring:LAST_CONVERSION_DAY ? day : scoring:DEFAULT_CONVERSION_DAY;
 
 // Serializes syncs, so two admins saving at once push in commit order: each sync reads the settings
 // after taking the lock, so the last one pushes the latest committed state.
