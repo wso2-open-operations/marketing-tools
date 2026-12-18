@@ -1797,7 +1797,7 @@ components:
             TOKEN_EXPIRED, TOKEN_NOT_YET_VALID, TOKEN_ISSUER_INVALID, TOKEN_AUDIENCE_INVALID, TOKEN_CLAIMS_INVALID,
             ROUTE_NOT_PERMITTED, ROLE_NOT_PERMITTED, DEPENDENCY_UNAVAILABLE, EMAIL_CONFLICT, VALIDATION_FAILED,
             NOT_FOUND, METHOD_NOT_ALLOWED, PAYLOAD_TOO_LARGE, VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR,
-            CAMPAIGN_ALREADY_REGISTERED, NOT_WSO2_RESOURCE, INVALID_CAMPAIGN, INVALID_WINDOW, CAMPAIGN_ARCHIVED,
+            CAMPAIGN_ALREADY_REGISTERED, NOT_WSO2_RESOURCE, INVALID_CAMPAIGN, INVALID_WINDOW, CLOSES_AT_REQUIRED, CAMPAIGN_ARCHIVED,
             POST_HAS_ACTIVITY, CAMPAIGN_CLOSED, OAUTH_STATE_INVALID, OAUTH_REDIRECT_MISMATCH, MISSING_SCOPE, MEMBER_ALREADY_LINKED, CONNECTION_REMOVED,
             LINKEDIN_NOT_CONNECTED, PHOTO_UPLOAD_LIMIT_REACHED, NEEDS_RECONNECT, DUPLICATE_ACTION, COMMENTARY_REQUIRED, COMMENTARY_NOT_ALLOWED,
             COMMENTARY_TOO_LONG, FEATURE_DISABLED, CERTIFICATION_REQUIRED, EVIDENCE_ALREADY_CLAIMED,
@@ -1937,7 +1937,7 @@ components:
         isPriority: {type: boolean, default: false}
         tags: {type: array, maxItems: 20, items: {type: string, maxLength: 50}}
         opensAt: {type: string, format: date-time}
-        closesAt: {type: string, format: date-time, description: "Default `opensAt` + `campaign.default_window_days` (C7)"}
+        closesAt: {type: string, format: date-time, description: "Default `opensAt` + `campaign.default_window_days` (C7). Required for an Event (`EVENT`) post: no default, 422 `CLOSES_AT_REQUIRED` without it"}
     CampaignPatch:
       type: object
       additionalProperties: false
@@ -1963,7 +1963,7 @@ components:
         isPriority: {type: boolean}
         tags: {type: array, maxItems: 20, items: {type: string, maxLength: 50}}
         opensAt: {type: string, format: date-time}
-        closesAt: {type: string, format: date-time}
+        closesAt: {type: string, format: date-time, description: "Required when the edit moves the post into Event (`EVENT`) from another category: 422 `CLOSES_AT_REQUIRED` without it"}
     CampaignRegistration:
       type: object
       required: [campaign, run]

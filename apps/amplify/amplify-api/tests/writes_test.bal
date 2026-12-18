@@ -68,6 +68,7 @@ function testPatchValidationAndArchive() returns error? {
         [{version: 1, categoryCode: "NOPE"}, 422, "INVALID_CAMPAIGN"],
         [{version: 1, title: ""}, 422, "INVALID_CAMPAIGN"],
         [{version: 1, opensAt: "2026-10-20T00:00:00Z", closesAt: "2026-10-19T00:00:00Z"}, 422, "INVALID_WINDOW"],
+        [{version: 1, categoryCode: "EVENT"}, 422, "CLOSES_AT_REQUIRED"],
         [{version: 1, hack: 1}, 400, "VALIDATION_FAILED"]
     ];
     foreach [json, int, string] [body, status, code] in cases {
@@ -111,13 +112,27 @@ function testRegisterValidation() returns error? {
             "INVALID_CAMPAIGN"],
         [{resourceUrn: "not-an-urn", ownerUrn: WSO2_PAGE, title: "t", categoryCode: "PRODUCT"}, 422, "INVALID_POST_URN"],
         [{resourceUrn: "urn:li:share:9113", ownerUrn: WSO2_PAGE, title: "t", categoryCode: "PRODUCT",
-            imageUrl: "http://insecure.example/x.png"}, 422, "INVALID_CAMPAIGN"]
+            imageUrl: "http://insecure.example/x.png"}, 422, "INVALID_CAMPAIGN"],
+        // An event ends when the event does: no 30-day default, the end is required.
+        [{resourceUrn: "urn:li:share:9114", ownerUrn: WSO2_PAGE, title: "t", categoryCode: "EVENT"}, 422,
+            "CLOSES_AT_REQUIRED"]
     ];
     foreach [json, int, string] [body, status, code] in cases {
         http:Response res = check send("POST", "/campaigns", body, token);
         test:assertEquals(res.statusCode, status, body.toJsonString());
         test:assertEquals(check codeIn(res), code, body.toJsonString());
     }
+}
+
+@test:Config {groups: ["writes"]}
+function testEventPostWithItsEnd() returns error? {
+    string token = check po();
+    http:Response res = check send("POST", "/campaigns", {resourceUrn: "urn:li:share:9115", ownerUrn: WSO2_PAGE,
+        title: "Meet us at the summit", categoryCode: "EVENT", opensAt: "2030-01-10T09:00:00Z",
+        closesAt: "2030-01-12T18:00:00Z"}, token);
+    test:assertEquals(res.statusCode, 201);
+    test:assertEquals(check (check res.getJsonPayload()).campaign.closesAt, "2030-01-12T18:00:00Z",
+            "the given end, not the default window");
 }
 
 // ---- Shares ------------------------------------------------------------------------------------------

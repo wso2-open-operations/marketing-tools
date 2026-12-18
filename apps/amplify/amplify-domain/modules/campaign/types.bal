@@ -36,6 +36,13 @@ public const int SUMMARY_MAX_LENGTH = 2000;
 # Default active window in days when `closesAt` isn't given (C7, `campaign.default_window_days`).
 public const int DEFAULT_WINDOW_DAYS = 30;
 
+# Categories whose campaigns need an explicit end (`closesAt`): no default window. A company event ends when the event
+# does, so a guessed 30 days would keep it open (or close it) at the wrong time.
+public final string[] & readonly END_REQUIRED_CATEGORIES = ["EVENT"];
+
+# A campaign in an `END_REQUIRED_CATEGORIES` category was registered (or moved into one) without `closesAt` (422).
+public const ERR_CLOSES_AT_REQUIRED = "CLOSES_AT_REQUIRED";
+
 # Where a campaign's post link may point: LinkedIn only. Dev and demo environments add the mock's origin.
 public final string[] & readonly DEFAULT_POST_LINK_ORIGINS = ["https://www.linkedin.com", "https://linkedin.com"];
 
@@ -138,6 +145,8 @@ public type CampaignPolicy record {|
     types:OrganizationUrn wso2OrganizationUrn;
     # `campaign.default_window_days`
     int defaultWindowDays = DEFAULT_WINDOW_DAYS;
+    # Categories that need an explicit `closesAt` (no default window)
+    string[] endRequiredCategories = END_REQUIRED_CATEGORIES;
     # Origins (`scheme://host[:port]`, lowercase) a post link may use; the link is shown on every employee's card
     string[] postLinkOrigins = DEFAULT_POST_LINK_ORIGINS;
 |};

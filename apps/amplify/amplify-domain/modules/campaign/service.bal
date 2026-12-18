@@ -49,7 +49,8 @@ public isolated function isOpen(Campaign campaign, time:Utc now) returns boolean
 // ---- Aggregate rules (pure) -----------------------------------------------------------------------
 
 # Builds a new campaign, enforcing its invariants: valid resource URN on the Choreo Labs page, title and category
-# present, HTTPS links, lowercase unique tags, and `closesAt > opensAt` with the C7 default window.
+# present, HTTPS links, lowercase unique tags, and `closesAt > opensAt` with the C7 default window. A category in
+# `policy.endRequiredCategories` (Event) gets no default: `closesAt` is required (`CLOSES_AT_REQUIRED`).
 #
 # + draft - Input
 # + policy - Campaign settings
@@ -69,7 +70,11 @@ public isolated function newCampaign(CampaignDraft draft, CampaignPolicy policy,
     string? resourceUrl = check postLink(draft.resourceUrl, policy.postLinkOrigins);
     string? imageUrl = check optionalHttps(draft.imageUrl, "Image URL");
     time:Utc opensAt = draft.opensAt ?: now;
-    time:Utc closesAt = draft.closesAt ?: types:addDays(opensAt, policy.defaultWindowDays);
+    time:Utc? givenClose = draft.closesAt;
+    if givenClose is () && policy.endRequiredCategories.indexOf(categoryCode) !is () {
+        return endRequired();
+    }
+    time:Utc closesAt = givenClose ?: types:addDays(opensAt, policy.defaultWindowDays);
     check validWindow(opensAt, closesAt);
     return {
         id,
@@ -102,9 +107,11 @@ public isolated function newCampaign(CampaignDraft draft, CampaignPolicy policy,
 # + patch - Changes
 # + now - Current time
 # + postLinkOrigins - Origins a post link may use
+# + endRequiredCategories - Categories that need an explicit end: moving a campaign into one needs `closesAt`
 # + return - The changed campaign (version bumped), or a domain error
 public isolated function applyPatch(Campaign campaign, CampaignPatch patch, time:Utc now,
-        string[] postLinkOrigins = DEFAULT_POST_LINK_ORIGINS) returns Campaign|types:DomainError {
+        string[] postLinkOrigins = DEFAULT_POST_LINK_ORIGINS,
+        string[] endRequiredCategories = END_REQUIRED_CATEGORIES) returns Campaign|types:DomainError {
     if campaign.archivedAt !is () {
         return types:domainError(types:ERR_CAMPAIGN_ARCHIVED, "An archived campaign can't be changed");
     }
@@ -145,6 +152,11 @@ public isolated function applyPatch(Campaign campaign, CampaignPatch patch, time
         return types:domainError(types:ERR_INVALID_WINDOW, "A campaign that has opened can't change its start");
     }
     changed.opensAt = newOpensAt ?: campaign.opensAt;
+    // Moving into Event: its old end was not chosen for an event (often the default), so ask for one.
+    if patch.closesAt is () && endRequiredCategories.indexOf(changed.categoryCode) !is ()
+            && endRequiredCategories.indexOf(campaign.categoryCode) is () {
+        return endRequired();
+    }
     changed.closesAt = patch.closesAt ?: campaign.closesAt;
     check validWindow(changed.opensAt, changed.closesAt);
     changed.updatedAt = now;
@@ -340,6 +352,9 @@ isolated function optionalHttps(string? raw, string label) returns string?|types
     }
     return value;
 }
+
+isolated function endRequired() returns types:DomainError =>
+    types:domainError(ERR_CLOSES_AT_REQUIRED, "An event post needs an end date and time");
 
 isolated function validWindow(time:Utc opensAt, time:Utc closesAt) returns types:DomainError? {
     if !types:isBefore(opensAt, closesAt) {
