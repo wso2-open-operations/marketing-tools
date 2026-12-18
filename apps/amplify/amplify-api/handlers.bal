@@ -508,6 +508,10 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         if tagged is http:UnprocessableEntity {
             return tagged;
         }
+        string?|http:UnprocessableEntity category = check ownPostCategory(body.categoryCode, correlationId);
+        if category is http:UnprocessableEntity {
+            return category;
+        }
         OwnPostPhotoBody[]? many = body.photos;
         OwnPostPhotoBody? one = body.photo;
         if many is OwnPostPhotoBody[] && one is OwnPostPhotoBody {
@@ -523,7 +527,8 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
             select {imageUrn: ph.linkedinImageUrn, altText: ph.altText};
         sharing:ShareRequest request = check sharing:requestOwnPost(check shareRepository(actor),
                 {memberUrn: linked.memberUrn, usable: connection:canShare(linked, now, settings.reminderDays)},
-                {employeeId: p.employeeId, text: tagged ?: body.text, photos}, ownPostRules(settings), now);
+                {employeeId: p.employeeId, text: tagged ?: body.text, photos, categoryCode: category},
+                ownPostRules(settings), now);
         return <http:Accepted>{body: ownPostDto(request)};
     } on fail error e {
         if e is sharing:OwnPostLockBusy {
@@ -533,6 +538,25 @@ isolated function requestOwnPost(auth:Principal p, string? correlationId, OwnPos
         }
         return failure(e, correlationId, "Write own post");
     }
+}
+
+# What an own post is about: the code, trimmed, when it is an active category (the PO team's campaign categories,
+# `GET /categories`); `()` when the client sent none (a portal that doesn't ask yet).
+#
+# + raw - `categoryCode` as sent
+# + correlationId - Correlation id
+# + return - The code, `()`, 422 `INVALID_CATEGORY`, or an error reading the categories
+isolated function ownPostCategory(string? raw, string? correlationId) returns string?|http:UnprocessableEntity|error {
+    string? code = types:trimToNil(raw);
+    if code is () {
+        return ();
+    }
+    foreach campaign:Category c in check categoryList() {
+        if c.code == code {
+            return code;
+        }
+    }
+    return unprocessable(INVALID_CATEGORY, "Choose what your post is about from the list", correlationId);
 }
 
 # Uploads the caller's photo for an own post to LinkedIn, as them, and answers LinkedIn's image id for the post

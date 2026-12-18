@@ -485,7 +485,7 @@ paths:
         with no review. The text must meet the PO team's rules (`own_post.min_length`, `own_post.required_text`,
         422 `POST_TEXT_*`), and at most `own_post.weekly_limit` own posts that didn't fail count in any 7 days
         (429 `WEEKLY_LIMIT_REACHED`). The same text while an earlier one still waits to be posted is a double click
-        (409 `DUPLICATE_ACTION`). A `#tag` becomes a LinkedIn hashtag. Tags (`@[name](amplify:person:<id>)`,
+        (409 `DUPLICATE_ACTION`). `categoryCode` says what the post is about (`GET /categories`; 422 `INVALID_CATEGORY` when it isn't active). A `#tag` becomes a LinkedIn hashtag. Tags (`@[name](amplify:person:<id>)`,
         `@[name](amplify:org)`, see `GET /mentions`) count as their names toward the lengths; at most `mention.max_per_post` (default 5; 422
         `TOO_MANY_MENTIONS`), each someone who allows tagging (422 `MENTION_NOT_ALLOWED`). The text is kept only
         until it is published. This replaces pasting a link to a post written elsewhere (`POST /external-shares`, retired).
@@ -1787,7 +1787,7 @@ components:
             ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS, DAILY_LIMIT_REACHED, NOTE_TOO_LONG,
             POST_TEXT_REQUIRED, POST_TEXT_TOO_LONG, POST_TEXT_TOO_SHORT, POST_TEXT_MISSING_REQUIRED, WEEKLY_LIMIT_REACHED,
             NOT_PAGE_ADMIN, ALREADY_PAID, NO_WALLET, COINS_UNAVAILABLE, REACH_SCOPE_MISSING, INVALID_MONTH,
-            TOO_MANY_MENTIONS, MENTION_NOT_ALLOWED]
+            TOO_MANY_MENTIONS, MENTION_NOT_ALLOWED, INVALID_CATEGORY]
         detail: {type: string, nullable: true}
         correlationId: {type: string, nullable: true}
     CoinWallet:
@@ -2080,6 +2080,7 @@ components:
         photo:
           allOf: [{$ref: "#/components/schemas/OwnPostPhoto"}]
           description: "One photo, for clients that send a single one: the same as `photos` with one item. Not with `photos` (422 `INVALID_PHOTO`)"
+        categoryCode: {type: string, maxLength: 50, description: "What the post is about: the code of an active category (`GET /categories`, the PO team's campaign categories, e.g. company event or product). Optional until every client sends it; when sent it must be active (422 `INVALID_CATEGORY`)"}
     OwnPostPhoto:
       type: object
       additionalProperties: false
@@ -2108,6 +2109,7 @@ components:
         hasPhoto: {type: boolean, description: "It has a photo"}
         photoCount: {type: integer, minimum: 0, description: "How many photos it has"}
         photoRefused: {type: boolean, description: "LinkedIn refused it with its photo (the photo may have expired): post it again"}
+        categoryCode: {type: string, nullable: true, description: "What it is about (a category code), null for one written before categories or without one"}
     OwnPostRules:
       type: object
       required: [weeklyLimit, usedThisWeek, minLength, maxLength, maxPhotos, maxMentions, photoMaxBytes, photoTypes, altTextMaxLength]
