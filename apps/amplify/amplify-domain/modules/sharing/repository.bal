@@ -288,10 +288,10 @@ public isolated class PgShareRepository {
     private isolated transactional function insertRow(ShareRequest r, events:OutboxEvent[] outbox) returns error? {
         _ = check self.db->execute(`
             INSERT INTO sharing_share_request (id, campaign_id, employee_id, provider, provider_api,
-                target_resource_urn, kind, commentary, images, requested_at, published_at, failed_at,
+                target_resource_urn, kind, commentary, images, category_code, requested_at, published_at, failed_at,
                 failure_reason, attempts, last_error_code, engagement_id, version)
             VALUES (CAST(${r.id} AS uuid), CAST(${r.campaignId} AS uuid), ${r.employeeId}, ${r.provider},
-                ${r.providerApi}, ${r.targetResourceUrn}, ${r.kind}, ${r.commentary}, CAST(${photosJson(r.photos)} AS jsonb), CAST(${store:ts(r.requestedAt)} AS timestamptz),
+                ${r.providerApi}, ${r.targetResourceUrn}, ${r.kind}, ${r.commentary}, CAST(${photosJson(r.photos)} AS jsonb), ${r.categoryCode}, CAST(${store:ts(r.requestedAt)} AS timestamptz),
                 CAST(${store:ts(r.publishedAt)} AS timestamptz), CAST(${store:ts(r.failedAt)} AS timestamptz), ${r.failureReason}, ${r.attempts}, ${r.lastErrorCode},
                 CAST(${r.engagementId} AS uuid), ${r.version})`);
         _ = check store:writeOutbox(self.db, outbox, self.actor.correlationId);

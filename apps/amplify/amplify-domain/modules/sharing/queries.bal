@@ -72,6 +72,8 @@ public type OwnPostView record {|
     int photoCount = 0;
     # Whether LinkedIn refused it with its photo (the photo may have expired): post it again
     boolean photoRefused = false;
+    # What it is about (a `campaign_category` code), `()` for one written before categories
+    string? categoryCode = ();
 |};
 
 type OwnPostViewRow record {|
@@ -85,6 +87,7 @@ type OwnPostViewRow record {|
     boolean has_photo;
     int photo_count;
     boolean photo_refused;
+    string? category_code;
 |};
 
 # PO dashboard tile 7.
@@ -150,7 +153,7 @@ public isolated function ownPostsOf(postgresql:Client db, types:EmployeeId emplo
         SELECT sr.id::text AS id, sr.status, sr.failure_reason, sr.requested_at, sr.published_at, sr.failed_at,
                e.activity_urn AS post_urn, b.images IS NOT NULL AS has_photo,
                coalesce(jsonb_array_length(b.images), 0) AS photo_count,
-               coalesce(b.last_error_code = ${PHOTO_REFUSED}, false) AS photo_refused
+               coalesce(b.last_error_code = ${PHOTO_REFUSED}, false) AS photo_refused, b.category_code
         FROM sharing_share_request_v sr
         JOIN sharing_share_request b ON b.id = sr.id
         LEFT JOIN sharing_engagement e ON e.id = sr.engagement_id
@@ -167,7 +170,8 @@ public isolated function ownPostsOf(postgresql:Client db, types:EmployeeId emplo
             postUrn: r.post_urn,
             hasPhoto: r.has_photo,
             photoCount: r.photo_count,
-            photoRefused: r.photo_refused
+            photoRefused: r.photo_refused,
+            categoryCode: r.category_code
         };
 }
 

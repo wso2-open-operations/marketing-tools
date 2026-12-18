@@ -315,7 +315,8 @@ isolated class FakeShares {
         return from sharing:ShareRequest r in rows
             where r.employeeId == employeeId && r.kind == types:OWN_POST
             select {id: r.id, status: sharing:shareStatus(r), failureReason: r.failureReason,
-                requestedAt: r.requestedAt, publishedAt: r.publishedAt, failedAt: r.failedAt, postUrn: ()};
+                requestedAt: r.requestedAt, publishedAt: r.publishedAt, failedAt: r.failedAt, postUrn: (),
+                categoryCode: r.categoryCode};
     }
 }
 
