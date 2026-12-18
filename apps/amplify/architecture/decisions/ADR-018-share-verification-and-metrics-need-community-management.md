@@ -52,8 +52,9 @@ uses, so no new app or config:
   written in Amplify as well as in-app shares (V041 adds the three counts to `sharing_engagement_metric`).
 - **Per person, not only in totals.** The Reach consent no longer promises "team totals only": it tells the employee
   that the PO team (the `CAN_DASHBOARD` roles) sees the likes, comments, reshares and reach of each of their Amplify
-  reposts and own posts. Post Performance's post detail lists them per member (`selected.members[].post`), and the
-  employee sees their own in their points history. Before this, only Reach's totals were shown, and prod had no Reach
+  reposts and own posts. Post Performance's post detail lists them per member for campaign reposts
+  (`selected.members[].shareMetrics`); own posts have no campaign, so their counts are in the history rows
+  (`shareMetrics`, the employee and the PO team), as are the employee's own reposts'. Before this, only Reach's totals were shown, and prod had no Reach
   connections when it changed, so no one consented under the old wording there.
 - Still totals from LinkedIn only: never who reacted or commented on an employee's post (that needs
   `r_member_social`, which the app doesn't have), and no points depend on these counts.

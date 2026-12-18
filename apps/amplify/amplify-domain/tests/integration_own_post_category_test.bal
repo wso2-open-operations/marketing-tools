@@ -41,4 +41,8 @@ function testOwnPostKeepsItsCategory() returns error? {
     map<string?> byId = map from sharing:OwnPostView v in mine select [v.id, v.categoryCode];
     test:assertEquals(byId[withOne.id], "EVENT", "stored with the post");
     test:assertEquals(mine.filter(v => v.categoryCode is ()).length(), 1, "the other has none");
+
+    // Read back as the aggregate (the worker's `shareById`): the category comes with it.
+    sharing:ShareRequest? again = check new sharing:PgShareRepository(db, {actorId: emp}).findById(withOne.id);
+    test:assertEquals(again?.categoryCode, "EVENT", "findById keeps the stored category");
 }

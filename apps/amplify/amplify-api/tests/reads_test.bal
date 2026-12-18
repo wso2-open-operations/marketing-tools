@@ -870,9 +870,14 @@ function testTeamBoardIsThisMonthAndOwnTeamUnlessPoOrAdmin() returns error? {
     json noTeam = check (check send("GET", "/leaderboard/team", (), check rvToken("lb-1"))).getJsonPayload();
     test:assertEquals(check noTeam.teamStatus, "NO_TEAM");
     test:assertEquals(check noTeam.entries, []);
+    _ = takeDenials();
     http:Response other = check send("GET", "/leaderboard/team?team=Water%2FRivers%2F", (), check rvToken("lb-1"));
     test:assertEquals(other.statusCode, 403);
     test:assertEquals(check codeIn(other), "TEAM_SCOPE");
+    store:AuditEntry[] refused = takeDenials().filter(d => d.reason == "TEAM_SCOPE");
+    test:assertEquals(refused.length(), 1, "the refusal writes a DENIED audit row");
+    test:assertEquals(refused[0].outcome, "DENIED");
+    test:assertEquals(refused[0].entityId, "GET /leaderboard/team");
 
     // The PO team and admins see any team by key; each such read is audited, your own team's is not.
     test:assertEquals(teamBoardAudits().length(), 0, "own-team reads are not audited");

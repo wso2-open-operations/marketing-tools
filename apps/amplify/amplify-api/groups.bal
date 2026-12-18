@@ -400,6 +400,17 @@ isolated function canReadAnyTeamBoard(auth:Principal p) returns boolean =>
 # + return - `YYYY-MM`
 isolated function monthOf(time:Utc now) returns string => time:utcToString(now).substring(0, 7);
 
+# 403 `TEAM_SCOPE` for another team's board without the grant, with a (throttled) `DENIED` audit row like the
+# route-level denials.
+#
+# + p - Caller
+# + correlationId - Correlation id
+# + return - The problem response
+isolated function teamScopeDenied(auth:Principal p, string? correlationId) returns ProblemResponse {
+    deny(p.employeeId, p.roles, "GET /leaderboard/team", TEAM_SCOPE, correlationId);
+    return forbidden(TEAM_SCOPE, correlationId, "You can only see your own team's board");
+}
+
 # `GET /leaderboard/team`: one team's monthly board for Celebrate, the whole roster from the people directory with each
 # member's points in the month (the board starts from zero on the 1st, 00:00 UTC). Without `team` it is the caller's
 # own team; another team needs `canReadAnyTeamBoard` (403 `TEAM_SCOPE`) and every such read is audited
@@ -424,7 +435,7 @@ isolated function teamBoard(auth:Principal p, string? correlationId, string? tea
             entries: [], teamStatus: "UNAVAILABLE"};
         if !rosterConfigured() {
             if asked is string && !canReadAnyTeamBoard(p) {
-                return forbidden(TEAM_SCOPE, correlationId, "You can only see your own team's board");
+                return teamScopeDenied(p, correlationId);
             }
             return noBoard;
         }
@@ -433,14 +444,14 @@ isolated function teamBoard(auth:Principal p, string? correlationId, string? tea
             log:printWarn("Team board unavailable: people directory", reason = index.message(),
                     correlationId = correlationId);
             if asked is string && !canReadAnyTeamBoard(p) {
-                return forbidden(TEAM_SCOPE, correlationId, "You can only see your own team's board");
+                return teamScopeDenied(p, correlationId);
             }
             return noBoard;
         }
         string me = p.email.trim().toLowerAscii();
         string? own = index.teamOf[me];
         if asked is string && asked != own && !canReadAnyTeamBoard(p) {
-            return forbidden(TEAM_SCOPE, correlationId, "You can only see your own team's board");
+            return teamScopeDenied(p, correlationId);
         }
         string? key = asked ?: own;
         if key is () {
@@ -451,7 +462,9 @@ isolated function teamBoard(auth:Principal p, string? correlationId, string? tea
         if roster is () {
             return notFound("Unknown team", correlationId);
         }
-        recognition:RosterPage page = check rosterPageOf(month, membersOf(roster), (), recognition:SORT_RANK, 0, 1000);
+        // The whole roster in one page: the board has no paging, so a page as big as the team keeps everyone.
+        int size = int:max(1, roster.emails.length());
+        recognition:RosterPage page = check rosterPageOf(month, membersOf(roster), (), recognition:SORT_RANK, 0, size);
         if key != own {
             // Another team's names and points, read with the PO or admin grant: audited, like a past month's board.
             check recordAudit(store:auditOf(actorOf(p, correlationId), TEAM_BOARD_VIEWED, "leaderboard.team", key,

@@ -37,6 +37,7 @@ type ShareRow record {|
     string kind;
     string? commentary;
     string? images;
+    string? category_code;
     time:Utc requested_at;
     time:Utc? published_at;
     time:Utc? failed_at;
@@ -64,7 +65,7 @@ public isolated class PgShareRepository {
     public isolated function findByCampaignAndEmployee(string campaignId, types:EmployeeId employeeId) returns ShareRequest|error? {
         ShareRow|error row = self.db->queryRow(`
             SELECT id::text AS id, campaign_id::text AS campaign_id, employee_id, provider, provider_api,
-                   target_resource_urn, kind, commentary, images::text AS images, requested_at, published_at,
+                   target_resource_urn, kind, commentary, images::text AS images, category_code, requested_at, published_at,
                    failed_at, failure_reason,
                    attempts, last_error_code, engagement_id::text AS engagement_id, version
             FROM sharing_share_request
@@ -79,7 +80,7 @@ public isolated class PgShareRepository {
     public isolated function findById(string id) returns ShareRequest|error? {
         ShareRow|error row = self.db->queryRow(`
             SELECT id::text AS id, campaign_id::text AS campaign_id, employee_id, provider, provider_api,
-                   target_resource_urn, kind, commentary, images::text AS images, requested_at, published_at,
+                   target_resource_urn, kind, commentary, images::text AS images, category_code, requested_at, published_at,
                    failed_at, failure_reason,
                    attempts, last_error_code, engagement_id::text AS engagement_id, version
             FROM sharing_share_request
@@ -402,6 +403,7 @@ isolated function toShare(ShareRow|error row) returns ShareRequest|error? {
         kind: check row.kind.ensureType(),
         commentary: row.commentary,
         photos: check photosOf(row.images),
+        categoryCode: row.category_code,
         requestedAt: row.requested_at,
         publishedAt: row.published_at,
         failedAt: row.failed_at,

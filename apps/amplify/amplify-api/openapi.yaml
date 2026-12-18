@@ -1095,7 +1095,7 @@ paths:
       description: "One team's board for Celebrate, for a calendar month (default the current one, the 1st 00:00 UTC to the next 1st): the whole roster from the people directory with each member's points in that month, so the board starts from zero on the 1st. Without `team` it is the caller's own team. Another team (the opaque `key` from `/leaderboard/groups?by=TEAM`) needs `CAN_ADJUST_POINTS` or `CAN_ADMIN` (capability `leaderboard.team.read_any`), else 403 `TEAM_SCOPE`. `teamStatus` is `NO_TEAM` when the caller has no team and `UNAVAILABLE` when the people directory is not configured or never loaded. `Cache-Control: private, no-cache`."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
-        - {name: team, in: query, description: "Team key, default the caller's own", schema: {type: string, maxLength: 200}}
+        - {name: team, in: query, description: "Team key from `GET /headcount` `teams[].key` (BU/department/sub-team, the roster the board lists), default the caller's own", schema: {type: string, maxLength: 200}}
         - {name: period, in: query, description: "YYYY-MM, default the current UTC month", schema: {type: string, pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"}}
       responses:
         "200":
@@ -2343,6 +2343,7 @@ components:
         shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
     ShareMetrics:
       type: object
+      nullable: true
       required: [impressions, membersReached, reactions, comments, reshares, measuredOn]
       description: "History rows (owner and PO team, #2673) and Post detail members (dashboard roles, #2676): LinkedIn's latest totals on the employee's own post behind the row (their repost, share or own post), from member post analytics when they connected Reach. Absent when the post has no reading. Totals only, never who reacted or commented; no points depend on them"
       properties:
