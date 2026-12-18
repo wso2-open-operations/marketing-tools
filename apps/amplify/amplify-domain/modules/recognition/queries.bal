@@ -247,10 +247,42 @@ isolated function rosterColumns(RosterMember[] members) returns [string[], strin
     return [emails, names];
 }
 
+# Whether a period key is a calendar month (`YYYY-MM`).
+#
+# + periodKey - Period
+# + return - True for `YYYY-MM`
+isolated function isMonthKey(string periodKey) returns boolean =>
+    re `[0-9]{4}-(0[1-9]|1[0-2])`.isFullMatch(periodKey);
+
+# A roster member's points in the period, as a lateral subquery over `m.email` with the standing columns. `ALL` (and
+# a quarter) reads `recognition_standing`; a month reads `recognition_employee_points_monthly` (B12 keeps it per
+# UTC calendar month; standings are kept for `ALL` only), so a monthly board starts from zero on the 1st. The
+# person comes from their `ALL` standing (everyone with a ledger row has one), so this stays inside the recognition
+# context (ADR-005). A month has no company rank, previous rank or last activity.
+#
+# + periodKey - Period
+# + return - The `LEFT JOIN LATERAL (...) s ON true` clause
+isolated function memberPointsJoin(string periodKey) returns sql:ParameterizedQuery {
+    if isMonthKey(periodKey) {
+        string monthStart = periodKey + "-01";
+        return ` LEFT JOIN LATERAL (
+                SELECT x.employee_id, x.display_name, COALESCE(p.points, 0) AS total_points, NULL::int AS rank,
+                       NULL::int AS previous_rank, NULL::timestamptz AS last_activity_at
+                FROM recognition_standing x
+                LEFT JOIN recognition_employee_points_monthly p
+                       ON p.employee_id = x.employee_id AND p.month = CAST(${monthStart} AS date)
+                WHERE x.email = m.email AND x.period_key = ${PERIOD_ALL}
+                ORDER BY COALESCE(p.points, 0) DESC, x.employee_id LIMIT 1) s ON true`;
+    }
+    return ` LEFT JOIN LATERAL (SELECT * FROM recognition_standing x WHERE x.email = m.email AND x.period_key = ${periodKey}
+                               ORDER BY x.total_points DESC, x.employee_id LIMIT 1) s ON true`;
+}
+
 # The full roster, from the people directory, joined to the standings: members nobody has recorded
 # points for appear with 0 points and no employee id, whether or not they ever signed in. Ties order by
 # name, then email, so the order is stable. A person has one standing row per period (the lateral picks the
 # best one if a legacy duplicate email ever exists, so the roster never lists anyone twice). Used for My Team, the Team page and the company view.
+# A `YYYY-MM` period counts that UTC calendar month's points only (`memberPointsJoin`): the monthly team board.
 #
 # + db - Client
 # + periodKey - Period
@@ -281,9 +313,8 @@ public isolated function rosterPage(postgresql:Client db, string periodKey, Rost
                    COALESCE(NULLIF(m.name, ''), s.display_name, m.email::text) AS display_name,
                    m.email::text AS email, COALESCE(s.total_points, 0) AS total_points, s.rank AS rank,
                    s.previous_rank AS previous_rank, s.last_activity_at AS last_activity_at
-            FROM unnest(CAST(${emailArray} AS citext[]), CAST(${nameArray} AS text[])) AS m(email, name)
-            LEFT JOIN LATERAL (SELECT * FROM recognition_standing x WHERE x.email = m.email AND x.period_key = ${periodKey}
-                               ORDER BY x.total_points DESC, x.employee_id LIMIT 1) s ON true
+            FROM unnest(CAST(${emailArray} AS citext[]), CAST(${nameArray} AS text[])) AS m(email, name)`,
+            memberPointsJoin(periodKey), `
         ), ranked AS (
             SELECT j.*, (dense_rank() OVER (ORDER BY j.total_points DESC))::int AS team_rank,
                    (count(*) FILTER (WHERE j.total_points > 0) OVER ())::int AS active
@@ -316,15 +347,14 @@ public isolated function rosterPage(postgresql:Client db, string periodKey, Rost
         total = check db->queryRow(sql:queryConcat(`
             WITH joined AS (
                 SELECT COALESCE(NULLIF(m.name, ''), s.display_name, m.email::text) AS display_name
-                FROM unnest(CAST(${emailArray} AS citext[]), CAST(${nameArray} AS text[])) AS m(email, name)
-                LEFT JOIN LATERAL (SELECT * FROM recognition_standing x WHERE x.email = m.email AND x.period_key = ${periodKey}
-                                   ORDER BY x.total_points DESC, x.employee_id LIMIT 1) s ON true
+                FROM unnest(CAST(${emailArray} AS citext[]), CAST(${nameArray} AS text[])) AS m(email, name)`,
+                memberPointsJoin(periodKey), `
             )
             SELECT count(*)::int FROM joined`, matching));
-        active = check db->queryRow(`
+        active = check db->queryRow(sql:queryConcat(`
             SELECT count(*)::int
-            FROM unnest(CAST(${emailArray} AS citext[])) AS m(email)
-            JOIN recognition_standing s ON s.email = m.email AND s.period_key = ${periodKey} AND s.total_points > 0`);
+            FROM unnest(CAST(${emailArray} AS citext[])) AS m(email)`, memberPointsJoin(periodKey), `
+            WHERE s.total_points > 0`));
     }
     return {items, total, activeCount: active};
 }

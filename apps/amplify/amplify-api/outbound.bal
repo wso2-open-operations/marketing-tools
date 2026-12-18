@@ -632,6 +632,18 @@ isolated function rosterFrom(DirectoryIndex index, string email) returns Roster?
     if key is () {
         return ();
     }
+    return rosterOfKey(index, key);
+}
+
+# A team's roster by its key (the opaque `key` of `/leaderboard/groups` and `/headcount`).
+#
+# + index - Directory index
+# + key - Team key
+# + return - The roster, or `()` for a key the directory doesn't have
+isolated function rosterOfKey(DirectoryIndex index, string key) returns Roster? {
+    if !index.members.hasKey(key) {
+        return ();
+    }
     string[] emails = [...(index.members[key] ?: [])];
     map<string> houses = {};
     map<string> names = {};
