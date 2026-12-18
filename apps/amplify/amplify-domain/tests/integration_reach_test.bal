@@ -138,9 +138,9 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(members[0].action, "REPOST");
     test:assertEquals(members[0].postUrn, postUrn);
     test:assertFalse(members[0].reacted || members[0].commented);
-    test:assertEquals(members[0].post, {impressions: 350, membersReached: 140, reactions: 9, comments: 4, reshares: 1,
+    test:assertEquals(members[0].shareMetrics, {impressions: 350, membersReached: 140, reactions: 9, comments: 4, reshares: 1,
         measuredOn: today}, "the repost's latest reading");
-    test:assertEquals(members[1].post, (), "no reading for someone who only reacted or commented");
+    test:assertEquals(members[1].shareMetrics, (), "no reading for someone who only reacted or commented");
     test:assertEquals(members[1].action, (), "a reaction and a comment are not a repost");
     test:assertTrue(members[1].reacted && members[1].commented);
     test:assertEquals(members[1].email, (), "no email for someone who only reacted or commented");
@@ -161,7 +161,7 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(again.map(m => m.employeeId), [emp, fan], "one row per person; the withdrawn reaction is out");
     test:assertEquals(again[0].action, "REPOST_COMMENTARY", "the commented repost wins");
     test:assertEquals(again[0].postUrn, secondUrn, "and supplies the link");
-    test:assertEquals(again[0].post, (), "and its post, not yet measured, has no reading");
+    test:assertEquals(again[0].shareMetrics, (), "and its post, not yet measured, has no reading");
 
     reporting:EngagementTotals totals = check reporting:engagementTotalsBetween(apiDb, monthStart,
             time:utcAddSeconds(t0, 3600));

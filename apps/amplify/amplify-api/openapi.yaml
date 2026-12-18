@@ -2715,7 +2715,7 @@ components:
     DashboardCampaignMember:
       type: object
       description: "One person's part in a campaign (Post detail), with LinkedIn's latest totals on their repost when they connected Reach (#2676: Reach consent covers the dashboard roles seeing these per person)"
-      required: [employeeId, displayName, email, action, withComments, reacted, commented, linkedinUrl, post]
+      required: [employeeId, displayName, email, action, withComments, reacted, commented, linkedinUrl, shareMetrics]
       properties:
         employeeId: {type: string}
         displayName: {type: string, description: "The id when Amplify never recorded a name"}
@@ -2725,10 +2725,10 @@ components:
         reacted: {type: boolean, description: "Reacted to the campaign post"}
         commented: {type: boolean, description: "Commented on the campaign post"}
         linkedinUrl: {type: string, nullable: true, description: "The person's repost on LinkedIn"}
-        post:
+        shareMetrics:
           description: "LinkedIn's latest totals on the person's repost (likes, comments, reshares, impressions, members reached), null when it has no reading (no Reach connection, or not measured yet). Totals only, never who reacted or commented; no points depend on them"
           nullable: true
-          allOf: [{$ref: "#/components/schemas/HistoryPostMetrics"}]
+          allOf: [{$ref: "#/components/schemas/ShareMetrics"}]
     DashboardPersonBoard:
       type: object
       required: [employeeId, displayName, reposts, repostsWithCommentary, pointsThisMonth, ownPostCount, ownPosts, campaigns, byCategory]
