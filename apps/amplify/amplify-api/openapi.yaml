@@ -2319,7 +2319,7 @@ components:
     ShareMetrics:
       type: object
       required: [impressions, membersReached, reactions, comments, reshares, measuredOn]
-      description: "History rows only, for the owner and the PO team (#2673): LinkedIn's latest totals on the employee's own post behind the row (their repost, share or own post), from member post analytics when they connected Reach. Absent when the post has no reading. Totals only, never who reacted or commented; no points depend on them"
+      description: "History rows (owner and PO team, #2673) and Post detail members (dashboard roles, #2676): LinkedIn's latest totals on the employee's own post behind the row (their repost, share or own post), from member post analytics when they connected Reach. Absent when the post has no reading. Totals only, never who reacted or commented; no points depend on them"
       properties:
         impressions: {type: integer}
         membersReached: {type: integer}
@@ -2714,8 +2714,8 @@ components:
         email: {type: string, nullable: true, description: "Work email, the key to the people directory"}
     DashboardCampaignMember:
       type: object
-      description: "One person's part in a campaign (Post detail). No per-person reach: Reach consent covers reach counted in team totals only, so reach stays in the campaign figures"
-      required: [employeeId, displayName, email, action, withComments, reacted, commented, linkedinUrl]
+      description: "One person's part in a campaign (Post detail), with LinkedIn's latest totals on their repost when they connected Reach (#2676: Reach consent covers the dashboard roles seeing these per person)"
+      required: [employeeId, displayName, email, action, withComments, reacted, commented, linkedinUrl, post]
       properties:
         employeeId: {type: string}
         displayName: {type: string, description: "The id when Amplify never recorded a name"}
@@ -2725,6 +2725,10 @@ components:
         reacted: {type: boolean, description: "Reacted to the campaign post"}
         commented: {type: boolean, description: "Commented on the campaign post"}
         linkedinUrl: {type: string, nullable: true, description: "The person's repost on LinkedIn"}
+        post:
+          description: "LinkedIn's latest totals on the person's repost (likes, comments, reshares, impressions, members reached), null when it has no reading (no Reach connection, or not measured yet). Totals only, never who reacted or commented; no points depend on them"
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/HistoryPostMetrics"}]
     DashboardPersonBoard:
       type: object
       required: [employeeId, displayName, reposts, repostsWithCommentary, pointsThisMonth, ownPostCount, ownPosts, campaigns, byCategory]
