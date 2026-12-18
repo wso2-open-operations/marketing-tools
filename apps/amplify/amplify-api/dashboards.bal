@@ -292,7 +292,8 @@ isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[]
                     withComments: isCommentary(m.action),
                     reacted: m.reacted,
                     commented: m.commented,
-                    linkedinUrl: linkedInPostUrl(m.postUrn)
+                    linkedinUrl: linkedInPostUrl(m.postUrn),
+                    post: m.post.toJson()
                 },
             membersTruncated: found.truncated
         };

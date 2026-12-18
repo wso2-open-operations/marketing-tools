@@ -131,7 +131,10 @@ function testPostPerformanceBoardSelectsAndFilters() returns error? {
             "in the query's order: reposters by name, then reaction or comment only");
     test:assertEquals(members[1], {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST",
         withComments: false, reacted: true, commented: false,
-        linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:3"}, "no per-person reach (Reach consent is for totals)");
+        linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:3",
+        post: {impressions: 840, membersReached: 61, reactions: 12, comments: 3, reshares: 2, measuredOn: "2026-12-18"}},
+            "the member's repost totals from LinkedIn (#2676)");
+    test:assertEquals(check members[0].post, (), "no reading: null, still present");
     test:assertEquals(check members[2].withComments, true);
     test:assertEquals(check members[2].linkedinUrl, "https://www.linkedin.com/feed/update/urn:li:ugcPost:2");
     test:assertEquals(check members[0].linkedinUrl, ());

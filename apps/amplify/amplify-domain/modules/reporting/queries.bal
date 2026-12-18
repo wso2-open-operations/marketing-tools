@@ -526,9 +526,9 @@ public isolated function campaignReposters(postgresql:Client db, string campaign
         select {employeeId: r.employee_id, displayName: r.display_name, email: r.email, withCommentary: r.commented};
 }
 
-# One person's part in a campaign, for the Post detail table: their repost and whether they reacted to or commented
-# on the campaign post (the sync records at most one of each per person). No per-person reach: Reach consent covers
-# reach counted in team totals only, so it stays in the aggregates (`campaignRows`, `engagementTotalsBetween`).
+# One person's part in a campaign, for the Post detail table: their repost, whether they reacted to or commented
+# on the campaign post (the sync records at most one of each per person), and the latest LinkedIn totals on their
+# repost when they connected Reach (#2676: Reach consent covers the dashboard roles seeing these per person).
 public type CampaignMember record {|
     # Employee id
     string employeeId;
@@ -546,6 +546,9 @@ public type CampaignMember record {|
     boolean reacted;
     # Commented on the campaign post
     boolean commented;
+    # LinkedIn's latest totals on the person's repost (the one `action` names), `()` when it has no reading (no Reach
+    # connection, or not measured yet)
+    PostMetrics? post = ();
 |};
 
 # Most people `campaignMembers` returns.
@@ -568,13 +571,16 @@ public type CampaignMembers record {|
 # + return - The rows and whether they were cut, or an error
 public isolated function campaignMembers(postgresql:Client db, string campaignId) returns CampaignMembers|error {
     stream<record {|string employee_id; string display_name; string? email; string? action; string? post_urn;
-            boolean reacted; boolean commented;|}, error?> rows = db->query(`
+            boolean reacted; boolean commented; int? impressions; int? members_reached; int? reactions;
+            int? comments; int? reshares; string? measured_on;|}, error?> rows = db->query(`
         WITH per AS (
             SELECT e.employee_id,
                    (array_agg(e.action ORDER BY e.action IN ('REPOST_COMMENTARY', 'SHARE_COMMENTARY') DESC, e.occurred_at)
                         FILTER (WHERE e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')))[1] AS action,
                    (array_agg(e.activity_urn ORDER BY e.action IN ('REPOST_COMMENTARY', 'SHARE_COMMENTARY') DESC, e.occurred_at)
                         FILTER (WHERE e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')))[1] AS post_urn,
+                   (array_agg(e.id ORDER BY e.action IN ('REPOST_COMMENTARY', 'SHARE_COMMENTARY') DESC, e.occurred_at)
+                        FILTER (WHERE e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')))[1] AS engagement_id,
                    bool_or(e.action = 'REACTION') AS reacted,
                    bool_or(e.action = 'COMMENT') AS commented
             FROM sharing_engagement_v e
@@ -583,17 +589,42 @@ public isolated function campaignMembers(postgresql:Client db, string campaignId
             GROUP BY e.employee_id)
         SELECT per.employee_id, COALESCE(p.display_name, st.display_name, per.employee_id) AS display_name,
                CASE WHEN per.action IS NOT NULL THEN COALESCE(p.email::text, st.email::text) END AS email,
-               per.action, per.post_urn, per.reacted, per.commented
+               per.action, per.post_urn, per.reacted, per.commented,
+               lm.impressions, lm.members_reached, lm.reactions, lm.comments, lm.reshares, lm.measured_on
         FROM per
+        LEFT JOIN LATERAL (SELECT m.impressions, m.members_reached, m.reactions, m.comments, m.reshares,
+                                  to_char(m.captured_on, 'YYYY-MM-DD') AS measured_on
+                           FROM sharing_engagement_metric m
+                           WHERE m.engagement_id = per.engagement_id
+                           ORDER BY m.captured_on DESC LIMIT 1) lm ON true
         LEFT JOIN identity_employee p ON p.employee_id = per.employee_id
         LEFT JOIN recognition_standing st ON st.employee_id = per.employee_id AND st.period_key = 'ALL'
         ORDER BY per.action IS NULL, lower(COALESCE(p.display_name, st.display_name, per.employee_id)), per.employee_id
         LIMIT ${CAMPAIGN_MEMBERS_CAP + 1}`);
     CampaignMember[] members = check from var r in rows
         select {employeeId: r.employee_id, displayName: r.display_name, email: r.email, action: r.action,
-            postUrn: r.post_urn, reacted: r.reacted, commented: r.commented};
+            postUrn: r.post_urn, reacted: r.reacted, commented: r.commented, post: postMetricsRow(r)};
     boolean truncated = members.length() > CAMPAIGN_MEMBERS_CAP;
     return {members: truncated ? members.slice(0, CAMPAIGN_MEMBERS_CAP) : members, truncated};
+}
+
+# A member row's reading, when it has one (the metric columns are all set or all null).
+#
+# + r - The row's metric columns
+# + return - The reading, or `()`
+isolated function postMetricsRow(record {int? impressions; int? members_reached; int? reactions; int? comments;
+        int? reshares; string? measured_on;} r) returns PostMetrics? {
+    int? impressions = r.impressions;
+    int? membersReached = r.members_reached;
+    int? reactions = r.reactions;
+    int? comments = r.comments;
+    int? reshares = r.reshares;
+    string? measuredOn = r.measured_on;
+    if impressions is () || membersReached is () || reactions is () || comments is () || reshares is ()
+            || measuredOn is () {
+        return ();
+    }
+    return {impressions, membersReached, reactions, comments, reshares, measuredOn};
 }
 
 # One line of the raw-data export: a fact the dashboards count, in a fixed set of columns.
