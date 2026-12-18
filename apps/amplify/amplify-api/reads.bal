@@ -794,6 +794,10 @@ isolated function historyItem(json base, types:LedgerEntry e, map<string> revers
     if full {
         row["reversedBy"] = reversals[e.reference];
         row["settlement"] = settlementOf(e.status, e.coinReference);
+        // The one-time catch-up's rows (points earned before the monthly rule): converted, or closed under the target.
+        if isEarlierPoints(e.coinReference) {
+            row["earlierPoints"] = true;
+        }
     }
     return row;
 }
@@ -880,6 +884,14 @@ isolated function settlementOf(types:LedgerStatus? status, string? coinReference
     }
     return "ACTION_REQUIRED";
 }
+
+# Whether a row's coin reference is the one-time catch-up's: converted (`CNV-EARLIER-…`) or closed (`EXP-EARLIER`).
+#
+# + coinReference - The row's coin reference
+# + return - True for the catch-up's rows
+isolated function isEarlierPoints(string? coinReference) returns boolean =>
+    coinReference is string
+        && (coinReference.startsWith(scoring:CATCH_UP_REFERENCE_PREFIX) || coinReference == scoring:EXPIRED_EARLIER);
 
 # Points not yet paid out, never below 0 (a reversal of already-paid points can take the raw sum negative; it
 # reduces the next conversion instead).

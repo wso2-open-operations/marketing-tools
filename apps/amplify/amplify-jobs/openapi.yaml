@@ -201,7 +201,10 @@ paths:
         employee, writes the issue PENDING and tags the rows, transfers outside the transaction, and marks the rows PAID
         and the issue SENT. A refusal marks the issue FAILED and gives the rows back; no clear answer marks it UNKNOWN
         and stops the run. Employees without a captured wallet are SKIPPED_NO_WALLET. A run that ends DONE marks expired
-        the month's rows of everyone with nothing left to settle. The daily runs after the conversion day (to the 28th)
+        the month's rows of everyone with nothing left to settle. One-time catch-up: the first run that decides a
+        month records it as the cutover; in that month's window, before the month, everyone's eligible points earned
+        before the cutover (plus an old block-rule carry) are one bucket under the same threshold and rate (`CATCH_UP`
+        issues, `CNV-EARLIER-…`), and what it leaves closes as `EXP-EARLIER`. The daily runs after the conversion day (to the 28th)
         only finish the month: SENT issues send nothing. One conversion at a time across replicas (own lock and
         connection). The scheduler key may call it.
       parameters:

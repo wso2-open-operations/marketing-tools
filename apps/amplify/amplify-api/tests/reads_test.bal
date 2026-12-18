@@ -805,6 +805,10 @@ function testAnExpiredRowSettlesAsExpired() {
     test:assertEquals(settlementOf(types:HELD, "CNV-1"), "HELD", "being converted");
     test:assertEquals(settlementOf(types:PAID, "CNV-1"), "PAID");
     test:assertEquals(settlementOf(()), "ACTION_REQUIRED");
+    test:assertTrue(isEarlierPoints("CNV-EARLIER-0192"), "converted by the catch-up");
+    test:assertTrue(isEarlierPoints("EXP-EARLIER"), "closed by the catch-up");
+    test:assertEquals(settlementOf(types:HELD, "EXP-EARLIER"), "EXPIRED");
+    test:assertFalse(isEarlierPoints("CNV-0192") || isEarlierPoints("EXP-2026-11") || isEarlierPoints(()));
 }
 
 // Activity's "Post" column showed "—" for an own post: the row now carries the post on LinkedIn.

@@ -29,7 +29,7 @@ import ballerina/time;
 
 final time:Utc COINS_T0 = [1796090400, 0];
 
-// One employee with 230 HELD points and a wallet; records what the conversion wrote.
+// One employee with 230 HELD points and a wallet, after the catch-up's window; records what the conversion wrote.
 isolated class OneEmployeeRepo {
     *scoring:CoinRepository;
 
@@ -71,6 +71,16 @@ isolated class OneEmployeeRepo {
         self.note("expire " + month.period);
         return 0;
     }
+
+    // The cutover is already recorded (an earlier month), so this run is a plain month.
+    public isolated function openCatchUp(time:Utc coversBefore, time:Utc now) returns scoring:CatchUp|error =>
+        {id: "run-catch-up", coversBefore: [0, 0]};
+
+    public isolated function catchUpCandidates(time:Utc before, time:Utc? verifiedSince)
+            returns scoring:CoinCandidate[]|error => [];
+
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided, time:Utc now)
+            returns int|error => 0;
 
     public isolated function committedCoins(string runId) returns decimal|error => 0;
 

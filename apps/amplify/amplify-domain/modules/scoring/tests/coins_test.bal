@@ -56,6 +56,10 @@ isolated class FakeCoinRepo {
     private map<string> runs = {};
     private map<string> runStatus = {};
     private map<CoinWallet> wallets = {};
+    // The carry_out of each employee's last paid block-rule conversion (before the monthly rule)
+    private map<int> oldCarry = {};
+    // The recorded cutover month (`YYYY-MM`), once a run decided a month
+    private string? cutover = ();
     private int seq = 0;
     private boolean failMarkSent = false;
     private boolean failBegin = false;
@@ -67,6 +71,18 @@ isolated class FakeCoinRepo {
             string reference = string `ADJ-${employeeId}-${self.seq}`;
             self.ledger[reference] = {reference, employeeId, month, points, status, coinReference: (), seq: self.seq};
             return reference;
+        }
+    }
+
+    isolated function addOldCarry(string employeeId, int points) {
+        lock {
+            self.oldCarry[employeeId] = points;
+        }
+    }
+
+    isolated function cutoverMonth() returns string? {
+        lock {
+            return self.cutover;
         }
     }
 
@@ -195,13 +211,107 @@ isolated class FakeCoinRepo {
         }
     }
 
+    public isolated function openCatchUp(time:Utc coversBefore, time:Utc now) returns CatchUp|error {
+        string month = time:utcToString(coversBefore).substring(0, 7);
+        lock {
+            if self.cutover is () {
+                self.cutover = month;
+                self.runs[CATCH_UP_PERIOD] = "run-" + CATCH_UP_PERIOD;
+                self.runStatus["run-" + CATCH_UP_PERIOD] = "RUNNING";
+            }
+            string recorded = <string>self.cutover;
+            time:Utc covers = check time:utcFromString(recorded + "-01T00:00:00Z");
+            return {id: "run-" + CATCH_UP_PERIOD, coversBefore: covers};
+        }
+    }
+
+    public isolated function catchUpCandidates(time:Utc before, time:Utc? verifiedSince) returns CoinCandidate[]|error {
+        string first = time:utcToString(before).substring(0, 7);
+        lock {
+            map<CoinCandidate> byEmp = {};
+            string[] arrival = [];
+            FakeRow[] rows = self.ledger.toArray();
+            rows = rows.sort("ascending", isolated function(FakeRow r) returns int => r.seq);
+            foreach FakeRow r in rows {
+                if r.month >= first || r.status != types:HELD || r.coinReference !is () {
+                    continue;
+                }
+                CoinCandidate? c = byEmp[r.employeeId];
+                if c is () {
+                    byEmp[r.employeeId] = {employeeId: r.employeeId, carryIn: 0, rows: [{reference: r.reference,
+                        points: r.points}], walletAddress: ()};
+                    arrival.push(r.employeeId);
+                } else {
+                    c.rows.push({reference: r.reference, points: r.points});
+                }
+            }
+            string[] carryOnly = [];
+            foreach [string, int] [e, carry] in self.oldCarry.entries() {
+                CoinCandidate? c = byEmp[e];
+                if c is CoinCandidate {
+                    c.carryIn = carry;
+                } else {
+                    byEmp[e] = {employeeId: e, carryIn: carry, rows: [], walletAddress: ()};
+                    carryOnly.push(e);
+                }
+            }
+            foreach CoinWallet w in self.wallets {
+                CoinCandidate? c = byEmp[w.employeeId];
+                if c is CoinCandidate {
+                    c.walletAddress = w.walletAddress;
+                }
+            }
+            CoinCandidate[] out = [];
+            foreach string id in [...carryOnly, ...arrival] {
+                out.push(<CoinCandidate>byEmp[id]);
+            }
+            return out.clone();
+        }
+    }
+
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecidedIn, time:Utc nowIn)
+            returns int|error {
+        string first = time:utcToString(before).substring(0, 7);
+        map<boolean> keep = check self.unsettled(runId, undecidedIn, nowIn);
+        lock {
+            int n = 0;
+            foreach FakeRow r in self.ledger {
+                if r.month < first && r.status != types:PAID && r.coinReference is () && !keep.hasKey(r.employeeId) {
+                    r.coinReference = EXPIRED_EARLIER;
+                    n += 1;
+                }
+            }
+            return n;
+        }
+    }
+
+    isolated function unsettled(string runId, string[] undecidedIn, time:Utc nowIn) returns map<boolean>|error {
+        final string[] & readonly undecided = undecidedIn.cloneReadOnly();
+        final time:Utc & readonly now = nowIn.cloneReadOnly();
+        lock {
+            map<boolean> keep = {};
+            foreach string e in undecided {
+                keep[e] = true;
+            }
+            foreach FakeIssue i in self.issueRows {
+                time:Utc? next = i.nextAttemptAt;
+                if (i.runId == runId && i.status != COIN_SENT) || i.status == COIN_PENDING || i.status == COIN_UNKNOWN
+                        || (i.status == COIN_FAILED && next is time:Utc && types:isBefore(now, next)) {
+                    keep[i.employeeId] = true;
+                }
+            }
+            return keep.clone();
+        }
+    }
+
     public isolated function expireBefore(time:Utc before, time:Utc now) returns int|error {
         string first = time:utcToString(before).substring(0, 7);
         lock {
             int n = 0;
             foreach FakeRow r in self.ledger {
                 if r.month < first && r.status != types:PAID && r.coinReference is () {
-                    r.coinReference = EXPIRED_PREFIX + r.month;
+                    string? c = self.cutover;
+                    r.coinReference = c is string && r.month < c ? EXPIRED_EARLIER : EXPIRED_PREFIX + r.month;
                     n += 1;
                 }
             }
@@ -292,7 +402,7 @@ isolated class FakeCoinRepo {
                 issue.attempts += 1;
             } else {
                 issue = {id: "issue-" + self.seq.toString(), runId, employeeId: plan.employeeId, pointsIn: 0,
-                    carryIn: 0, coins: 0, carryOut: 0, walletAddress: (), reference: newCoinReference(),
+                    carryIn: 0, coins: 0, carryOut: 0, walletAddress: (), reference: newIssueReference(plan.rule),
                     transferReference: (), status: COIN_PENDING, attempts: 1, lastErrorCode: (), nextAttemptAt: (),
                     attemptedAt: (), seq: self.seq};
                 self.issueRows[issue.id] = issue;
@@ -823,6 +933,71 @@ function aMonthAtTheThresholdConvertsInFullAndTheRestOfTheMonthCloses() returns 
     test:assertEquals(repo.issueOf("alice", "2026-12"), (), "no carry from November tops December up");
     test:assertEquals(repo.row(december).coinReference, "EXP-2026-12");
     test:assertEquals((<CoinIssue>repo.issueOf("bob", "2026-12")).coins, 20d);
+}
+
+@test:Config
+function theFirstRunCatchesUpEarlierPointsOnceThenMonthsFollow() returns error? {
+    FakeCoinRepo repo = new;
+    foreach string e in ["alice", "bob", "carol", "dave", "erin"] {
+        repo.addWallet(e, "0x" + e);
+    }
+    // Before the first month the rule decides (November): phase 1 and October.
+    string a1 = repo.addRow("alice", 80, month = "2026-10");
+    string a2 = repo.addRow("alice", 40, month = "2026-09");
+    string b1 = repo.addRow("bob", 60, month = "2026-10");
+    string c1 = repo.addRow("carol", 80, month = "2026-10");
+    repo.addOldCarry("carol", 30);
+    string d1 = repo.addRow("dave", 150);
+    FakeCoins svc = new;
+
+    CoinRunReport r = check convertCoins(repo, svc, ON, {}, DEC1);
+    test:assertEquals(repo.cutoverMonth(), NOV, "the first decided month is recorded as the cutover");
+    test:assertTrue(r.catchUp);
+    test:assertEquals([r.status, r.catchUpSent, r.sent], [RUN_DONE, 2, 3]);
+    CoinIssue alice = <CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD);
+    test:assertEquals([alice.pointsIn, alice.carryIn, alice.coins], [120, 0, 12d], "120 earlier points: all of them");
+    test:assertTrue(alice.reference.startsWith(CATCH_UP_REFERENCE_PREFIX));
+    test:assertEquals([repo.row(a1).status, repo.row(a2).status], [types:PAID, types:PAID]);
+    CoinIssue carol = <CoinIssue>repo.issueOf("carol", CATCH_UP_PERIOD);
+    test:assertEquals([carol.pointsIn, carol.carryIn, carol.coins], [80, 30, 11d], "the old carry counts in");
+    test:assertEquals(repo.issueOf("bob", CATCH_UP_PERIOD), (), "60 earlier points are under the target");
+    test:assertEquals(repo.row(b1).coinReference, EXPIRED_EARLIER, "so they close");
+    test:assertEquals((<CoinIssue>repo.issueOf("dave", NOV)).coins, 15d, "November follows the monthly rule");
+    test:assertEquals(repo.row(d1).status, types:PAID);
+    test:assertEquals(repo.row(c1).status, types:PAID);
+
+    // A rerun in the same window pays nobody twice; a late earlier row of a paid person closes.
+    string late = repo.addRow("alice", 300, month = "2026-10");
+    CoinRunReport again = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals([again.catchUp, again.catchUpSent, again.sent], [true, 0, 0]);
+    test:assertEquals(svc.transfers().length(), 3);
+    test:assertEquals(repo.row(late).coinReference, EXPIRED_EARLIER);
+
+    // January decides December: no catch-up any more, whatever earlier points still show up.
+    string afterWindow = repo.addRow("erin", 500, month = "2026-10");
+    _ = repo.addRow("erin", 120, month = "2026-12");
+    time:Utc jan1 = check time:utcFromString("2027-01-01T02:00:00Z");
+    CoinRunReport jan = check convertCoins(repo, svc, ON, {}, jan1);
+    test:assertEquals([jan.period, jan.catchUp, jan.catchUpSent], ["2026-12", false, 0]);
+    test:assertEquals(repo.row(afterWindow).coinReference, EXPIRED_EARLIER, "the catch-up ran once");
+    test:assertEquals((<CoinIssue>repo.issueOf("erin", "2026-12")).coins, 12d);
+    test:assertEquals(repo.cutoverMonth(), NOV, "the cutover never moves");
+}
+
+@test:Config
+function aRefusedCatchUpStopsBeforeTheMonth() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("e1", "0xa");
+    _ = repo.addRow("e1", 200, month = "2026-10");
+    string nov = repo.addRow("e1", 200);
+    FakeCoins svc = new;
+    svc.setBalance("10");
+    CoinRunReport r = check convertCoins(repo, svc, ON, {}, DEC1);
+    test:assertEquals([r.status, r.stopReason], [RUN_STOPPED, STOP_INSUFFICIENT_BALANCE]);
+    test:assertEquals(repo.row(nov).coinReference, (), "the month waits for the catch-up");
+    svc.setBalance("1000");
+    CoinRunReport ok = check convertCoins(repo, svc, ON, {}, later(60));
+    test:assertEquals([ok.status, ok.catchUpSent, ok.sent], [RUN_DONE, 1, 2]);
 }
 
 @test:Config
