@@ -92,7 +92,8 @@ service / on communityListener {
             return <http:Unauthorized>{body: {status: 401}};
         }
         string queryType = req.getQueryParamValue("queryType") ?: "";
-        return {elements: [{count: queryType == "IMPRESSION" ? 1200 : 640,
+        map<int> counts = {IMPRESSION: 1200, MEMBERS_REACHED: 640, REACTION: 42, COMMENT: 7, RESHARE: 3};
+        return {elements: [{count: counts[queryType] ?: 0,
             metricType: {"com.linkedin.adsexternalapi.memberanalytics.v1.CreatorPostAnalyticsMetricTypeV1": queryType},
             targetEntity: {share: "urn:li:share:7"}}]};
     }

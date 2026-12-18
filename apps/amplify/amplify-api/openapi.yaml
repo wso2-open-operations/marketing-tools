@@ -1321,7 +1321,7 @@ paths:
       tags: [S6 Dashboards]
       operationId: getDashboardExport
       x-access: CAN_EXPORT
-      description: "The raw rows behind every board for a date range as a CSV download (UTC days, both ends inclusive, at most 366 days). One row per engagement, share attempt, points ledger row, campaign opened and connection made, in one set of columns told apart by record_type. Columns: record_type, occurred_at, campaign_id, campaign_title, category, is_priority, employee_id, employee_name, employee_email, action, status, points, detail, location (the employee's work location from the people directory, empty when unknown), reactions and comments (CAMPAIGN rows: on the campaign post), reach (members reached, approximate: an in-app share's latest reading on ENGAGEMENT rows, the campaign's reposts summed on CAMPAIGN rows). Not cached."
+      description: "The raw rows behind every board for a date range as a CSV download (UTC days, both ends inclusive, at most 366 days). One row per engagement, share attempt, points ledger row, campaign opened and connection made, in one set of columns told apart by record_type. Columns: record_type, occurred_at, campaign_id, campaign_title, category, is_priority, employee_id, employee_name, employee_email, action, status, points, detail, location (the employee's work location from the people directory, empty when unknown), reactions and comments (CAMPAIGN rows: on the campaign post), reach (members reached, approximate: an in-app share's latest reading on ENGAGEMENT rows, the campaign's reposts summed on CAMPAIGN rows), post_reactions, post_comments and post_reshares (LinkedIn's totals on the employee's post, approximate like reach: an in-app share's or own post's latest reading on ENGAGEMENT rows, the campaign's reposts summed on CAMPAIGN rows). Not cached."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {name: from, in: query, required: true, schema: {type: string, format: date}}
@@ -2315,11 +2315,23 @@ components:
         ownPostUrl: {type: string, nullable: true, description: "History rows of OWN_POST only: the employee's own post on LinkedIn (absent on other rows; null when no valid post id was recorded)"}
         reversedBy: {type: string, nullable: true, description: "History rows only: the reference of the row that reversed this one"}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED], description: "History rows only: HELD counts toward the next Coins, PAID became Coins, ACTION_REQUIRED waits for the PO team"}
+        shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
+    ShareMetrics:
+      type: object
+      required: [impressions, membersReached, reactions, comments, reshares, measuredOn]
+      description: "History rows only, for the owner and the PO team (#2673): LinkedIn's latest totals on the employee's own post behind the row (their repost, share or own post), from member post analytics when they connected Reach. Absent when the post has no reading. Totals only, never who reacted or commented; no points depend on them"
+      properties:
+        impressions: {type: integer}
+        membersReached: {type: integer}
+        reactions: {type: integer}
+        comments: {type: integer}
+        reshares: {type: integer}
+        measuredOn: {type: string, format: date, description: "UTC day of the reading (YYYY-MM-DD)"}
 
     HistoryItem:
       type: object
       description: >-
-        One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`,
+        One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`, `shareMetrics`,
         `settlement`). `kind: COIN_CONVERSION` is one Coins conversion (ADR-048): `points` converted (whole blocks x
         block points) became `coins`, dated when sent (else when attempted); the ledger rows it paid carry its
         `reference` as `coinReference`.
@@ -2346,6 +2358,7 @@ components:
         campaignTitle: {type: string, nullable: true}
         reversedBy: {type: string, nullable: true}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED]}
+        shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
         coins: {type: number, description: "COIN_CONVERSION only: Coins sent (at most 2 decimal places, e.g. 0.37)"}
         conversionStatus: {type: string, enum: [SENT, IN_PROGRESS], description: "COIN_CONVERSION only: SENT, or IN_PROGRESS while the transfer is not confirmed"}
         transferReference: {type: string, nullable: true, description: "COIN_CONVERSION only: the WSO2 Coins transfer reference (SENT); null for teammates"}
@@ -2642,12 +2655,15 @@ components:
         announcement: {$ref: "#/components/schemas/DashboardAnnouncement"}
     DashboardReach:
       type: object
-      required: [impressions, membersReached, measuredReposts, approximate]
-      description: "Reach of the employees' reposts from LinkedIn's member post analytics, latest reading of each. Approximate: only reposts of employees who connected Reach are measured, and a member reached by two reposts counts twice"
+      required: [impressions, membersReached, measuredReposts, reactions, comments, reshares, approximate]
+      description: "Reach of the employees' reposts (and, in the month totals, own posts) from LinkedIn's member post analytics, latest reading of each. Approximate: only posts of employees who connected Reach are measured, and a member reached by two reposts counts twice"
       properties:
         impressions: {type: integer}
         membersReached: {type: integer}
         measuredReposts: {type: integer}
+        reactions: {type: integer, description: "LinkedIn's reaction totals on the measured posts, summed (#2673). Not the campaign's own reactions"}
+        comments: {type: integer, description: "LinkedIn's comment totals on the measured posts, summed"}
+        reshares: {type: integer, description: "LinkedIn's reshare totals of the measured posts, summed"}
         approximate: {type: boolean, enum: [true]}
     DashboardOperations:
       type: object

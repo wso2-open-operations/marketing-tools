@@ -37,7 +37,7 @@ File: `modules/linkedin/community.bal`.
 File: `modules/linkedin/analytics.bal` (#1781).
 
 - `MemberAnalyticsPort`: `memberAuthorizationUrl(state, redirectUri)` (scope `REACH_SCOPES` only: `r_member_postAnalytics`), `exchangeMemberCode(code, redirectUri)`, `refresh`, `revokeToken`, `memberPostMetric(token, postUrn, metric)`. `CommunityAdapter` satisfies it (the same Community Management app); the redirect is passed in, because Reach returns to the member callback page, not the page connection's.
-- `memberPostMetric` calls `GET /rest/memberCreatorPostAnalytics?q=entity&entity=(share:{urn})` (or `(ugc:{urn})`) `&queryType={IMPRESSION|MEMBERS_REACHED}&aggregation=TOTAL` and returns the sum of the elements' `count`. Another URN kind is `REJECTED` without a call.
+- `memberPostMetric` calls `GET /rest/memberCreatorPostAnalytics?q=entity&entity=(share:{urn})` (or `(ugc:{urn})`) `&queryType={IMPRESSION|MEMBERS_REACHED|REACTION|COMMENT|RESHARE}&aggregation=TOTAL` and returns the sum of the elements' `count`. Another URN kind is `REJECTED` without a call.
 
 ## ID-token validator
 

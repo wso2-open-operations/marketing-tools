@@ -28,6 +28,7 @@ import amplify_domain.connection;
 import amplify_domain.external_sharing;
 import amplify_domain.identity;
 import amplify_domain.recognition;
+import amplify_domain.reporting;
 import amplify_domain.scoring;
 import amplify_domain.sharing;
 import amplify_domain.store;
@@ -425,11 +426,13 @@ isolated function history(auth:Principal p, string? correlationId, string employ
         map<string> reversals = full ? check reversalsAmong(from types:LedgerEntry e in entries select e.reference) : {};
         map<string> titles = check campaignTitles(campaignIdsOf(entries));
         map<string> ownPostUrns = check ownPostUrnsOf(ownPostEngagementIds(entries));
+        // LinkedIn's totals on the person's post (#2673): the owner's and the PO team's, like settlement.
+        map<reporting:PostMetrics> metrics = full ? check postMetricsOf(engagementIdsOf(entries)) : {};
         json[] items = [];
         foreach scoring:TimelineEntry t in result.items {
             if t is types:LedgerEntry {
                 items.push(historyItem(adjuster ? ledgerDto(t).toJson() : own ? ledgerDtoForSelf(t)
-                    : ledgerDtoForTeammate(t), t, reversals, titles, full, ownPostUrns));
+                    : ledgerDtoForTeammate(t), t, reversals, titles, full, ownPostUrns, metrics));
             } else {
                 items.push(conversionItem(t, full));
             }
@@ -754,6 +757,21 @@ isolated function ownPostEngagementIds(types:LedgerEntry[] rows) returns string[
     return ids;
 }
 
+# The engagements a page of ledger rows came from (`source_type` ENGAGEMENT: reposts, shares, own posts).
+#
+# + rows - Ledger rows
+# + return - Engagement ids, each once
+isolated function engagementIdsOf(types:LedgerEntry[] rows) returns string[] {
+    string[] ids = [];
+    foreach types:LedgerEntry e in rows {
+        string? id = e.sourceId;
+        if e.sourceType == types:ENGAGEMENT && id is string && ids.indexOf(id) is () {
+            ids.push(id);
+        }
+    }
+    return ids;
+}
+
 # Distinct campaign ids of a page of ledger rows.
 #
 # + rows - Ledger rows
@@ -779,9 +797,10 @@ isolated function campaignIdsOf(types:LedgerEntry[] rows) returns string[] {
 # + titles - Campaign id -> title
 # + full - Whether the caller is the owner or the PO team (settlement and reversals are theirs only)
 # + ownPostUrns - Engagement id -> LinkedIn post, for `OWN_POST` rows (`ownPostUrl`)
+# + metrics - Engagement id -> the post's latest LinkedIn analytics reading (`shareMetrics`, owner and PO team only)
 # + return - The row
 isolated function historyItem(json base, types:LedgerEntry e, map<string> reversals, map<string> titles,
-        boolean full = true, map<string> ownPostUrns = {}) returns json {
+        boolean full = true, map<string> ownPostUrns = {}, map<reporting:PostMetrics> metrics = {}) returns json {
     map<json> row = <map<json>>base;
     string? campaignId = e.campaignId;
     row["campaignTitle"] = campaignId is string ? titles[campaignId] : ();
@@ -793,6 +812,10 @@ isolated function historyItem(json base, types:LedgerEntry e, map<string> revers
     if full {
         row["reversedBy"] = reversals[e.reference];
         row["settlement"] = settlementOf(e.status);
+        reporting:PostMetrics? m = e.sourceType == types:ENGAGEMENT && sourceId is string ? metrics[sourceId] : ();
+        if m is reporting:PostMetrics {
+            row["shareMetrics"] = m.toJson();
+        }
     }
     return row;
 }

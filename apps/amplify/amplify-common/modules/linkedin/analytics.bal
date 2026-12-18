@@ -30,8 +30,17 @@ public const IMPRESSION = "IMPRESSION";
 # Unique members the post reached (LinkedIn supports it with `TOTAL` aggregation only).
 public const MEMBERS_REACHED = "MEMBERS_REACHED";
 
-# The post metrics Amplify reads.
-public type AnalyticsMetric IMPRESSION|MEMBERS_REACHED;
+# Reactions (likes and the other reaction types) on the post.
+public const REACTION = "REACTION";
+
+# Comments on the post.
+public const COMMENT = "COMMENT";
+
+# Reshares (reposts) of the post.
+public const RESHARE = "RESHARE";
+
+# The post metrics Amplify reads. Only totals: LinkedIn never says who reacted, commented or reshared.
+public type AnalyticsMetric IMPRESSION|MEMBERS_REACHED|REACTION|COMMENT|RESHARE;
 
 # Port for an employee's Reach connection and their post analytics. Structural: `CommunityAdapter` satisfies it,
 # tests plug in fakes.

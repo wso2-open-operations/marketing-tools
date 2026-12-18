@@ -140,6 +140,16 @@ isolated function ownPostUrnsOf(string[] engagementIds) returns map<string>|erro
     }
 }
 
+# The latest LinkedIn analytics reading of each of these engagements' posts (history's `shareMetrics` block, #2673).
+#
+# + engagementIds - Engagement ids
+# + return - Engagement id -> reading, only for those with one, or an error
+isolated function postMetricsOf(string[] engagementIds) returns map<reporting:PostMetrics>|error {
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check reporting:postMetricsOf(check db(), engagementIds);
+    }
+}
+
 isolated function personOwnPosts(string employeeId) returns reporting:PersonOwnPost[]|error {
     retry<resilience:TransientDbRetry> (dbReadRetries) {
         return check reporting:personOwnPosts(check db(), employeeId);
