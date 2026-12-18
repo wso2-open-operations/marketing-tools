@@ -15,10 +15,11 @@
 // under the License.
 
 
-// Post reach (#1781): the impressions and members reached of the employees' own in-app shares, read with each
-// employee's Reach token and kept as the latest value per post per UTC day (`sharing_engagement_metric`). The rules
+// Post reach (#1781): the impressions, members reached, reactions, comments and reshares (#2673) of the employees' own
+// in-app shares and own posts, read with each employee's Reach token and kept as the latest value per post per UTC day
+// (`sharing_engagement_metric`). LinkedIn gives totals only, never who reacted; no points depend on them. The rules
 // live here; amplify-jobs adapts the LinkedIn analytics port and the Reach tokens to `ReachReader`. Calls count against
-// the same daily Community Management budget as the engagement sync (`sharing_api_usage`), two per post.
+// the same daily Community Management budget as the engagement sync (`sharing_api_usage`), five per post.
 
 import amplify_common.types;
 import amplify_domain.store;
@@ -26,10 +27,10 @@ import amplify_domain.store;
 import ballerina/time;
 import ballerinax/postgresql;
 
-# Calls one reading takes (impressions, members reached).
-public const int CALLS_PER_READING = 2;
+# Calls one reading takes (impressions, members reached, reactions, comments, reshares).
+public const int CALLS_PER_READING = 5;
 
-# An in-app share to measure: the employee's own post.
+# An in-app share or own post to measure: the employee's own post on LinkedIn.
 public type ReachTarget record {|
     # `sharing_engagement.id`
     string engagementId;
@@ -45,6 +46,12 @@ public type ReachReading record {|
     int impressions;
     # Unique members it reached
     int membersReached;
+    # Reactions on it (totals only)
+    int reactions = 0;
+    # Comments on it
+    int comments = 0;
+    # Reshares of it
+    int reshares = 0;
 |};
 
 # Why one post or employee is skipped without stopping the run: `NO_TOKEN` (the employee's Reach connection can't be
@@ -53,7 +60,7 @@ public type ReachSkip "NO_TOKEN"|"NOT_READABLE";
 
 # Reads one post's metrics with the employee's Reach token (amplify-jobs adapts LinkedIn).
 public type ReachReader isolated object {
-    # Reads a post's lifetime impressions and members reached.
+    # Reads a post's lifetime impressions, members reached, reactions, comments and reshares.
     #
     # + target - The share
     # + return - The reading, a skip, or a `SourceError` that stops the run (rate limit, LinkedIn down)
@@ -181,7 +188,7 @@ public isolated class PgReachRepository {
         self.db = db;
     }
 
-    # In-app shares (repost kinds, not deleted, with the employee's post URN) since a time by these employees, without
+    # In-app shares and own posts (not deleted, with the employee's post URN) since a time by these employees, without
     # a reading on `today`, oldest first.
     #
     # + employeeIds - Employees with a Reach connection
@@ -198,7 +205,7 @@ public isolated class PgReachRepository {
             SELECT e.id::text AS id, e.employee_id, e.activity_urn
             FROM sharing_engagement e
             WHERE e.origin = 'IN_APP' AND e.deleted_at IS NULL AND e.activity_urn IS NOT NULL
-              AND e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')
+              AND e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY', 'OWN_POST')
               AND e.occurred_at >= CAST(${store:ts(since)} AS timestamptz)
               AND e.employee_id = ANY(CAST(${ids} AS text[]))
               AND NOT EXISTS (SELECT 1 FROM sharing_engagement_metric m
@@ -218,12 +225,13 @@ public isolated class PgReachRepository {
         string day = time:utcToString(now).substring(0, 10);
         _ = check self.db->execute(`
             INSERT INTO sharing_engagement_metric (engagement_id, captured_on, provider_api, post_urn, impressions,
-                                                   members_reached, fetched_at)
+                                                   members_reached, reactions, comments, reshares, fetched_at)
             VALUES (CAST(${target.engagementId} AS uuid), CAST(${day} AS date), ${types:COMMUNITY_MANAGEMENT},
-                    ${target.postUrn}, ${reading.impressions}, ${reading.membersReached},
-                    CAST(${store:ts(now)} AS timestamptz))
+                    ${target.postUrn}, ${reading.impressions}, ${reading.membersReached}, ${reading.reactions},
+                    ${reading.comments}, ${reading.reshares}, CAST(${store:ts(now)} AS timestamptz))
             ON CONFLICT (engagement_id, captured_on)
             DO UPDATE SET impressions = EXCLUDED.impressions, members_reached = EXCLUDED.members_reached,
+                          reactions = EXCLUDED.reactions, comments = EXCLUDED.comments, reshares = EXCLUDED.reshares,
                           post_urn = EXCLUDED.post_urn, fetched_at = EXCLUDED.fetched_at`);
     }
 }

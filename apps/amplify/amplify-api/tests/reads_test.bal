@@ -19,6 +19,7 @@
 // `jsonBody` encoding of every large read (M11b), the PO dashboard cache, list validation, `/ready`.
 
 import amplify_common.types;
+import amplify_domain.reporting;
 import amplify_domain.scoring;
 import amplify_domain.store;
 
@@ -698,6 +699,22 @@ function testReviewItemsAndHistoryRowsCarryWhatTheScreensShow() {
     test:assertEquals(heldRow["settlement"], "HELD");
     test:assertEquals(heldRow["campaignTitle"], ());
     test:assertEquals(campaignIdsOf([paid, paid, held]), ["camp-1"], "each campaign once");
+
+    types:LedgerEntry measured = paid.clone();
+    measured.reference = "R3";
+    measured.sourceId = "eng-9";
+    reporting:PostMetrics reading = {impressions: 10, membersReached: 8, reactions: 4, comments: 1, reshares: 0,
+        measuredOn: "2026-12-18"};
+    map<json> measuredRow = <map<json>>historyItem({reference: "R3"}, measured, {}, {}, true, {}, {"eng-9": reading});
+    test:assertEquals(measuredRow["post"], reading.toJson());
+    map<json> teammateRow = <map<json>>historyItem({reference: "R3"}, measured, {}, {}, false, {}, {"eng-9": reading});
+    test:assertFalse(teammateRow.hasKey("post"), "the counts are the owner's and the PO team's");
+    types:LedgerEntry adjustment = measured.clone();
+    adjustment.sourceType = types:ADJUSTMENT;
+    test:assertFalse((<map<json>>historyItem({}, adjustment, {}, {}, true, {}, {"eng-9": reading})).hasKey("post"),
+            "only rows that came from an engagement");
+    test:assertEquals(engagementIdsOf([measured, measured, held, adjustment]), ["eng-9"],
+            "engagement rows only, each once");
 }
 
 @test:Config
@@ -806,4 +823,7 @@ function testAnOwnPostHistoryRowLinksToThePost() returns error? {
     test:assertEquals(own["action"], "OWN_POST");
     test:assertEquals(own["ownPostUrl"], "https://www.linkedin.com/feed/update/urn:li:ugcPost:7400000000000000002");
     test:assertFalse((<map<json>>items[1]).hasKey("ownPostUrl"), "other rows carry no ownPostUrl");
+    test:assertEquals(own["post"], {impressions: 800, membersReached: 500, reactions: 42, comments: 7, reshares: 3,
+        measuredOn: "2026-12-17"}, "LinkedIn's totals on the own post (#2673)");
+    test:assertFalse((<map<json>>items[1]).hasKey("post"), "no reading, no post block");
 }

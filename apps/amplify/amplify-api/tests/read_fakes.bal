@@ -745,7 +745,10 @@ isolated function dashPost(string id, string title, string cat, boolean priority
     comments: id == "p-launch" ? 2 : 0,
     impressions: id == "p-launch" ? 5000 : 0,
     membersReached: id == "p-launch" ? 1800 : 0,
-    measuredReposts: id == "p-launch" ? 4 : 0
+    measuredReposts: id == "p-launch" ? 4 : 0,
+    postReactions: id == "p-launch" ? 60 : 0,
+    postComments: id == "p-launch" ? 12 : 0,
+    postReshares: id == "p-launch" ? 5 : 0
 };
 
 isolated Snapshot? fakeSnapshot = ();
@@ -776,7 +779,8 @@ isolated function fixedSnapshot() returns Snapshot => {
     },
     shares: {queued: 1, published: 57, failed: 3, failedByReason: {NEEDS_RECONNECT: 2, PROVIDER_REJECTED: 1, RETRIES_EXHAUSTED: 0}},
     cards: {total: 3, sent: 2, queued: 1, failed: 0, retrying: 1},
-    engagementThisMonth: {reactions: 11, comments: 3, impressions: 9000, membersReached: 3100, measuredReposts: 6},
+    engagementThisMonth: {reactions: 11, comments: 3, impressions: 9000, membersReached: 3100, measuredReposts: 6,
+        postReactions: 140, postComments: 25, postReshares: 9},
     reachConsenting: 12
 };
 
@@ -876,6 +880,14 @@ isolated function mockPersonOwnPosts(string employeeId) returns reporting:Person
 isolated function mockOwnPostUrnsOf(string[] engagementIds) returns map<string>|error {
     check dbGate();
     return engagementIds.indexOf("eng-own-1") is () ? {} : {"eng-own-1": "urn:li:ugcPost:7400000000000000002"};
+}
+
+@test:Mock {functionName: "postMetricsOf"}
+isolated function mockPostMetricsOf(string[] engagementIds) returns map<reporting:PostMetrics>|error {
+    check dbGate();
+    return engagementIds.indexOf("eng-own-1") is () ? {}
+        : {"eng-own-1": {impressions: 800, membersReached: 500, reactions: 42, comments: 7, reshares: 3,
+            measuredOn: "2026-12-17"}};
 }
 
 @test:Mock {functionName: "personPosts"}
