@@ -1087,6 +1087,29 @@ paths:
         "400": {$ref: "#/components/responses/Problem"}
         "401": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /leaderboard/team:
+    get:
+      tags: [S4 Recognition]
+      operationId: getTeamLeaderboard
+      x-access: EMPLOYEE
+      description: "One team's board for Celebrate, for a calendar month (default the current one, the 1st 00:00 UTC to the next 1st): the whole roster from the people directory with each member's points in that month, so the board starts from zero on the 1st. Without `team` it is the caller's own team. Another team (the opaque `key` from `/leaderboard/groups?by=TEAM`) needs `CAN_ADJUST_POINTS` or `CAN_ADMIN` (capability `leaderboard.team.read_any`), else 403 `TEAM_SCOPE`. `teamStatus` is `NO_TEAM` when the caller has no team and `UNAVAILABLE` when the people directory is not configured or never loaded. `Cache-Control: private, no-cache`."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: team, in: query, description: "Team key, default the caller's own", schema: {type: string, maxLength: 200}}
+        - {name: period, in: query, description: "YYYY-MM, default the current UTC month", schema: {type: string, pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"}}
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control: {schema: {type: string}, description: "private, no-cache"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TeamLeaderboard"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /leaderboard/top:
     get:
       tags: [S4 Recognition]
@@ -2451,6 +2474,30 @@ components:
                   companyRank: {type: integer, nullable: true, description: "Null without a standing row"}
                   houseName: {type: string, nullable: true, description: "The member's house from the people directory"}
                   isMe: {type: boolean}
+        teamStatus: {type: string, enum: [OK, NO_TEAM, UNAVAILABLE]}
+    TeamLeaderboard:
+      type: object
+      required: [period, team, teamName, businessUnit, headcount, activeCount, entries, teamStatus]
+      properties:
+        period: {type: string, description: "YYYY-MM"}
+        team: {type: string, nullable: true, description: "Team key; null unless teamStatus is OK"}
+        teamName: {type: string, nullable: true}
+        businessUnit: {type: string, nullable: true}
+        headcount: {type: integer}
+        activeCount: {type: integer, description: "Members with points in the month"}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [employeeId, displayName, email, points, teamRank, houseName, isMe]
+            properties:
+              employeeId: {type: string, nullable: true, description: "Null for a member nobody has recorded points for"}
+              displayName: {type: string, description: "The people directory's name, else Amplify's, else the email"}
+              email: {type: string}
+              points: {type: integer, description: "Points in the month"}
+              teamRank: {type: integer, description: "Dense rank within the team for the month; every zero-point member shares the last rank"}
+              houseName: {type: string, nullable: true}
+              isMe: {type: boolean}
         teamStatus: {type: string, enum: [OK, NO_TEAM, UNAVAILABLE]}
     PersonalStanding:
       type: object

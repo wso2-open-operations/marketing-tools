@@ -757,6 +757,23 @@ service http:InterceptableService / on apiListener {
             returns http:Response|ProblemResponse|error =>
         okJson(groupBoard(cid(ctx), period, 'by, bu, sort, dir));
 
+    # One team's board for Celebrate, this month by default: the caller's own team, or (PO team and admins) any
+    # team by its key.
+    #
+    # + ctx - Request context
+    # + team - Team key from `/leaderboard/groups`, default the caller's own
+    # + period - `YYYY-MM`, default the current UTC month
+    # + return - The board, or problem details
+    resource function get leaderboard/team(http:RequestContext ctx, string? team = (), string? period = ())
+            returns http:Response|ProblemResponse|error {
+        http:Response|ProblemResponse|error res = okJson(teamBoard(check principalOf(ctx), cid(ctx), team, period,
+                time:utcNow()));
+        if res is http:Response {
+            cacheable(res, LEADERBOARD_CACHE);
+        }
+        return res;
+    }
+
     # The Celebrate top three and the caller's own position. Company wide, for the scope in
     # `leaderboard.top_scope` (this calendar month by default). The monthly totals are shared by every caller
     # and kept for 2 hours.
