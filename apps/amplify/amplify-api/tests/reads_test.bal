@@ -19,11 +19,13 @@
 // `jsonBody` encoding of every large read (M11b), the PO dashboard cache, list validation, `/ready`.
 
 import amplify_common.types;
+import amplify_domain.reporting;
 import amplify_domain.scoring;
 import amplify_domain.store;
 
 import ballerina/http;
 import ballerina/test;
+import ballerina/time;
 
 function rvToken(string sub, string email = sub + "@wso2.com", string[] groups = []) returns string|error =>
     mint({sub, email, name: sub, groups});
@@ -698,6 +700,22 @@ function testReviewItemsAndHistoryRowsCarryWhatTheScreensShow() {
     test:assertEquals(heldRow["settlement"], "HELD");
     test:assertEquals(heldRow["campaignTitle"], ());
     test:assertEquals(campaignIdsOf([paid, paid, held]), ["camp-1"], "each campaign once");
+
+    types:LedgerEntry measured = paid.clone();
+    measured.reference = "R3";
+    measured.sourceId = "eng-9";
+    reporting:PostMetrics reading = {impressions: 10, membersReached: 8, reactions: 4, comments: 1, reshares: 0,
+        measuredOn: "2026-12-18"};
+    map<json> measuredRow = <map<json>>historyItem({reference: "R3"}, measured, {}, {}, true, {}, {"eng-9": reading});
+    test:assertEquals(measuredRow["shareMetrics"], reading.toJson());
+    map<json> teammateRow = <map<json>>historyItem({reference: "R3"}, measured, {}, {}, false, {}, {"eng-9": reading});
+    test:assertFalse(teammateRow.hasKey("shareMetrics"), "the counts are the owner's and the PO team's");
+    types:LedgerEntry adjustment = measured.clone();
+    adjustment.sourceType = types:ADJUSTMENT;
+    test:assertFalse((<map<json>>historyItem({}, adjustment, {}, {}, true, {}, {"eng-9": reading})).hasKey("shareMetrics"),
+            "only rows that came from an engagement");
+    test:assertEquals(engagementIdsOf([measured, measured, held, adjustment]), ["eng-9"],
+            "engagement rows only, each once");
 }
 
 @test:Config
@@ -806,4 +824,87 @@ function testAnOwnPostHistoryRowLinksToThePost() returns error? {
     test:assertEquals(own["action"], "OWN_POST");
     test:assertEquals(own["ownPostUrl"], "https://www.linkedin.com/feed/update/urn:li:ugcPost:7400000000000000002");
     test:assertFalse((<map<json>>items[1]).hasKey("ownPostUrl"), "other rows carry no ownPostUrl");
+    test:assertEquals(own["shareMetrics"], {impressions: 800, membersReached: 500, reactions: 42, comments: 7, reshares: 3,
+        measuredOn: "2026-12-17"}, "LinkedIn's totals on the own post (#2673)");
+    test:assertFalse((<map<json>>items[1]).hasKey("shareMetrics"), "no reading, no shareMetrics block");
+}
+
+// ---- /leaderboard/team (Celebrate team board, this month; the PO team and admins pick any team) ----------------
+
+function teamBoardAudits() returns store:AuditEntry[] {
+    store:AuditEntry[] all;
+    lock {
+        all = syncAudit.clone();
+    }
+    return from store:AuditEntry a in all where a.action == TEAM_BOARD_VIEWED select a;
+}
+
+@test:Config {groups: ["reads"]}
+function testTeamBoardIsThisMonthAndOwnTeamUnlessPoOrAdmin() returns error? {
+    clearSettings();
+    clearAudits();
+    setDirectory("ok");
+    string thisMonth = monthOf(time:utcNow());
+
+    http:Response own = check send("GET", "/leaderboard/team", (), check rvToken("rv-b"));
+    test:assertEquals(own.statusCode, 200);
+    check assertShape(own, "TeamLeaderboard");
+    check assertStandardJson(own);
+    test:assertEquals(header(own, "Cache-Control"), "private, no-cache");
+    json body = check own.getJsonPayload();
+    test:assertEquals(check body.period, thisMonth, "the current UTC month by default");
+    test:assertEquals(check body.teamStatus, "OK");
+    test:assertEquals(check body.team, "Water/Rivers/");
+    test:assertEquals(check body.teamName, "Rivers");
+    test:assertEquals(check body.businessUnit, "Water");
+    test:assertEquals(check body.headcount, 3);
+    json[] entries = <json[]>check body.entries;
+    test:assertEquals(entries.length(), 3, "the whole roster");
+    test:assertEquals(entries.filter(e => checkpanic e.isMe == true).map(e => checkpanic e.employeeId), ["rv-b"]);
+    test:assertEquals((check send("GET", "/leaderboard/team?team=Water%2FRivers%2F", (), check rvToken("rv-b"))).statusCode,
+            200, "naming your own team is fine");
+    test:assertEquals(check (check (check send("GET", "/leaderboard/team?period=2026-11", (), check rvToken("rv-b")))
+            .getJsonPayload()).period, "2026-11");
+
+    // Someone outside the directory has no team, and can't ask for another one without the grant.
+    json noTeam = check (check send("GET", "/leaderboard/team", (), check rvToken("lb-1"))).getJsonPayload();
+    test:assertEquals(check noTeam.teamStatus, "NO_TEAM");
+    test:assertEquals(check noTeam.entries, []);
+    _ = takeDenials();
+    http:Response other = check send("GET", "/leaderboard/team?team=Water%2FRivers%2F", (), check rvToken("lb-1"));
+    test:assertEquals(other.statusCode, 403);
+    test:assertEquals(check codeIn(other), "TEAM_SCOPE");
+    store:AuditEntry[] refused = takeDenials().filter(d => d.reason == "TEAM_SCOPE");
+    test:assertEquals(refused.length(), 1, "the refusal writes a DENIED audit row");
+    test:assertEquals(refused[0].outcome, "DENIED");
+    test:assertEquals(refused[0].entityId, "GET /leaderboard/team");
+
+    // The PO team and admins see any team by key; each such read is audited, your own team's is not.
+    test:assertEquals(teamBoardAudits().length(), 0, "own-team reads are not audited");
+    foreach string group in [PO_GROUP, ADMIN_GROUP] {
+        http:Response picked = check send("GET", "/leaderboard/team?team=Water%2FRivers%2F", (),
+                check rvToken("lb-1", groups = [group]));
+        test:assertEquals(picked.statusCode, 200, group);
+        json p = check picked.getJsonPayload();
+        test:assertEquals((<json[]>check p.entries).length(), 3, group);
+        test:assertEquals((<json[]>check p.entries).filter(e => checkpanic e.isMe == true).length(), 0, group);
+        test:assertEquals((check send("GET", "/leaderboard/team?team=Nope", (), check rvToken("lb-1", groups = [group])))
+                .statusCode, 404, group);
+    }
+    store:AuditEntry[] audits = teamBoardAudits();
+    test:assertEquals(audits.length(), 2, "one per PO / admin read of another team");
+    test:assertEquals(audits[0].entityId, "Water/Rivers/");
+
+    foreach string query in ["period=ALL", "period=2026-13", "period=2026-Q1", "team=" + "x".padEnd(201, "x")] {
+        http:Response bad = check send("GET", "/leaderboard/team?" + query, (), check rvToken("rv-b"));
+        test:assertEquals(bad.statusCode, 400, query);
+    }
+
+    // Directory down: your own board degrades to UNAVAILABLE; another team is still refused without the grant.
+    setDirectory("down");
+    json down = check (check send("GET", "/leaderboard/team", (), check rvToken("rv-a"))).getJsonPayload();
+    test:assertEquals(check down.teamStatus, "UNAVAILABLE");
+    test:assertEquals((check send("GET", "/leaderboard/team?team=Water%2FRivers%2F", (), check rvToken("lb-2"))).statusCode,
+            403);
+    setDirectory("ok");
 }

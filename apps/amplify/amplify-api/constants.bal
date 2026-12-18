@@ -67,6 +67,8 @@ const string VALIDATION_FAILED = "VALIDATION_FAILED";
 const string PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE";
 # Unknown resource, or one the caller may not see.
 const string NOT_FOUND = "NOT_FOUND";
+# An own post's `categoryCode` is not an active category (`GET /categories`) (422).
+const string INVALID_CATEGORY = "INVALID_CATEGORY";
 # Unexpected failure (details only in the log).
 const string INTERNAL_ERROR = "INTERNAL_ERROR";
 # Same `Idempotency-Key`, different request.

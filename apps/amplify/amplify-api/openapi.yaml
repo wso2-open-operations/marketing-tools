@@ -485,7 +485,7 @@ paths:
         with no review. The text must meet the PO team's rules (`own_post.min_length`, `own_post.required_text`,
         422 `POST_TEXT_*`), and at most `own_post.weekly_limit` own posts that didn't fail count in any 7 days
         (429 `WEEKLY_LIMIT_REACHED`). The same text while an earlier one still waits to be posted is a double click
-        (409 `DUPLICATE_ACTION`). A `#tag` becomes a LinkedIn hashtag. Tags (`@[name](amplify:person:<id>)`,
+        (409 `DUPLICATE_ACTION`). `categoryCode` says what the post is about (`GET /categories`; 422 `INVALID_CATEGORY` when it isn't active). A `#tag` becomes a LinkedIn hashtag. Tags (`@[name](amplify:person:<id>)`,
         `@[name](amplify:org)`, see `GET /mentions`) count as their names toward the lengths; at most `mention.max_per_post` (default 5; 422
         `TOO_MANY_MENTIONS`), each someone who allows tagging (422 `MENTION_NOT_ALLOWED`). The text is kept only
         until it is published. This replaces pasting a link to a post written elsewhere (`POST /external-shares`, retired).
@@ -1087,6 +1087,29 @@ paths:
         "400": {$ref: "#/components/responses/Problem"}
         "401": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /leaderboard/team:
+    get:
+      tags: [S4 Recognition]
+      operationId: getTeamLeaderboard
+      x-access: EMPLOYEE
+      description: "One team's board for Celebrate, for a calendar month (default the current one, the 1st 00:00 UTC to the next 1st): the whole roster from the people directory with each member's points in that month, so the board starts from zero on the 1st. Without `team` it is the caller's own team. Another team (the opaque `key` from `/leaderboard/groups?by=TEAM`) needs `CAN_ADJUST_POINTS` or `CAN_ADMIN` (capability `leaderboard.team.read_any`), else 403 `TEAM_SCOPE`. `teamStatus` is `NO_TEAM` when the caller has no team and `UNAVAILABLE` when the people directory is not configured or never loaded. `Cache-Control: private, no-cache`."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: team, in: query, description: "Team key from `GET /headcount` `teams[].key` (BU/department/sub-team, the roster the board lists), default the caller's own", schema: {type: string, maxLength: 200}}
+        - {name: period, in: query, description: "YYYY-MM, default the current UTC month", schema: {type: string, pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"}}
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control: {schema: {type: string}, description: "private, no-cache"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TeamLeaderboard"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /leaderboard/top:
     get:
       tags: [S4 Recognition]
@@ -1321,7 +1344,7 @@ paths:
       tags: [S6 Dashboards]
       operationId: getDashboardExport
       x-access: CAN_EXPORT
-      description: "The raw rows behind every board for a date range as a CSV download (UTC days, both ends inclusive, at most 366 days). One row per engagement, share attempt, points ledger row, campaign opened and connection made, in one set of columns told apart by record_type. Columns: record_type, occurred_at, campaign_id, campaign_title, category, is_priority, employee_id, employee_name, employee_email, action, status, points, detail, location (the employee's work location from the people directory, empty when unknown), reactions and comments (CAMPAIGN rows: on the campaign post), reach (members reached, approximate: an in-app share's latest reading on ENGAGEMENT rows, the campaign's reposts summed on CAMPAIGN rows). Not cached."
+      description: "The raw rows behind every board for a date range as a CSV download (UTC days, both ends inclusive, at most 366 days). One row per engagement, share attempt, points ledger row, campaign opened and connection made, in one set of columns told apart by record_type. Columns: record_type, occurred_at, campaign_id, campaign_title, category, is_priority, employee_id, employee_name, employee_email, action, status, points, detail, location (the employee's work location from the people directory, empty when unknown), reactions and comments (CAMPAIGN rows: on the campaign post), reach (members reached, approximate: an in-app share's latest reading on ENGAGEMENT rows, the campaign's reposts summed on CAMPAIGN rows), post_reactions, post_comments and post_reshares (LinkedIn's totals on the employee's post, approximate like reach: an in-app share's or own post's latest reading on ENGAGEMENT rows, the campaign's reposts summed on CAMPAIGN rows). Not cached."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {name: from, in: query, required: true, schema: {type: string, format: date}}
@@ -1787,7 +1810,7 @@ components:
             ALREADY_ANNOUNCED, ANNOUNCEMENT_NOT_QUEUED, COMMENTARY_NOT_OWN_WORDS, DAILY_LIMIT_REACHED, NOTE_TOO_LONG,
             POST_TEXT_REQUIRED, POST_TEXT_TOO_LONG, POST_TEXT_TOO_SHORT, POST_TEXT_MISSING_REQUIRED, WEEKLY_LIMIT_REACHED,
             NOT_PAGE_ADMIN, ALREADY_PAID, NO_WALLET, COINS_UNAVAILABLE, REACH_SCOPE_MISSING, INVALID_MONTH,
-            TOO_MANY_MENTIONS, MENTION_NOT_ALLOWED]
+            TOO_MANY_MENTIONS, MENTION_NOT_ALLOWED, INVALID_CATEGORY]
         detail: {type: string, nullable: true}
         correlationId: {type: string, nullable: true}
     CoinWallet:
@@ -2080,6 +2103,7 @@ components:
         photo:
           allOf: [{$ref: "#/components/schemas/OwnPostPhoto"}]
           description: "One photo, for clients that send a single one: the same as `photos` with one item. Not with `photos` (422 `INVALID_PHOTO`)"
+        categoryCode: {type: string, maxLength: 50, description: "What the post is about: the code of an active category (`GET /categories`, the PO team's campaign categories, e.g. company event or product). Optional until every client sends it; when sent it must be active (422 `INVALID_CATEGORY`)"}
     OwnPostPhoto:
       type: object
       additionalProperties: false
@@ -2108,6 +2132,7 @@ components:
         hasPhoto: {type: boolean, description: "It has a photo"}
         photoCount: {type: integer, minimum: 0, description: "How many photos it has"}
         photoRefused: {type: boolean, description: "LinkedIn refused it with its photo (the photo may have expired): post it again"}
+        categoryCode: {type: string, nullable: true, description: "What it is about (a category code), null for one written before categories or without one"}
     OwnPostRules:
       type: object
       required: [weeklyLimit, usedThisWeek, minLength, maxLength, maxPhotos, maxMentions, photoMaxBytes, photoTypes, altTextMaxLength]
@@ -2315,11 +2340,24 @@ components:
         ownPostUrl: {type: string, nullable: true, description: "History rows of OWN_POST only: the employee's own post on LinkedIn (absent on other rows; null when no valid post id was recorded)"}
         reversedBy: {type: string, nullable: true, description: "History rows only: the reference of the row that reversed this one"}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED], description: "History rows only: HELD counts toward the next Coins, PAID became Coins, ACTION_REQUIRED waits for the PO team"}
+        shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
+    ShareMetrics:
+      type: object
+      nullable: true
+      required: [impressions, membersReached, reactions, comments, reshares, measuredOn]
+      description: "History rows (owner and PO team, #2673) and Post detail members (dashboard roles, #2676): LinkedIn's latest totals on the employee's own post behind the row (their repost, share or own post), from member post analytics when they connected Reach. Absent when the post has no reading. Totals only, never who reacted or commented; no points depend on them"
+      properties:
+        impressions: {type: integer}
+        membersReached: {type: integer}
+        reactions: {type: integer}
+        comments: {type: integer}
+        reshares: {type: integer}
+        measuredOn: {type: string, format: date, description: "UTC day of the reading (YYYY-MM-DD)"}
 
     HistoryItem:
       type: object
       description: >-
-        One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`,
+        One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`, `shareMetrics`,
         `settlement`). `kind: COIN_CONVERSION` is one Coins conversion (ADR-048): `points` converted (whole blocks x
         block points) became `coins`, dated when sent (else when attempted); the ledger rows it paid carry its
         `reference` as `coinReference`.
@@ -2346,6 +2384,7 @@ components:
         campaignTitle: {type: string, nullable: true}
         reversedBy: {type: string, nullable: true}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED]}
+        shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
         coins: {type: number, description: "COIN_CONVERSION only: Coins sent (at most 2 decimal places, e.g. 0.37)"}
         conversionStatus: {type: string, enum: [SENT, IN_PROGRESS], description: "COIN_CONVERSION only: SENT, or IN_PROGRESS while the transfer is not confirmed"}
         transferReference: {type: string, nullable: true, description: "COIN_CONVERSION only: the WSO2 Coins transfer reference (SENT); null for teammates"}
@@ -2436,6 +2475,30 @@ components:
                   companyRank: {type: integer, nullable: true, description: "Null without a standing row"}
                   houseName: {type: string, nullable: true, description: "The member's house from the people directory"}
                   isMe: {type: boolean}
+        teamStatus: {type: string, enum: [OK, NO_TEAM, UNAVAILABLE]}
+    TeamLeaderboard:
+      type: object
+      required: [period, team, teamName, businessUnit, headcount, activeCount, entries, teamStatus]
+      properties:
+        period: {type: string, description: "YYYY-MM"}
+        team: {type: string, nullable: true, description: "Team key; null unless teamStatus is OK"}
+        teamName: {type: string, nullable: true}
+        businessUnit: {type: string, nullable: true}
+        headcount: {type: integer}
+        activeCount: {type: integer, description: "Members with points in the month"}
+        entries:
+          type: array
+          items:
+            type: object
+            required: [employeeId, displayName, email, points, teamRank, houseName, isMe]
+            properties:
+              employeeId: {type: string, nullable: true, description: "Null for a member nobody has recorded points for"}
+              displayName: {type: string, description: "The people directory's name, else Amplify's, else the email"}
+              email: {type: string}
+              points: {type: integer, description: "Points in the month"}
+              teamRank: {type: integer, description: "Dense rank within the team for the month; every zero-point member shares the last rank"}
+              houseName: {type: string, nullable: true}
+              isMe: {type: boolean}
         teamStatus: {type: string, enum: [OK, NO_TEAM, UNAVAILABLE]}
     PersonalStanding:
       type: object
@@ -2642,12 +2705,15 @@ components:
         announcement: {$ref: "#/components/schemas/DashboardAnnouncement"}
     DashboardReach:
       type: object
-      required: [impressions, membersReached, measuredReposts, approximate]
-      description: "Reach of the employees' reposts from LinkedIn's member post analytics, latest reading of each. Approximate: only reposts of employees who connected Reach are measured, and a member reached by two reposts counts twice"
+      required: [impressions, membersReached, measuredReposts, reactions, comments, reshares, approximate]
+      description: "Reach of the employees' reposts (and, in the month totals, own posts) from LinkedIn's member post analytics, latest reading of each. Approximate: only posts of employees who connected Reach are measured, and a member reached by two reposts counts twice"
       properties:
         impressions: {type: integer}
         membersReached: {type: integer}
         measuredReposts: {type: integer}
+        reactions: {type: integer, description: "LinkedIn's reaction totals on the measured posts, summed (#2673). Not the campaign's own reactions"}
+        comments: {type: integer, description: "LinkedIn's comment totals on the measured posts, summed"}
+        reshares: {type: integer, description: "LinkedIn's reshare totals of the measured posts, summed"}
         approximate: {type: boolean, enum: [true]}
     DashboardOperations:
       type: object
@@ -2698,8 +2764,8 @@ components:
         email: {type: string, nullable: true, description: "Work email, the key to the people directory"}
     DashboardCampaignMember:
       type: object
-      description: "One person's part in a campaign (Post detail). No per-person reach: Reach consent covers reach counted in team totals only, so reach stays in the campaign figures"
-      required: [employeeId, displayName, email, action, withComments, reacted, commented, linkedinUrl]
+      description: "One person's part in a campaign (Post detail), with LinkedIn's latest totals on their repost when they connected Reach (#2676: Reach consent covers the dashboard roles seeing these per person)"
+      required: [employeeId, displayName, email, action, withComments, reacted, commented, linkedinUrl, shareMetrics]
       properties:
         employeeId: {type: string}
         displayName: {type: string, description: "The id when Amplify never recorded a name"}
@@ -2709,6 +2775,10 @@ components:
         reacted: {type: boolean, description: "Reacted to the campaign post"}
         commented: {type: boolean, description: "Commented on the campaign post"}
         linkedinUrl: {type: string, nullable: true, description: "The person's repost on LinkedIn"}
+        shareMetrics:
+          description: "LinkedIn's latest totals on the person's repost (likes, comments, reshares, impressions, members reached), null when it has no reading (no Reach connection, or not measured yet). Totals only, never who reacted or commented; no points depend on them"
+          nullable: true
+          allOf: [{$ref: "#/components/schemas/ShareMetrics"}]
     DashboardPersonBoard:
       type: object
       required: [employeeId, displayName, reposts, repostsWithCommentary, pointsThisMonth, ownPostCount, ownPosts, campaigns, byCategory]

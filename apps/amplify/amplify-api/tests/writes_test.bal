@@ -255,6 +255,39 @@ function testWriteOwnPost() returns error? {
 }
 
 @test:Config {groups: ["writes"]}
+function testWriteOwnPostWithCategory() returns error? {
+    string token = check employee("cat-poster");
+    connect("cat-poster");
+    string text = "We were at the Choreo Labs summit in Colombo this week, and it was great #ChoreoLabs";
+
+    // What the post is about is one of the PO team's active categories (GET /categories); anything else is refused.
+    http:Response unknown = check send("POST", "/own-posts", {text, categoryCode: "NOT_A_CATEGORY"}, token);
+    test:assertEquals(unknown.statusCode, 422);
+    test:assertEquals(check codeIn(unknown), "INVALID_CATEGORY");
+
+    http:Response queued = check send("POST", "/own-posts", {text, categoryCode: " PRODUCT "}, token);
+    test:assertEquals(queued.statusCode, 202);
+    check assertShape(queued, "OwnPost");
+    test:assertEquals(check (check queued.getJsonPayload()).categoryCode, "PRODUCT");
+
+    // A portal that doesn't ask yet sends none: the post goes in without one.
+    http:Response none = check send("POST", "/own-posts", {text: text + " Day two"}, token);
+    test:assertEquals(none.statusCode, 202);
+    test:assertEquals(check (check none.getJsonPayload()).categoryCode, ());
+
+    json list = check (check send("GET", "/me/own-posts", (), token)).getJsonPayload();
+    json[] items = check list.items.ensureType();
+    string?[] codes = [];
+    foreach json item in items {
+        string? code = check (check item.categoryCode).ensureType();
+        codes.push(code);
+    }
+    test:assertEquals(codes.length(), 2);
+    test:assertTrue(codes.indexOf("PRODUCT") !is (), "the category comes back with the post");
+    test:assertTrue(codes.indexOf(()) !is (), "and the post without one has none");
+}
+
+@test:Config {groups: ["writes"]}
 function testOwnPostRulesComeFromSettings() returns error? {
     time:Utc now = time:utcNow();
     setSettingRows([

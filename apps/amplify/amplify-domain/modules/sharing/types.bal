@@ -61,6 +61,9 @@ public type ShareRequest record {|
     # Own post only: its photos in order, uploaded to LinkedIn at submit (`urn:li:image:...`); the bytes are never
     # kept. Their alt text is cleared once published, like the commentary
     linkedin:PostPhoto[] photos = [];
+    # Own post only: what it is about, a `campaign_category` code the employee picked (V042); `()` for a campaign share
+    # (its campaign has the category) and for own posts written before categories
+    string? categoryCode = ();
     # First request time
     time:Utc requestedAt;
     # Published fact
@@ -154,6 +157,9 @@ public type OwnPostCommand record {|
     string text;
     # The photos amplify-api uploaded to LinkedIn for this post, in order; empty for text only
     linkedin:PostPhoto[] photos = [];
+    # What it is about: an active `campaign_category` code (amplify-api checks it is active); `()` when the client sent
+    # none
+    string? categoryCode = ();
 |};
 
 # The rules an own post must meet (`own_post.*` settings, changed by the PO team).

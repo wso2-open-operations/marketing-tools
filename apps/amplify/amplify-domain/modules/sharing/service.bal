@@ -129,6 +129,7 @@ public isolated function newOwnPost(ConnectionSnapshot? connection, OwnPostComma
         kind: types:OWN_POST,
         commentary: text,
         photos,
+        categoryCode: command.categoryCode,
         requestedAt: now,
         publishedAt: (),
         failedAt: (),

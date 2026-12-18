@@ -22,9 +22,11 @@
 
 import amplify_api.auth;
 import amplify_domain.recognition;
+import amplify_domain.store;
 
 import ballerina/lang.array;
 import ballerina/log;
+import ballerina/time;
 
 # What a people board covers (openapi `LeaderboardPeople.scope`).
 type PeopleScope "COMPANY"|"BU"|"TEAM";
@@ -376,5 +378,118 @@ isolated function peopleBoard(auth:Principal p, string? correlationId, string pe
         };
     } on fail error e {
         return failure(e, correlationId, "People leaderboard");
+    }
+}
+
+// ---- The Celebrate team board, this month (`GET /leaderboard/team`) -----------------------------------------
+
+# Audit action for a read of another team's board (`GET /leaderboard/team?team=`).
+const string TEAM_BOARD_VIEWED = "TeamBoardViewed";
+
+# Board viewers may pick another team: the PO team (`CAN_ADJUST_POINTS`, which already sees anyone's team list and
+# history) and admins (`CAN_ADMIN`). Everyone else sees their own team only.
+#
+# + p - Caller
+# + return - True when the caller may read any team's board
+isolated function canReadAnyTeamBoard(auth:Principal p) returns boolean =>
+    can(p, auth:CAN_ADJUST_POINTS) || can(p, auth:CAN_ADMIN);
+
+# The current UTC calendar month.
+#
+# + now - Current time
+# + return - `YYYY-MM`
+isolated function monthOf(time:Utc now) returns string => time:utcToString(now).substring(0, 7);
+
+# 403 `TEAM_SCOPE` for another team's board without the grant, with a (throttled) `DENIED` audit row like the
+# route-level denials.
+#
+# + p - Caller
+# + correlationId - Correlation id
+# + return - The problem response
+isolated function teamScopeDenied(auth:Principal p, string? correlationId) returns ProblemResponse {
+    deny(p.employeeId, p.roles, "GET /leaderboard/team", TEAM_SCOPE, correlationId);
+    return forbidden(TEAM_SCOPE, correlationId, "You can only see your own team's board");
+}
+
+# `GET /leaderboard/team`: one team's monthly board for Celebrate, the whole roster from the people directory with each
+# member's points in the month (the board starts from zero on the 1st, 00:00 UTC). Without `team` it is the caller's
+# own team; another team needs `canReadAnyTeamBoard` (403 `TEAM_SCOPE`) and every such read is audited
+# (`TeamBoardViewed`). Shows what My Team already shows: names, emails, houses, points and the rank in the team.
+#
+# + p - Caller
+# + correlationId - Correlation id
+# + team - Team key, default the caller's own
+# + period - `YYYY-MM`, default the current month
+# + now - Current time
+# + return - The board, or problem details
+isolated function teamBoard(auth:Principal p, string? correlationId, string? team, string? period, time:Utc now)
+        returns json|ProblemResponse {
+    do {
+        check maxLen(team, 200, "team");
+        string month = period is string && period.trim().length() > 0 ? period.trim() : monthOf(now);
+        if !re `[0-9]{4}-(0[1-9]|1[0-2])`.isFullMatch(month) {
+            return badRequest("period must be YYYY-MM", correlationId);
+        }
+        string? asked = team is string && team.trim().length() > 0 ? team.trim() : ();
+        json noBoard = {period: month, team: (), teamName: (), businessUnit: (), headcount: 0, activeCount: 0,
+            entries: [], teamStatus: "UNAVAILABLE"};
+        if !rosterConfigured() {
+            if asked is string && !canReadAnyTeamBoard(p) {
+                return teamScopeDenied(p, correlationId);
+            }
+            return noBoard;
+        }
+        DirectoryIndex|error index = directoryIndex(correlationId);
+        if index is error {
+            log:printWarn("Team board unavailable: people directory", reason = index.message(),
+                    correlationId = correlationId);
+            if asked is string && !canReadAnyTeamBoard(p) {
+                return teamScopeDenied(p, correlationId);
+            }
+            return noBoard;
+        }
+        string me = p.email.trim().toLowerAscii();
+        string? own = index.teamOf[me];
+        if asked is string && asked != own && !canReadAnyTeamBoard(p) {
+            return teamScopeDenied(p, correlationId);
+        }
+        string? key = asked ?: own;
+        if key is () {
+            return {period: month, team: (), teamName: (), businessUnit: (), headcount: 0, activeCount: 0, entries: [],
+                teamStatus: "NO_TEAM"};
+        }
+        Roster? roster = rosterOfKey(index, key);
+        if roster is () {
+            return notFound("Unknown team", correlationId);
+        }
+        // The whole roster in one page: the board has no paging, so a page as big as the team keeps everyone.
+        int size = int:max(1, roster.emails.length());
+        recognition:RosterPage page = check rosterPageOf(month, membersOf(roster), (), recognition:SORT_RANK, 0, size);
+        if key != own {
+            // Another team's names and points, read with the PO or admin grant: audited, like a past month's board.
+            check recordAudit(store:auditOf(actorOf(p, correlationId), TEAM_BOARD_VIEWED, "leaderboard.team", key,
+                    {period: month, people: page.items.length()}));
+        }
+        return {
+            period: month,
+            team: key,
+            teamName: roster.teamName,
+            businessUnit: index.teamBu[key],
+            headcount: roster.emails.length(),
+            activeCount: page.activeCount,
+            entries: from recognition:RosterEntry e in page.items
+                select {
+                    employeeId: e.employeeId,
+                    displayName: e.displayName,
+                    email: e.email,
+                    points: e.totalPoints,
+                    houseName: roster.houses[e.email.toLowerAscii()],
+                    teamRank: e.teamRank,
+                    isMe: e.email.toLowerAscii() == me
+                },
+            teamStatus: "OK"
+        };
+    } on fail error e {
+        return failure(e, correlationId, "Team board");
     }
 }

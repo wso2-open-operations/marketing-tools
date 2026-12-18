@@ -236,8 +236,9 @@ Backend **and** on Jobs, with the same app: Jobs renews the employees' Reach tok
 2. Employees connect Reach (`POST /me/connections/reach/start`). Their tokens are sealed as `MEMBER_ANALYTICS` with the
    same `TOKENKEYS`.
 3. Set `reach.enabled` to `true` on Amplify Admin (settings). The scheduler job `amplify-reach-refresh` (default
-   `30 3 * * *`) calls Jobs `POST /reach/refresh`: two calls per post against `engagement.daily_call_budget`, shared
-   with the engagement sync, so raise the budget if both run. `reach.window_days` (default 30) bounds the posts read.
+   `30 3 * * *`) calls Jobs `POST /reach/refresh`: five calls per post (impressions, members reached, reactions,
+   comments, reshares; #2673) against `engagement.daily_call_budget`, shared with the engagement sync, so raise the
+   budget if both run. `reach.window_days` (default 30) bounds the posts read.
 4. The boards label reach approximate with the number of consenting employees (`reachConsenting`).
 
 **Deletion check ([ADR-053](../../architecture/decisions/ADR-053-frequent-deletion-check.md)).** No new config. The

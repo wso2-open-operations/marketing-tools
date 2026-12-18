@@ -46,6 +46,19 @@ uses, so no new app or config:
 - Verification (decision 1) is still not built: a deleted post now shows as a refused reading, which is logged as
   skipped and not acted on.
 
+## Amendment 2026-12-18: per-person post totals for the dashboard roles (#2673, #2676)
+
+- The reach refresh also reads `REACTION`, `COMMENT` and `RESHARE` (five calls per post) and measures own posts
+  written in Amplify as well as in-app shares (V041 adds the three counts to `sharing_engagement_metric`).
+- **Per person, not only in totals.** The Reach consent no longer promises "team totals only": it tells the employee
+  that the PO team (the `CAN_DASHBOARD` roles) sees the likes, comments, reshares and reach of each of their Amplify
+  reposts and own posts. Post Performance's post detail lists them per member for campaign reposts
+  (`selected.members[].shareMetrics`); own posts have no campaign, so their counts are in the history rows
+  (`shareMetrics`, the employee and the PO team), as are the employee's own reposts'. Before this, only Reach's totals were shown, and prod had no Reach
+  connections when it changed, so no one consented under the old wording there.
+- Still totals from LinkedIn only: never who reacted or commented on an employee's post (that needs
+  `r_member_social`, which the app doesn't have), and no points depend on these counts.
+
 ## Links
 
 - [Research note](../../docs/research/2026-10-16-linkedin-deletion-and-analytics.md)

@@ -131,7 +131,10 @@ function testPostPerformanceBoardSelectsAndFilters() returns error? {
             "in the query's order: reposters by name, then reaction or comment only");
     test:assertEquals(members[1], {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST",
         withComments: false, reacted: true, commented: false,
-        linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:3"}, "no per-person reach (Reach consent is for totals)");
+        linkedinUrl: "https://www.linkedin.com/feed/update/urn:li:share:3",
+        shareMetrics: {impressions: 840, membersReached: 61, reactions: 12, comments: 3, reshares: 2, measuredOn: "2026-12-18"}},
+            "the member's repost totals from LinkedIn (#2676)");
+    test:assertEquals(check members[0].shareMetrics, (), "no reading: null, still present");
     test:assertEquals(check members[2].withComments, true);
     test:assertEquals(check members[2].linkedinUrl, "https://www.linkedin.com/feed/update/urn:li:ugcPost:2");
     test:assertEquals(check members[0].linkedinUrl, ());
@@ -264,10 +267,10 @@ function testExportIsAnEscapedCsvForDashboardReadersOnly() returns error? {
     test:assertEquals(header(res, "Content-Disposition"), "attachment; filename=\"amplify-2025-10-01-to-2025-10-31.csv\"");
     string csv = check res.getTextPayload();
     string[] lines = re `\r\n`.split(csv.trim());
-    test:assertEquals(lines[0], "record_type,occurred_at,campaign_id,campaign_title,category,is_priority,employee_id,employee_name,employee_email,action,status,points,detail,location,reactions,comments,reach");
-    test:assertEquals(lines[1], "ENGAGEMENT,2025-10-20T10:00:00Z,p-launch,\"Launch, big\",Product,true,e1,\"'=Ada \"\"AL\"\" Lovelace\",ada@example.com,REPOST,ACTIVE,,,,,,420",
+    test:assertEquals(lines[0], "record_type,occurred_at,campaign_id,campaign_title,category,is_priority,employee_id,employee_name,employee_email,action,status,points,detail,location,reactions,comments,reach,post_reactions,post_comments,post_reshares");
+    test:assertEquals(lines[1], "ENGAGEMENT,2025-10-20T10:00:00Z,p-launch,\"Launch, big\",Product,true,e1,\"'=Ada \"\"AL\"\" Lovelace\",ada@example.com,REPOST,ACTIVE,,,,,,420,,,",
             "quoted, quote doubled, formula neutralised; the share's reach");
-    test:assertEquals(lines[2], "POINTS,2025-10-20T10:00:01Z,,,,,e1,,,REPOST,HELD,5,ENGAGEMENT,,,,");
+    test:assertEquals(lines[2], "POINTS,2025-10-20T10:00:01Z,,,,,e1,,,REPOST,HELD,5,ENGAGEMENT,,,,,,,");
 
     http:Response plain = check send("GET", "/dashboards/export?from=2025-10-01&to=2025-10-31", (), check rvToken("dash-plain"));
     test:assertEquals(plain.statusCode, 403);
@@ -284,7 +287,12 @@ function testCsvKeepsNegativePointsNumericAndStillGuardsText() {
         status: "PAID", points: -10, detail: "REVERSAL"};
     string[] lines = re `\r\n`.split(exportCsv([row]).trim());
     // A reversal's -10 stays a number a spreadsheet can sum; the name starting with `=` is still neutralised.
-    test:assertEquals(lines[1], "POINTS,2025-10-20T10:00:02Z,,,,,e1,'=Ada,,REPOST,PAID,-10,REVERSAL,,,,");
+    test:assertEquals(lines[1], "POINTS,2025-10-20T10:00:02Z,,,,,e1,'=Ada,,REPOST,PAID,-10,REVERSAL,,,,,,,");
+    reporting:ExportRow share = {recordType: "ENGAGEMENT", occurredAt: "2025-10-20T10:00:03Z", campaignId: (),
+        campaignTitle: (), category: (), isPriority: (), employeeId: "e1", employeeName: (), employeeEmail: (),
+        action: "OWN_POST", status: "ACTIVE", points: (), detail: (), reach: 500, postReactions: 42, postComments: 7,
+        postReshares: 0};
+    test:assertTrue(exportCsv([share]).includes(",500,42,7,0\r\n"), "the post's LinkedIn totals after reach (#2673)");
 }
 
 @test:Config {groups: ["dashboards"]}
@@ -351,11 +359,12 @@ function testPostPerformanceCarriesReactionsCommentsAndReach() returns error? {
     string token = check boardToken(SLT_GROUP);
     json body = check (check send("GET", "/dashboards/campaigns?days=30&campaignId=p-launch", (), token)).getJsonPayload();
     test:assertEquals(check body.monthTotals, {month: "2025-10", reposts: 90, reactions: 11, comments: 3,
-        reach: {impressions: 9000, membersReached: 3100, measuredReposts: 6, approximate: true}, reachConsenting: 12});
+        reach: {impressions: 9000, membersReached: 3100, measuredReposts: 6, reactions: 140, comments: 25,
+            reshares: 9, approximate: true}, reachConsenting: 12});
     test:assertEquals(check body.selected.reactions, 7);
     test:assertEquals(check body.selected.comments, 2);
     test:assertEquals(check body.selected.reach, {impressions: 5000, membersReached: 1800, measuredReposts: 4,
-        approximate: true});
+        reactions: 60, comments: 12, reshares: 5, approximate: true}, "LinkedIn's totals on the reposts (#2673)");
     json[] rows = check (check body.campaigns).ensureType();
     foreach json r in rows {
         if (check r.campaignId) == "p-event" {

@@ -48,6 +48,12 @@ function testMemberPostMetricWire() returns error? {
         + "&queryType=IMPRESSION&aggregation=TOTAL");
     test:assertEquals(check c.memberPostMetric("reach-token", "urn:li:ugcPost:9", MEMBERS_REACHED), 640);
     test:assertTrue(lastPath().includes("entity=(ugc:urn%3Ali%3AugcPost%3A9)"), lastPath());
+    test:assertEquals(check c.memberPostMetric("reach-token", "urn:li:share:7", REACTION), 42);
+    test:assertTrue(lastPath().endsWith("&queryType=REACTION&aggregation=TOTAL"), lastPath());
+    test:assertEquals(check c.memberPostMetric("reach-token", "urn:li:share:7", COMMENT), 7);
+    test:assertTrue(lastPath().endsWith("&queryType=COMMENT&aggregation=TOTAL"), lastPath());
+    test:assertEquals(check c.memberPostMetric("reach-token", "urn:li:ugcPost:9", RESHARE), 3);
+    test:assertTrue(lastPath().endsWith("&queryType=RESHARE&aggregation=TOTAL"), lastPath());
     int|ProviderError forbidden = c.memberPostMetric("not-mine", "urn:li:share:7", IMPRESSION);
     test:assertTrue(forbidden is ProviderError && forbidden.detail().code == FORBIDDEN, "another member's post");
     int|ProviderError expired = c.memberPostMetric("old", "urn:li:share:7", IMPRESSION);

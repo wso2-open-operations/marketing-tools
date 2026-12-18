@@ -32,6 +32,11 @@ import ballerina/log;
 import ballerina/time;
 import ballerinax/postgresql;
 
+# The metrics one reading takes, in `ReachReading` order: impressions, members reached, reactions, comments, reshares
+# (#2673). Must match `sharing:CALLS_PER_READING`, the calls the refresh counts against the budget.
+final linkedin:AnalyticsMetric[] & readonly READ_METRICS = [linkedin:IMPRESSION, linkedin:MEMBERS_REACHED,
+    linkedin:REACTION, linkedin:COMMENT, linkedin:RESHARE];
+
 # Most posts one refresh reads.
 configurable int reachMaxPostsPerRun = 500;
 
@@ -171,17 +176,17 @@ isolated class ReachTokenReader {
         if bearer is sharing:ReachSkip {
             return bearer;
         }
-        int|linkedin:ProviderError impressions = self.analytics.memberPostMetric(bearer, target.postUrn,
-                linkedin:IMPRESSION);
-        if impressions is linkedin:ProviderError {
-            return reachSourceError(impressions);
+        // Five lifetime totals of the same post (sharing:CALLS_PER_READING); the first refusal ends the reading.
+        int[] counts = [];
+        foreach linkedin:AnalyticsMetric metric in READ_METRICS {
+            int|linkedin:ProviderError count = self.analytics.memberPostMetric(bearer, target.postUrn, metric);
+            if count is linkedin:ProviderError {
+                return reachSourceError(count);
+            }
+            counts.push(count);
         }
-        int|linkedin:ProviderError reached = self.analytics.memberPostMetric(bearer, target.postUrn,
-                linkedin:MEMBERS_REACHED);
-        if reached is linkedin:ProviderError {
-            return reachSourceError(reached);
-        }
-        return {impressions, membersReached: reached};
+        return {impressions: counts[0], membersReached: counts[1], reactions: counts[2], comments: counts[3],
+            reshares: counts[4]};
     }
 
     isolated function refreshed() returns int {
