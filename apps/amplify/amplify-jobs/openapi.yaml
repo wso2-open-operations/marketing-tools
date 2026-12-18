@@ -224,10 +224,11 @@ paths:
       operationId: refreshReach
       description: >-
         Post reach refresh (#1781). Off unless `reach.enabled` is true (`OFF`). For every in-app share of the last
-        `reach.window_days` days (default 30) by an employee with a Reach connection, reads the post's lifetime
-        impressions and members reached from LinkedIn's member post analytics with that employee's own token (refreshed
-        near expiry) and stores them in `sharing_engagement_metric`, the latest value per post per UTC day; a post
-        already read today is skipped. Two calls per post against `engagement.daily_call_budget`, shared with the
+        `reach.window_days` days (default 30) by an employee with a Reach connection, own posts written in Amplify
+        included (#2673), reads the post's lifetime impressions, members reached, reactions, comments and reshares
+        (totals only, never who) from LinkedIn's member post analytics with that employee's own token (refreshed near
+        expiry) and stores them in `sharing_engagement_metric`, the latest value per post per UTC day; a post already
+        read today is skipped. Five calls per post against `engagement.daily_call_budget`, shared with the
         engagement sync. A refused token skips the employee, a refused post skips the post; a rate limit or an outage
         stops the run. One refresh at a time across replicas (own lock and connection). The scheduler key may call it.
       parameters:

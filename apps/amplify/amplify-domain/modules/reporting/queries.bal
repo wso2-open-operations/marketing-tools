@@ -69,6 +69,12 @@ public type CampaignRow record {|
     int membersReached = 0;
     # Reposts with a reading
     int measuredReposts = 0;
+    # Reactions on the employees' reposts, summed over the reposts' latest readings (approximate, totals only)
+    int postReactions = 0;
+    # Comments on the employees' reposts (latest readings, approximate)
+    int postComments = 0;
+    # Reshares of the employees' reposts (latest readings, approximate)
+    int postReshares = 0;
 |};
 
 # Reactions, comments and reach of the engagements in one period.
@@ -83,6 +89,12 @@ public type EngagementTotals record {|
     int membersReached;
     # Reposts with a reading
     int measuredReposts;
+    # Reactions on the period's measured posts, own posts included (sum of the latest readings)
+    int postReactions = 0;
+    # Comments on the period's measured posts (sum of the latest readings)
+    int postComments = 0;
+    # Reshares of the period's measured posts (sum of the latest readings)
+    int postReshares = 0;
 |};
 
 # Connections by derived state.
@@ -211,12 +223,16 @@ public isolated function campaignRows(postgresql:Client db, int days, int 'limit
         int impressions;
         int members_reached;
         int measured;
+        int post_reactions;
+        int post_comments;
+        int post_reshares;
     |}, error?> rows = db->query(`
         SELECT c.id::text AS id, c.title, c.category_code, COALESCE(cat.label, c.category_code) AS category_label,
                c.is_priority, c.status, c.opens_at, c.closes_at, COALESCE(e.n, 0)::int AS reposts, COALESCE(e.c, 0)::int AS with_commentary,
                COALESCE(e.reactions, 0)::int AS reactions, COALESCE(e.comments, 0)::int AS comments,
                COALESCE(r.impressions, 0)::int AS impressions, COALESCE(r.members_reached, 0)::int AS members_reached,
-               COALESCE(r.measured, 0)::int AS measured
+               COALESCE(r.measured, 0)::int AS measured, COALESCE(r.reactions, 0)::int AS post_reactions,
+               COALESCE(r.comments, 0)::int AS post_comments, COALESCE(r.reshares, 0)::int AS post_reshares
         FROM campaign_v c
         LEFT JOIN campaign_category cat ON cat.code = c.category_code
         LEFT JOIN (SELECT campaign_id, count(*) FILTER (WHERE action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')) AS n,
@@ -226,8 +242,10 @@ public isolated function campaignRows(postgresql:Client db, int days, int 'limit
                    FROM sharing_engagement_v WHERE status = 'ACTIVE'
                    GROUP BY campaign_id) e ON e.campaign_id = c.id
         LEFT JOIN (SELECT e.campaign_id, sum(m.impressions) AS impressions, sum(m.members_reached) AS members_reached,
-                          count(*) AS measured
-                   FROM (SELECT DISTINCT ON (engagement_id) engagement_id, impressions, members_reached
+                          count(*) AS measured, sum(m.reactions) AS reactions, sum(m.comments) AS comments,
+                          sum(m.reshares) AS reshares
+                   FROM (SELECT DISTINCT ON (engagement_id) engagement_id, impressions, members_reached, reactions,
+                                comments, reshares
                          FROM sharing_engagement_metric ORDER BY engagement_id, captured_on DESC) m
                    JOIN sharing_engagement_v e ON e.id = m.engagement_id AND e.status = 'ACTIVE'
                    GROUP BY e.campaign_id) r ON r.campaign_id = c.id
@@ -251,7 +269,10 @@ public isolated function campaignRows(postgresql:Client db, int days, int 'limit
             comments: r.comments,
             impressions: r.impressions,
             membersReached: r.members_reached,
-            measuredReposts: r.measured
+            measuredReposts: r.measured,
+            postReactions: r.post_reactions,
+            postComments: r.post_comments,
+            postReshares: r.post_reshares
         };
 }
 
@@ -610,6 +631,13 @@ public type ExportRow record {|
     # Members reached: the share's latest reading (ENGAGEMENT rows) or the campaign's reposts summed (CAMPAIGN rows);
     # approximate, Reach-connected employees only
     int? reach = ();
+    # LinkedIn's reaction total on the employee's post: the share's or own post's latest reading (ENGAGEMENT rows) or
+    # the campaign's reposts summed (CAMPAIGN rows); approximate, like `reach`
+    int? postReactions = ();
+    # LinkedIn's comment total on the employee's post (as `postReactions`)
+    int? postComments = ();
+    # LinkedIn's reshare total of the employee's post (as `postReactions`)
+    int? postReshares = ();
 |};
 
 # The raw rows behind every board for a date range, oldest first: engagements, share attempts, points ledger
@@ -624,16 +652,18 @@ public isolated function exportRows(postgresql:Client db, time:Utc 'from, time:U
     string b = time:utcToString(to);
     stream<ExportRow, error?> rows = db->query(`
         WITH latest AS (
-            SELECT DISTINCT ON (engagement_id) engagement_id, members_reached
+            SELECT DISTINCT ON (engagement_id) engagement_id, members_reached, reactions, comments, reshares
             FROM sharing_engagement_metric ORDER BY engagement_id, captured_on DESC)
         SELECT x."recordType", x."occurredAt", x."campaignId", x."campaignTitle", x.category, x."isPriority", x."employeeId",
-               x."employeeName", x."employeeEmail", x.action, x.status, x.points, x.detail, x.reactions, x.comments, x.reach
+               x."employeeName", x."employeeEmail", x.action, x.status, x.points, x.detail, x.reactions, x.comments, x.reach,
+               x."postReactions", x."postComments", x."postReshares"
         FROM (
             SELECT 'ENGAGEMENT' AS "recordType", to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "occurredAt",
                    e.campaign_id::text AS "campaignId", c.title AS "campaignTitle", COALESCE(cat.label, c.category_code) AS category,
                    c.is_priority AS "isPriority", e.employee_id AS "employeeId", p.display_name AS "employeeName",
                    p.email::text AS "employeeEmail", e.action, e.status, NULL::int AS points, NULL::text AS detail,
                    NULL::int AS reactions, NULL::int AS comments, lt.members_reached AS reach,
+                   lt.reactions AS "postReactions", lt.comments AS "postComments", lt.reshares AS "postReshares",
                    e.occurred_at AS sort_at
             FROM sharing_engagement_v e
             LEFT JOIN latest lt ON lt.engagement_id = e.id
@@ -645,7 +675,7 @@ public isolated function exportRows(postgresql:Client db, time:Utc 'from, time:U
             SELECT 'SHARE_REQUEST', to_char(s.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
                    s.campaign_id::text, c.title, COALESCE(cat.label, c.category_code), c.is_priority,
                    s.employee_id, p.display_name, p.email::text, s.kind, s.status, NULL, s.failure_reason, NULL, NULL, NULL,
-                   s.requested_at
+                   NULL, NULL, NULL, s.requested_at
             FROM sharing_share_request_v s
             LEFT JOIN campaign c ON c.id = s.campaign_id
             LEFT JOIN campaign_category cat ON cat.code = c.category_code
@@ -655,7 +685,7 @@ public isolated function exportRows(postgresql:Client db, time:Utc 'from, time:U
             SELECT 'POINTS', to_char(l.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
                    l.campaign_id::text, c.title, COALESCE(cat.label, c.category_code), c.is_priority,
                    l.employee_id, p.display_name, p.email::text, l.action, l.status, l.points, l.source_type, NULL, NULL, NULL,
-                   l.created_at
+                   NULL, NULL, NULL, l.created_at
             FROM scoring_points_ledger l
             LEFT JOIN campaign c ON c.id = l.campaign_id
             LEFT JOIN campaign_category cat ON cat.code = c.category_code
@@ -667,12 +697,14 @@ public isolated function exportRows(postgresql:Client db, time:Utc 'from, time:U
                    NULL, NULL, NULL, NULL, c.status, NULL,
                    'closes ' || to_char(c.closes_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') || '; card ' || COALESCE(a.status, 'NONE'),
                    COALESCE(ce.reactions, 0)::int, COALESCE(ce.comments, 0)::int, ce.reach::int,
-                   c.opens_at
+                   ce.post_reactions::int, ce.post_comments::int, ce.post_reshares::int, c.opens_at
             FROM campaign_v c
             LEFT JOIN campaign_category cat ON cat.code = c.category_code
             LEFT JOIN announcement_v a ON a.campaign_id = c.id
             LEFT JOIN (SELECT e.campaign_id, count(*) FILTER (WHERE e.action = 'REACTION') AS reactions,
-                              count(*) FILTER (WHERE e.action = 'COMMENT') AS comments, sum(lt.members_reached) AS reach
+                              count(*) FILTER (WHERE e.action = 'COMMENT') AS comments, sum(lt.members_reached) AS reach,
+                              sum(lt.reactions) AS post_reactions, sum(lt.comments) AS post_comments,
+                              sum(lt.reshares) AS post_reshares
                        FROM sharing_engagement_v e
                        LEFT JOIN latest lt ON lt.engagement_id = e.id
                        WHERE e.status = 'ACTIVE'
@@ -682,7 +714,7 @@ public isolated function exportRows(postgresql:Client db, time:Utc 'from, time:U
             SELECT 'CONNECTION', to_char(m.connected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
                    NULL, NULL, NULL, NULL, m.employee_id, p.display_name, p.email::text, NULL, m.status, NULL,
                    'token expires ' || to_char(m.access_expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-                   NULL, NULL, NULL, m.connected_at
+                   NULL, NULL, NULL, NULL, NULL, NULL, m.connected_at
             FROM connection_member_connection_v m
             LEFT JOIN identity_employee p ON p.employee_id = m.employee_id
             WHERE m.connected_at >= CAST(${a} AS timestamptz) AND m.connected_at < CAST(${b} AS timestamptz)
@@ -827,6 +859,46 @@ public isolated function ownPostUrnsOf(postgresql:Client db, string[] engagement
     return found;
 }
 
+# The latest LinkedIn analytics reading of one of an employee's posts (a share or an own post), for their history.
+public type PostMetrics record {|
+    # Times the post was shown
+    int impressions;
+    # Unique members it reached
+    int membersReached;
+    # Reactions on it
+    int reactions;
+    # Comments on it
+    int comments;
+    # Reshares of it
+    int reshares;
+    # UTC day of the reading, `YYYY-MM-DD`
+    string measuredOn;
+|};
+
+# The latest reading of each of these engagements' posts (Reach-connected employees' shares and own posts).
+#
+# + db - Client
+# + engagementIds - Engagement ids (a page of history)
+# + return - Engagement id -> its latest reading, only for engagements with one
+public isolated function postMetricsOf(postgresql:Client db, string[] engagementIds) returns map<PostMetrics>|error {
+    map<PostMetrics> found = {};
+    if engagementIds.length() == 0 {
+        return found;
+    }
+    stream<record {|string id; *PostMetrics;|}, error?> rows = db->query(sql:queryConcat(`
+        SELECT DISTINCT ON (engagement_id) engagement_id::text AS id, impressions, members_reached AS "membersReached",
+               reactions, comments, reshares, to_char(captured_on, 'YYYY-MM-DD') AS "measuredOn"
+        FROM sharing_engagement_metric
+        WHERE engagement_id::text IN (`, sql:arrayFlattenQuery(engagementIds), `)
+        ORDER BY engagement_id, captured_on DESC`));
+    check from var r in rows
+        do {
+            found[r.id] = {impressions: r.impressions, membersReached: r.membersReached, reactions: r.reactions,
+                comments: r.comments, reshares: r.reshares, measuredOn: r.measuredOn};
+        };
+    return found;
+}
+
 # Points a person earned since the 1st of this month (UTC), from the ledger. Adjustments and reversals count, so it
 # matches their standing.
 #
@@ -841,7 +913,7 @@ public isolated function personPointsThisMonth(postgresql:Client db, string empl
 }
 
 # Reactions, comments and reach of what happened in a time range: reactions and comments recorded in it, and the
-# latest readings of the reposts made in it.
+# latest readings of the reposts and own posts made in it (own posts are measured since #2673).
 #
 # + db - Client
 # + from - Start, inclusive
@@ -856,11 +928,16 @@ public isolated function engagementTotalsBetween(postgresql:Client db, time:Utc 
                count(*) FILTER (WHERE e.action = 'COMMENT')::int AS comments,
                COALESCE(sum(m.impressions), 0)::int AS impressions,
                COALESCE(sum(m.members_reached), 0)::int AS "membersReached",
-               count(m.engagement_id)::int AS "measuredReposts"
+               count(m.engagement_id)::int AS "measuredReposts",
+               COALESCE(sum(m.reactions), 0)::int AS "postReactions",
+               COALESCE(sum(m.comments), 0)::int AS "postComments",
+               COALESCE(sum(m.reshares), 0)::int AS "postReshares"
         FROM sharing_engagement_v e
-        LEFT JOIN (SELECT DISTINCT ON (engagement_id) engagement_id, impressions, members_reached
+        LEFT JOIN (SELECT DISTINCT ON (engagement_id) engagement_id, impressions, members_reached, reactions, comments,
+                          reshares
                    FROM sharing_engagement_metric ORDER BY engagement_id, captured_on DESC) m
-               ON m.engagement_id = e.id AND e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY')
+               ON m.engagement_id = e.id
+              AND e.action IN ('REPOST', 'REPOST_COMMENTARY', 'SHARE', 'SHARE_COMMENTARY', 'OWN_POST')
         WHERE e.status = 'ACTIVE'
           AND e.occurred_at >= CAST(${a} AS timestamptz) AND e.occurred_at < CAST(${b} AS timestamptz)`);
 }

@@ -74,7 +74,7 @@ isolated class FakeReachReader {
         string outcome = self.outcomes[target.postUrn] ?: "OK";
         match outcome {
             "OK" => {
-                return {impressions: 100, membersReached: 60};
+                return {impressions: 100, membersReached: 60, reactions: 5, comments: 2, reshares: 1};
             }
             "NO_TOKEN" => {
                 return "NO_TOKEN";
@@ -101,16 +101,16 @@ final time:Utc REACH_NOW = [1795000000, 0];
 function testReachReadsEveryTargetWithinTheBudget() returns error? {
     FakeReachStore st = new ([reachTarget("1", "a"), reachTarget("2", "b")], 10);
     ReachReport r = check refreshReach(st, new FakeReachReader({}), {}, REACH_NOW);
-    test:assertEquals(r, {status: "DONE", targets: 2, measured: 2, skippedNoToken: 0, skippedNotReadable: 0, calls: 4});
+    test:assertEquals(r, {status: "DONE", targets: 2, measured: 2, skippedNoToken: 0, skippedNotReadable: 0, calls: 10});
     test:assertEquals(st.savedCount(), 2);
 }
 
 @test:Config {}
 function testReachStopsWhenTheBudgetIsSpent() returns error? {
-    FakeReachStore st = new ([reachTarget("1", "a"), reachTarget("2", "b")], 3);
+    FakeReachStore st = new ([reachTarget("1", "a"), reachTarget("2", "b")], 7);
     ReachReport r = check refreshReach(st, new FakeReachReader({}), {}, REACH_NOW);
     test:assertEquals(r.status, "BUDGET_REACHED");
-    test:assertEquals(r.measured, 1, "the second post needs two calls, one is left");
+    test:assertEquals(r.measured, 1, "the second post needs five calls, two are left");
 }
 
 @test:Config {}
@@ -123,7 +123,7 @@ function testReachSkipsAnEmployeeWithoutAUsableToken() returns error? {
     test:assertEquals(r.measured, 1);
     test:assertEquals(r.skippedNoToken, 3, "a's second post is skipped without a call; d's token was refused");
     test:assertEquals(r.skippedNotReadable, 1);
-    test:assertEquals(r.calls, 8);
+    test:assertEquals(r.calls, 20, "five per post read (#2673)");
 }
 
 @test:Config {}

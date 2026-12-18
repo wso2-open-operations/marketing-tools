@@ -84,7 +84,21 @@ isolated class FakeAnalytics {
             return error linkedin:ProviderError("404", code = linkedin:REJECTED, httpStatus = 404, serviceErrorCode = (),
                 retryable = false);
         }
-        return metric == linkedin:IMPRESSION ? 900 : 400;
+        match metric {
+            linkedin:IMPRESSION => {
+                return 900;
+            }
+            linkedin:MEMBERS_REACHED => {
+                return 400;
+            }
+            linkedin:REACTION => {
+                return 30;
+            }
+            linkedin:COMMENT => {
+                return 6;
+            }
+        }
+        return 2;
     }
 }
 
@@ -253,12 +267,16 @@ function testReachReadsWithEachEmployeesOwnToken() returns error? {
     test:assertEquals(report.skippedNotReadable, 1);
     test:assertEquals(report.skippedNoToken, 0, "c's posts are not targets at all");
     test:assertEquals(report.targets, 3);
-    test:assertEquals(st.readings()[0], {impressions: 900, membersReached: 400});
+    test:assertEquals(st.readings()[0],
+        {impressions: 900, membersReached: 400, reactions: 30, comments: 6, reshares: 2});
     test:assertEquals(st.savedCount(), 1, "the renewed token is saved");
     string[] calls = analytics.log();
-    test:assertEquals(calls[0], "IMPRESSION reach-access-emp-a urn:li:share:1");
-    test:assertEquals(calls[2], "refresh reach-refresh-emp-b");
-    test:assertEquals(calls[3], "IMPRESSION reach-access-2 urn:li:share:2", "b reads with the renewed token");
+    test:assertEquals(calls.slice(0, 5), ["IMPRESSION reach-access-emp-a urn:li:share:1",
+        "MEMBERS_REACHED reach-access-emp-a urn:li:share:1", "REACTION reach-access-emp-a urn:li:share:1",
+        "COMMENT reach-access-emp-a urn:li:share:1", "RESHARE reach-access-emp-a urn:li:share:1"],
+        "five totals per post (#2673)");
+    test:assertEquals(calls[5], "refresh reach-refresh-emp-b");
+    test:assertEquals(calls[6], "IMPRESSION reach-access-2 urn:li:share:2", "b reads with the renewed token");
     test:assertFalse(calls.toString().includes("share:4"), "c is never called");
 }
 
