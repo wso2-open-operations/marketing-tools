@@ -837,7 +837,7 @@ isolated function mockCampaignMembersOf(string campaignId) returns [reporting:Ca
         {members: [{employeeId: "e1", displayName: "Ada Lovelace", email: "ada@example.com", action: "REPOST", postUrn: (),
             reacted: false, commented: false},
         {employeeId: "e3", displayName: "Alan Turing", email: "alan@example.com", action: "REPOST", postUrn: "urn:li:share:3",
-            reacted: true, commented: false, post: {impressions: 840, membersReached: 61, reactions: 12, comments: 3,
+            reacted: true, commented: false, shareMetrics: {impressions: 840, membersReached: 61, reactions: 12, comments: 3,
                 reshares: 2, measuredOn: "2026-12-18"}},
         {employeeId: "e2", displayName: "Grace Hopper", email: (), action: "REPOST_COMMENTARY", postUrn: "urn:li:ugcPost:2",
             reacted: false, commented: true},

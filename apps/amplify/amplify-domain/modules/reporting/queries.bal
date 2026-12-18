@@ -548,7 +548,7 @@ public type CampaignMember record {|
     boolean commented;
     # LinkedIn's latest totals on the person's repost (the one `action` names), `()` when it has no reading (no Reach
     # connection, or not measured yet)
-    PostMetrics? post = ();
+    PostMetrics? shareMetrics = ();
 |};
 
 # Most people `campaignMembers` returns.
@@ -603,7 +603,7 @@ public isolated function campaignMembers(postgresql:Client db, string campaignId
         LIMIT ${CAMPAIGN_MEMBERS_CAP + 1}`);
     CampaignMember[] members = check from var r in rows
         select {employeeId: r.employee_id, displayName: r.display_name, email: r.email, action: r.action,
-            postUrn: r.post_urn, reacted: r.reacted, commented: r.commented, post: postMetricsRow(r)};
+            postUrn: r.post_urn, reacted: r.reacted, commented: r.commented, shareMetrics: postMetricsRow(r)};
     boolean truncated = members.length() > CAMPAIGN_MEMBERS_CAP;
     return {members: truncated ? members.slice(0, CAMPAIGN_MEMBERS_CAP) : members, truncated};
 }
