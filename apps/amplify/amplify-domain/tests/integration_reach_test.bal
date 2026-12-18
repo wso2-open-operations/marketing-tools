@@ -112,7 +112,8 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(targets.length(), 1, "only the in-app repost, not the synced reaction or comment");
     test:assertEquals(targets[0].postUrn, postUrn);
     check reach.saveReading(targets[0], {impressions: 300, membersReached: 120}, t0);
-    check reach.saveReading(targets[0], {impressions: 350, membersReached: 140}, t0);
+    check reach.saveReading(targets[0], {impressions: 350, membersReached: 140, reactions: 9, comments: 4, reshares: 1},
+            t0);
     test:assertEquals((check reach.sharesToMeasure([emp], time:utcAddSeconds(t0, -86400), today)).length(), 0,
             "read today already");
 
@@ -125,9 +126,11 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(mine[0].impressions, 350, "the day's latest reading");
     test:assertEquals(mine[0].membersReached, 140);
     test:assertEquals(mine[0].measuredReposts, 1);
+    test:assertEquals([mine[0].postReactions, mine[0].postComments, mine[0].postReshares], [9, 4, 1],
+            "LinkedIn's totals on the repost, apart from the campaign post's synced reaction and comment");
 
-    // The Post detail table: one row per person, the reposter first, then the fan who reacted and commented. No
-    // per-person reach (Reach consent covers totals only) and no email for someone who didn't repost.
+    // The Post detail table: one row per person, the reposter first, then the fan who reacted and commented. The
+    // reposter's row carries LinkedIn's latest totals on their repost (#2676); no email for someone who didn't repost.
     reporting:CampaignMembers found = check reporting:campaignMembers(apiDb, c.id);
     reporting:CampaignMember[] members = found.members;
     test:assertFalse(found.truncated);
@@ -135,6 +138,9 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(members[0].action, "REPOST");
     test:assertEquals(members[0].postUrn, postUrn);
     test:assertFalse(members[0].reacted || members[0].commented);
+    test:assertEquals(members[0].shareMetrics, {impressions: 350, membersReached: 140, reactions: 9, comments: 4, reshares: 1,
+        measuredOn: today}, "the repost's latest reading");
+    test:assertEquals(members[1].shareMetrics, (), "no reading for someone who only reacted or commented");
     test:assertEquals(members[1].action, (), "a reaction and a comment are not a repost");
     test:assertTrue(members[1].reacted && members[1].commented);
     test:assertEquals(members[1].email, (), "no email for someone who only reacted or commented");
@@ -155,12 +161,16 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(again.map(m => m.employeeId), [emp, fan], "one row per person; the withdrawn reaction is out");
     test:assertEquals(again[0].action, "REPOST_COMMENTARY", "the commented repost wins");
     test:assertEquals(again[0].postUrn, secondUrn, "and supplies the link");
+    test:assertEquals(again[0].shareMetrics, (), "and its post, not yet measured, has no reading");
 
     reporting:EngagementTotals totals = check reporting:engagementTotalsBetween(apiDb, monthStart,
             time:utcAddSeconds(t0, 3600));
     test:assertEquals(totals.reactions, totalsBefore.reactions + 1);
     test:assertEquals(totals.comments, totalsBefore.comments + 1);
     test:assertEquals(totals.membersReached, totalsBefore.membersReached + 140);
+    test:assertEquals(totals.postReactions, totalsBefore.postReactions + 9);
+    test:assertEquals(totals.postComments, totalsBefore.postComments + 4);
+    test:assertEquals(totals.postReshares, totalsBefore.postReshares + 1);
 
     reporting:PersonParticipation[] people = check reporting:participationByPerson(apiDb);
     reporting:PersonParticipation[] me = from reporting:PersonParticipation p in people
@@ -178,9 +188,59 @@ function testReachReadingsAndTheReports() returns error? {
     test:assertEquals(campaignRow[0].reactions, 1);
     test:assertEquals(campaignRow[0].comments, 1);
     test:assertEquals(campaignRow[0].reach, 140);
+    test:assertEquals([campaignRow[0].postReactions, campaignRow[0].postComments, campaignRow[0].postReshares],
+            [9, 4, 1]);
     reporting:ExportRow[] shareRow = from reporting:ExportRow r in export
         where r.recordType == "ENGAGEMENT" && r.employeeId == emp && r.campaignId == c.id select r;
     test:assertEquals(shareRow[0].reach, 140);
+    test:assertEquals([shareRow[0].postReactions, shareRow[0].postComments, shareRow[0].postReshares], [9, 4, 1]);
+    check apiDb.close();
+    check jobsDb.close();
+}
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testOwnPostIsMeasuredWithItsCounts() returns error? {
+    postgresql:Client apiDb = check api();
+    postgresql:Client jobsDb = check jobs();
+    string emp = check newEmployee(apiDb, "ownreach");
+    time:Utc t0 = time:utcNow();
+    time:Utc monthStart = check time:utcFromString(time:utcToString(t0).substring(0, 7) + "-01T00:00:00Z");
+    reporting:EngagementTotals before = check reporting:engagementTotalsBetween(apiDb, monthStart,
+            time:utcAddSeconds(t0, 3600));
+    // An own post written in Amplify (V033): an OWN_POST engagement on the post itself, no campaign.
+    string postUrn = "urn:li:share:" + uniq();
+    string engagementId = types:newUuidV7();
+    _ = check jobsDb->execute(`INSERT INTO sharing_engagement (id, provider, provider_api, origin, target_resource_urn,
+            actor_member_urn, employee_id, action, activity_urn, occurred_at)
+        VALUES (CAST(${engagementId} AS uuid), 'linkedin', 'SHARE_ON_LINKEDIN', 'IN_APP', ${postUrn},
+            ${"urn:li:person:" + uniq()}, ${emp}, 'OWN_POST', ${postUrn}, now())`);
+
+    sharing:PgReachRepository reach = new (jobsDb);
+    string today = time:utcToString(t0).substring(0, 10);
+    sharing:ReachTarget[] targets = check reach.sharesToMeasure([emp], time:utcAddSeconds(t0, -86400), today);
+    test:assertEquals(targets, [{engagementId, employeeId: emp, postUrn}], "own posts are measured too (#2673)");
+    check reach.saveReading(targets[0], {impressions: 800, membersReached: 500, reactions: 42, comments: 7,
+        reshares: 3}, t0);
+
+    map<reporting:PostMetrics> found = check reporting:postMetricsOf(apiDb, [engagementId, types:newUuidV7()]);
+    test:assertEquals(found.keys(), [engagementId], "only engagements with a reading");
+    test:assertEquals(found[engagementId], {impressions: 800, membersReached: 500, reactions: 42, comments: 7,
+        reshares: 3, measuredOn: today});
+    test:assertEquals(check reporting:postMetricsOf(apiDb, []), {});
+
+    reporting:EngagementTotals after = check reporting:engagementTotalsBetween(apiDb, monthStart,
+            time:utcAddSeconds(t0, 3600));
+    test:assertEquals(after.postReactions, before.postReactions + 42, "the month totals include own posts");
+    test:assertEquals(after.postComments, before.postComments + 7);
+    test:assertEquals(after.postReshares, before.postReshares + 3);
+    test:assertEquals(after.measuredReposts, before.measuredReposts + 1);
+
+    reporting:ExportRow[] export = check reporting:exportRows(apiDb, time:utcAddSeconds(t0, -3600),
+            time:utcAddSeconds(t0, 3600));
+    reporting:ExportRow[] row = from reporting:ExportRow r in export
+        where r.recordType == "ENGAGEMENT" && r.employeeId == emp select r;
+    test:assertEquals(row.length(), 1);
+    test:assertEquals([row[0].reach, row[0].postReactions, row[0].postComments, row[0].postReshares], [500, 42, 7, 3]);
     check apiDb.close();
     check jobsDb.close();
 }

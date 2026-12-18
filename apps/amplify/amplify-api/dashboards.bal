@@ -133,19 +133,26 @@ isolated function dashboardCampaignJson(reporting:CampaignRow p, map<reporting:D
     repostsWithCommentary: p.repostsWithCommentary,
     reactions: p.reactions,
     comments: p.comments,
-    reach: reachJson(p.impressions, p.membersReached, p.measuredReposts),
+    reach: reachJson(p.impressions, p.membersReached, p.measuredReposts, p.postReactions, p.postComments,
+        p.postReshares),
     announcement: announcementOf(delivery, p.campaignId)
 };
 
-# Reach as the boards show it: always approximate (only Reach-connected employees' reposts are measured, and the same
-# person reached by two reposts counts twice).
+# Reach as the boards show it: always approximate (only Reach-connected employees' reposts and own posts are measured,
+# and the same person reached by two reposts counts twice). `reactions`, `comments` and `reshares` are LinkedIn's
+# totals on those posts (#2673), never who; not the same as the campaign's own `reactions` and `comments`, which are
+# the company post's engagements the sync recorded.
 #
 # + impressions - Impressions
 # + membersReached - Members reached
 # + measuredReposts - Reposts with a reading
+# + reactions - Reactions on the measured posts
+# + comments - Comments on the measured posts
+# + reshares - Reshares of the measured posts
 # + return - The reach object
-isolated function reachJson(int impressions, int membersReached, int measuredReposts) returns json =>
-    {impressions, membersReached, measuredReposts, approximate: true};
+isolated function reachJson(int impressions, int membersReached, int measuredReposts, int reactions = 0,
+        int comments = 0, int reshares = 0) returns json =>
+    {impressions, membersReached, measuredReposts, reactions, comments, reshares, approximate: true};
 
 # The month's reposts, reactions, comments and reach, with how many employees consented to Reach.
 #
@@ -158,7 +165,8 @@ isolated function monthTotals(Snapshot s) returns json {
         reposts: s.repostsThisMonth,
         reactions: t.reactions,
         comments: t.comments,
-        reach: reachJson(t.impressions, t.membersReached, t.measuredReposts),
+        reach: reachJson(t.impressions, t.membersReached, t.measuredReposts, t.postReactions, t.postComments,
+            t.postReshares),
         reachConsenting: s.reachConsenting
     };
 }
@@ -256,7 +264,8 @@ isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[]
             repostsWithCommentary: p.repostsWithCommentary,
             reactions: p.reactions,
             comments: p.comments,
-            reach: reachJson(p.impressions, p.membersReached, p.measuredReposts),
+            reach: reachJson(p.impressions, p.membersReached, p.measuredReposts, p.postReactions, p.postComments,
+                p.postReshares),
             shareOfConnected: ratio(p.reposts, connected),
             first24Hours: byDay[0],
             announcement: announcementOf(s.delivery, p.campaignId),
@@ -283,7 +292,8 @@ isolated function campaignsBoard(Snapshot s, int days, reporting:CategoryCount[]
                     withComments: isCommentary(m.action),
                     reacted: m.reacted,
                     commented: m.commented,
-                    linkedinUrl: linkedInPostUrl(m.postUrn)
+                    linkedinUrl: linkedInPostUrl(m.postUrn),
+                    shareMetrics: m.shareMetrics.toJson()
                 },
             membersTruncated: found.truncated
         };
@@ -640,7 +650,7 @@ const int EXPORT_MAX_DAYS = 366;
 
 const string[] EXPORT_COLUMNS = ["record_type", "occurred_at", "campaign_id", "campaign_title", "category", "is_priority",
     "employee_id", "employee_name", "employee_email", "action", "status", "points", "detail", "location", "reactions",
-    "comments", "reach"];
+    "comments", "reach", "post_reactions", "post_comments", "post_reshares"];
 
 # One CSV cell: quoted when it holds a comma, quote or line break, and a leading `=`, `+`, `-`, `@`, tab or
 # return gets a single quote in front so a spreadsheet never runs a name or title as a formula.
@@ -663,7 +673,8 @@ isolated function csvCell(string? value) returns string {
 }
 
 # The export rows as CSV text, header first, CRLF line ends. `location` is the employee's work location from the
-# directory (empty when unknown); `reach` is approximate (Reach-connected employees only).
+# directory (empty when unknown); `reach` is approximate (Reach-connected employees only), and so are `post_reactions`,
+# `post_comments` and `post_reshares`, LinkedIn's totals on the employee's post (#2673).
 #
 # + rows - Rows
 # + locationOf - Lowercase email to location (empty when the directory is unavailable)
@@ -679,7 +690,8 @@ isolated function exportCsv(reporting:ExportRow[] rows, map<string> locationOf =
             csvCell(r.category), priority is boolean ? priority.toString() : "", csvCell(r.employeeId),
             csvCell(r.employeeName), csvCell(r.employeeEmail), csvCell(r.action), csvCell(r.status),
             points is int ? points.toString() : "", csvCell(r.detail), csvCell(locationFor(r.employeeEmail, locationOf)),
-            intCell(r.reactions), intCell(r.comments), intCell(r.reach)];
+            intCell(r.reactions), intCell(r.comments), intCell(r.reach), intCell(r.postReactions),
+            intCell(r.postComments), intCell(r.postReshares)];
         lines.push(string:'join(",", ...cells));
     }
     return string:'join("\r\n", ...lines) + "\r\n";

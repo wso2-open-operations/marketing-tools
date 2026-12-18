@@ -352,7 +352,7 @@ public isolated class CommunityAdapter {
     #
     # + accessToken - The member's Reach token
     # + postUrn - `urn:li:share:{id}` or `urn:li:ugcPost:{id}`
-    # + metric - `IMPRESSION` or `MEMBERS_REACHED`
+    # + metric - `IMPRESSION`, `MEMBERS_REACHED`, `REACTION`, `COMMENT` or `RESHARE`
     # + return - The count, or a provider error (`REJECTED` for a URN of another kind)
     public isolated function memberPostMetric(string accessToken, string postUrn, AnalyticsMetric metric)
             returns int|ProviderError {
