@@ -2315,8 +2315,8 @@ components:
         ownPostUrl: {type: string, nullable: true, description: "History rows of OWN_POST only: the employee's own post on LinkedIn (absent on other rows; null when no valid post id was recorded)"}
         reversedBy: {type: string, nullable: true, description: "History rows only: the reference of the row that reversed this one"}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED], description: "History rows only: HELD counts toward the next Coins, PAID became Coins, ACTION_REQUIRED waits for the PO team"}
-        post: {$ref: "#/components/schemas/HistoryPostMetrics"}
-    HistoryPostMetrics:
+        shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
+    ShareMetrics:
       type: object
       required: [impressions, membersReached, reactions, comments, reshares, measuredOn]
       description: "History rows only, for the owner and the PO team (#2673): LinkedIn's latest totals on the employee's own post behind the row (their repost, share or own post), from member post analytics when they connected Reach. Absent when the post has no reading. Totals only, never who reacted or commented; no points depend on them"
@@ -2331,7 +2331,7 @@ components:
     HistoryItem:
       type: object
       description: >-
-        One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`, `post`,
+        One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`, `shareMetrics`,
         `settlement`). `kind: COIN_CONVERSION` is one Coins conversion (ADR-048): `points` converted (whole blocks x
         block points) became `coins`, dated when sent (else when attempted); the ledger rows it paid carry its
         `reference` as `coinReference`.
@@ -2358,6 +2358,7 @@ components:
         campaignTitle: {type: string, nullable: true}
         reversedBy: {type: string, nullable: true}
         settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED]}
+        shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
         coins: {type: number, description: "COIN_CONVERSION only: Coins sent (at most 2 decimal places, e.g. 0.37)"}
         conversionStatus: {type: string, enum: [SENT, IN_PROGRESS], description: "COIN_CONVERSION only: SENT, or IN_PROGRESS while the transfer is not confirmed"}
         transferReference: {type: string, nullable: true, description: "COIN_CONVERSION only: the WSO2 Coins transfer reference (SENT); null for teammates"}

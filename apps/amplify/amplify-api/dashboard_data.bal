@@ -140,7 +140,7 @@ isolated function ownPostUrnsOf(string[] engagementIds) returns map<string>|erro
     }
 }
 
-# The latest LinkedIn analytics reading of each of these engagements' posts (history's `post` block, #2673).
+# The latest LinkedIn analytics reading of each of these engagements' posts (history's `shareMetrics` block, #2673).
 #
 # + engagementIds - Engagement ids
 # + return - Engagement id -> reading, only for those with one, or an error
