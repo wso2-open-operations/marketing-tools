@@ -287,8 +287,9 @@ isolated function myPoints(auth:Principal p, string? correlationId, string perio
         recognition:MonthPoints[] monthly = check monthlyPoints(p.employeeId);
         scoring:PointsSummary summary = check pointsSummary(p.employeeId);
         scoring:CoinSummary coinSummaryRow = check coinSummary(p.employeeId);
+        time:Utc now = time:utcNow();
         return {period, standing: personal(p.employeeId, mine, settings.topN).toJson(), monthly: monthly.toJson(),
-            coins: coinsOf(settings, summary, coinSummaryRow)};
+            coins: coinsOf(settings, summary, coinSummaryRow, monthPointsOf(monthly, now), now)};
     } on fail error e {
         return failure(e, correlationId, "My points");
     }
@@ -811,7 +812,7 @@ isolated function historyItem(json base, types:LedgerEntry e, map<string> revers
     row["kind"] = HISTORY_LEDGER;
     if full {
         row["reversedBy"] = reversals[e.reference];
-        row["settlement"] = settlementOf(e.status);
+        row["settlement"] = settlementOf(e.status, e.coinReference);
         reporting:PostMetrics? m = e.sourceType == types:ENGAGEMENT && sourceId is string ? metrics[sourceId] : ();
         if m is reporting:PostMetrics {
             row["shareMetrics"] = m.toJson();
@@ -883,17 +884,22 @@ isolated function withCoinRateChecked(store:SettingChange[] changes, store:Setti
     return [...changes, ...pins];
 }
 
-# Where a row stands: `HELD` and `PAID` by name; no status (or any status added later) waits for the PO team,
-# so a new status never shows as "counts toward next Coins" by accident.
+# Where a row stands: `HELD` and `PAID` by name; `EXPIRED` when its month closed without it converting (`EXP-`
+# mark, V043: never paid); no status (or any status added later) waits for the PO team, so a new status never shows as
+# "counts toward next Coins" by accident.
 #
 # + status - Ledger status
-# + return - `HELD`, `PAID` or `ACTION_REQUIRED`
-isolated function settlementOf(types:LedgerStatus? status) returns string {
-    if status == types:HELD {
-        return "HELD";
-    }
+# + coinReference - The row's coin reference
+# + return - `HELD`, `PAID`, `EXPIRED` or `ACTION_REQUIRED`
+isolated function settlementOf(types:LedgerStatus? status, string? coinReference = ()) returns string {
     if status == types:PAID {
         return "PAID";
+    }
+    if coinReference is string && coinReference.startsWith(scoring:EXPIRED_PREFIX) {
+        return "EXPIRED";
+    }
+    if status == types:HELD {
+        return "HELD";
     }
     return "ACTION_REQUIRED";
 }
@@ -917,32 +923,58 @@ isolated function withClaimant(json base, identity:EmployeeMatch? person) return
     return row;
 }
 
-# The Coins block of `GET /me/points`: the rate, the schedule, whether wallets are on, progress to the next Coins,
-# what the conversion has sent and the captured wallet (masked). Only whole blocks convert; the rest of a conversion
-# carries over (`carryPoints`) and counts toward the next block with the HELD points.
+# The Coins block of `GET /me/points` (monthly rule, V043): the rate, the threshold, this month's points against it,
+# when this month converts, whether wallets are on, what the conversion has sent, what closed months left unconverted
+# and the captured wallet (masked). A month whose points reach the threshold converts in full; nothing carries over.
 #
 # + settings - Settings
 # + summary - The caller's points summary
 # + coinRow - The caller's conversions and wallet
+# + monthPoints - Points earned this UTC month (as the monthly leaderboard counts them)
+# + now - Time
 # + return - The block
-isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scoring:CoinSummary coinRow) returns json {
+isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scoring:CoinSummary coinRow,
+        int monthPoints, time:Utc now) returns json {
     int held = heldOf(summary);
     string? address = coinRow.walletAddress;
     time:Utc? capturedAt = coinRow.walletCapturedAt;
+    int threshold = settings.coinMonthThreshold;
+    int counted = int:max(0, monthPoints);
     return {
         walletsEnabled: settings.coinWalletsEnabled,
+        rule: scoring:RULE_MONTHLY_THRESHOLD,
         blockPoints: settings.coinBlockPoints,
         blockCoins: settings.coinBlockCoins,
-        schedule: settings.coinSchedule,
+        schedule: "MONTHLY",
+        thresholdPoints: threshold,
+        monthPoints: counted,
+        pointsToThreshold: int:max(0, threshold - counted),
+        conversionDay: settings.coinConversionDay,
+        nextConversionOn: scoring:nextConversionDate(now, settings.coinConversionDay),
         heldPoints: held,
-        // Converted so far: the PAID rows less what the last conversion carried over (a PAID row's points can sit in
-        // the carry). Points waiting for the PO team (action required) aren't PAID, so they aren't counted.
-        convertedPoints: int:max(0, summary.paid - coinRow.carryPoints),
-        carryPoints: coinRow.carryPoints,
-        pointsTowardNext: (held + coinRow.carryPoints) % settings.coinBlockPoints,
+        convertedPoints: summary.paid < 0 ? 0 : summary.paid,
+        expiredPoints: summary.expired < 0 ? 0 : summary.expired,
+        // Older screens: nothing carries any more, and "toward next" is this month's progress to the threshold.
+        carryPoints: 0,
+        pointsTowardNext: int:min(counted, threshold),
         coinsReceived: coinRow.coinsReceived,
         wallet: address is string && capturedAt is time:Utc ? walletDto(address, capturedAt) : ()
     };
+}
+
+# The points earned in `now`'s UTC month, from the monthly totals.
+#
+# + monthly - The person's months
+# + now - Time
+# + return - Points this month (0 when none)
+isolated function monthPointsOf(recognition:MonthPoints[] monthly, time:Utc now) returns int {
+    string month = time:utcToString(now).substring(0, 7);
+    foreach recognition:MonthPoints m in monthly {
+        if m.month == month {
+            return m.points;
+        }
+    }
+    return 0;
 }
 
 # Current point values per action (`GET /point-values`, every employee): what each activity earns today.

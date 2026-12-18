@@ -386,7 +386,8 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
         fakeSettingRows = [
             {key: "coin.block_points", value: 100, updatedBy: "seed", updatedAt: at, version: 1},
             {key: "coin.block_coins", value: 10, updatedBy: "seed", updatedAt: at, version: 1},
-            {key: "coin.schedule", value: "MONTHLY", updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "coin.month_threshold_points", value: 100, updatedBy: "seed", updatedAt: at, version: 1},
+            {key: "coin.conversion_day", value: 5, updatedBy: "seed", updatedAt: at, version: 1},
             // Retired with pasting post links (ADR-051): still seeded, never listed.
             {key: "external_share.daily_limit", value: 3, updatedBy: "seed", updatedAt: at, version: 1},
             {key: "own_post.weekly_limit", value: 3, updatedBy: "seed", updatedAt: at, version: 1},
@@ -414,9 +415,10 @@ function testPoSettingsAreTheBusinessNumbersOnly() returns error? {
     http:Response employeeTry = check send("GET", "/po/settings", (), check employee("not-a-po"));
     test:assertEquals(employeeTry.statusCode, 403);
 
-    // The Coins rate and schedule are an admin's: one PO can't change what every employee is paid, or how often.
-    foreach string key in ["coin.block_points", "coin.block_coins", "coin.schedule"] {
-        json value = key == "coin.schedule" ? "DAILY" : 50;
+    // The Coins rule is an admin's: one PO can't change what every employee is paid, or when.
+    foreach string key in ["coin.block_points", "coin.block_coins", "coin.month_threshold_points",
+            "coin.conversion_day"] {
+        json value = key == "coin.conversion_day" ? 10 : 50;
         http:Response rate = check send("PUT", "/po/settings", {changes: [{key, value, version: 1}]}, token);
         test:assertEquals(rate.statusCode, 403, key);
         test:assertEquals(check codeIn(rate), "ROLE_NOT_PERMITTED", key);

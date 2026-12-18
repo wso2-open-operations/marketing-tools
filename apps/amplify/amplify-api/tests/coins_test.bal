@@ -131,7 +131,7 @@ isolated function mockCoinSummary(types:EmployeeId employeeId) returns scoring:C
     lock {
         w = storedWallets[employeeId].clone();
     }
-    return {coinsReceived: w is () ? 0 : 20, carryPoints: 0, walletAddress: w is () ? () : w.walletAddress,
+    return {coinsReceived: w is () ? 0 : 20, walletAddress: w is () ? () : w.walletAddress,
         walletCapturedAt: w is () ? () : w.capturedAt};
 }
 
@@ -208,7 +208,13 @@ function testCoinCapsAreAdminSettings() {
         {key: "coin.max_coins_per_run", value: -1, updatedBy: "a", updatedAt: [0, 0], version: 1}
     ]);
     test:assertEquals([s.coinMaxPerPerson, s.coinMaxPerRun], [200, 50000]);
-    test:assertTrue(touchesSchedule(["coin.schedule"]));
+    test:assertTrue(touchesSchedule(["coin.conversion_day"]));
+    test:assertFalse(touchesSchedule(["coin.month_threshold_points"]), "the threshold is read by the run, not the scheduler");
+    Settings monthly = settingsOf([
+        {key: "coin.month_threshold_points", value: 150, updatedBy: "a", updatedAt: [0, 0], version: 1},
+        {key: "coin.conversion_day", value: 29, updatedBy: "a", updatedAt: [0, 0], version: 1}
+    ]);
+    test:assertEquals([monthly.coinMonthThreshold, monthly.coinConversionDay], [150, 5], "29 is past the 28th: the 5th");
     test:assertTrue(touchesSchedule(["coin.wallets_enabled"]));
 }
 

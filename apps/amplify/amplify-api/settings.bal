@@ -67,12 +67,14 @@ type Settings record {|
     int ownPostMaxPhotos = 5;
     # `mention.max_per_post`: most people or pages one post or one repost's thoughts may tag (1 to 20)
     int mentionMaxPerPost = types:MENTION_MAX_COUNT;
-    # `coin.block_points`: points in one conversion block
+    # `coin.block_points`: the rate, `coin.block_points` points = `coin.block_coins` Coins
     int coinBlockPoints = 100;
-    # `coin.block_coins`: Coins one block becomes
+    # `coin.block_coins`: Coins `coin.block_points` points become
     decimal coinBlockCoins = 10;
-    # `coin.schedule`: how often points convert, `MONTHLY` (the 1st), `WEEKLY` (Mondays) or `DAILY`
-    string coinSchedule = "MONTHLY";
+    # `coin.month_threshold_points`: points a person must earn in a month for that month to convert (all of them do)
+    int coinMonthThreshold = scoring:DEFAULT_MONTH_THRESHOLD_POINTS;
+    # `coin.conversion_day`: the day of the next month (1-28, 00:00 UTC) a month is decided and converted
+    int coinConversionDay = scoring:DEFAULT_CONVERSION_DAY;
     # `coin.wallets_enabled`: the automatic conversion sends Coins to captured wallets; off = points keep counting
     boolean coinWalletsEnabled = false;
     # `coin.verification_enabled`: the pre-coin verification job runs, and the conversion needs it, only when true
@@ -154,7 +156,8 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
     // 1 point = 0.01 Coins is block_points 1, block_coins 0.01.
     [SETTING_COIN_BLOCK_POINTS]: {kind: "int", min: 1, max: 10000},
     [SETTING_COIN_BLOCK_COINS]: {kind: "coins", max: 1000},
-    [SETTING_COIN_SCHEDULE]: {kind: "enum", values: ["MONTHLY", "WEEKLY", "DAILY"]},
+    [SETTING_COIN_MONTH_THRESHOLD]: {kind: "int", min: 1, max: 100000},
+    [SETTING_COIN_CONVERSION_DAY]: {kind: "int", min: 1, max: scoring:LAST_CONVERSION_DAY},
     [SETTING_COIN_WALLETS_ENABLED]: {kind: "boolean"},
     [SETTING_COIN_VERIFICATION_ENABLED]: {kind: "boolean"},
     [SETTING_COIN_MAX_PER_PERSON]: {kind: "int", min: 1, max: 1000000},
@@ -189,7 +192,8 @@ final readonly & map<SettingRule> EDITABLE_SETTINGS = {
 };
 
 # The business numbers the PO team changes on Amplify Admin (`GET/PUT /po/settings`): the own-post rules and the tag
-# limit. Switches, schedules and the Coins rate and schedule (`coin.block_points`, `coin.block_coins`, `coin.schedule`)
+# limit. Switches, schedules and the Coins rule (`coin.block_points`, `coin.block_coins`, `coin.month_threshold_points`,
+# `coin.conversion_day`)
 # stay with admins (`PUT /admin/settings`, which can change these too): one PO must not be able to change what every
 # employee is paid, or how often, on their own (threat model 18.6).
 final readonly & string[] PO_SETTINGS = [SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_OWN_POST_MIN_LENGTH,
@@ -197,8 +201,8 @@ final readonly & string[] PO_SETTINGS = [SETTING_OWN_POST_WEEKLY_LIMIT, SETTING_
 
 # Keys whose change is pushed to the scheduler.
 final readonly & string[] SCHEDULE_SETTINGS = [SETTING_RUN_SCHEDULE, SETTING_RUN_ENABLED, SETTING_MAINTENANCE_SCHEDULE,
-    SETTING_ENGAGEMENT_SYNC_ENABLED, SETTING_ENGAGEMENT_SCHEDULE, SETTING_COIN_SCHEDULE, SETTING_COIN_WALLETS_ENABLED,
-    SETTING_COIN_VERIFICATION_ENABLED,
+    SETTING_ENGAGEMENT_SYNC_ENABLED, SETTING_ENGAGEMENT_SCHEDULE, SETTING_COIN_CONVERSION_DAY,
+    SETTING_COIN_WALLETS_ENABLED, SETTING_COIN_VERIFICATION_ENABLED,
     SETTING_REACH_ENABLED, SETTING_REACH_SCHEDULE, SETTING_RECHECK_ENABLED, SETTING_RECHECK_SCHEDULE];
 
 # Whether a key is listed: every editable key, plus the read-only ones the admin screen shows. Seeded keys nobody
@@ -333,8 +337,11 @@ isolated function settingsOf(store:Setting[] rows) returns Settings {
                 decimal? blockCoins = coinAmountOf(v);
                 s.coinBlockCoins = blockCoins is decimal ? blockCoins : s.coinBlockCoins;
             }
-            SETTING_COIN_SCHEDULE => {
-                s.coinSchedule = v == "WEEKLY" ? "WEEKLY" : v == "DAILY" ? "DAILY" : "MONTHLY";
+            SETTING_COIN_MONTH_THRESHOLD => {
+                s.coinMonthThreshold = v is int && v > 0 ? v : s.coinMonthThreshold;
+            }
+            SETTING_COIN_CONVERSION_DAY => {
+                s.coinConversionDay = v is int && v >= 1 && v <= scoring:LAST_CONVERSION_DAY ? v : s.coinConversionDay;
             }
             SETTING_COIN_WALLETS_ENABLED => {
                 s.coinWalletsEnabled = v == true;

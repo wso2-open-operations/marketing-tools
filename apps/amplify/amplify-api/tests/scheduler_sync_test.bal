@@ -206,8 +206,8 @@ function testScheduleChangeCommitsThenPushes() returns error? {
     json body = check res.getJsonPayload();
     test:assertEquals(check body.schedulerSync, "SYNCED");
     test:assertEquals(takeEvents(), ["commit", "push:amplify-run=*/10 * * * *", "push:amplify-maintenance-partitions=0 2 * * *",
-        "push:amplify-engagement-sync=0 */2 * * *", "push:amplify-coins-convert=0 2 1 * *",
-        "push:amplify-coins-verify=0 1 1 * *",
+        "push:amplify-engagement-sync=0 */2 * * *", "push:amplify-coins-convert=0 2 5-28 * *",
+        "push:amplify-coins-verify=0 1 5-28 * *",
 
         "push:amplify-reach-refresh=30 3 * * *", "push:amplify-deletion-check=@every 15m"]);
     scheduler:JobSpec run = check fakeScheduler.job(JOB_RUN).ensureType();
@@ -424,22 +424,22 @@ function testCoinsConversionJobFollowsTheCoinSettings() returns error? {
     test:assertEquals(off.id, JOB_COINS_CONVERT);
     test:assertEquals(off.uri, "http://amplify-jobs:9598/coins/convert");
     test:assertFalse(off.enabled, "off until an admin turns wallets on");
-    test:assertEquals(off.schedule, "0 2 1 * *", "MONTHLY: the 1st at 02:00 UTC");
+    test:assertEquals(off.schedule, "0 2 5-28 * *", "from the conversion day (the 5th) to the 28th, 02:00 UTC");
     test:assertEquals(off.deadlineSeconds, 600, "outlives coinsMaxSeconds (540)");
     test:assertEquals(off.retryCount, 1);
-    test:assertEquals(desiredJobs({coinSchedule: "WEEKLY"})[3].schedule, "0 2 * * 1");
-    test:assertEquals(desiredJobs({coinSchedule: "DAILY"})[3].schedule, "0 2 * * *");
+    test:assertEquals(desiredJobs({coinConversionDay: 1})[3].schedule, "0 2 1-28 * *");
+    test:assertEquals(desiredJobs({coinConversionDay: 40})[3].schedule, "0 2 5-28 * *", "an unusable day: the 5th");
     http:Response res = check putSetting("coin.wallets_enabled", true);
     test:assertEquals(res.statusCode, 200);
     test:assertEquals(check (check res.getJsonPayload()).schedulerSync, "SYNCED", "wallets_enabled is a schedule key");
     scheduler:JobSpec turnedOn = check fakeScheduler.job(JOB_COINS_CONVERT).ensureType();
     test:assertTrue(turnedOn.enabled);
-    http:Response weekly = check putSetting("coin.schedule", "WEEKLY");
-    test:assertEquals(weekly.statusCode, 200);
+    http:Response tenth = check putSetting("coin.conversion_day", 10);
+    test:assertEquals(tenth.statusCode, 200);
     scheduler:JobSpec moved = check fakeScheduler.job(JOB_COINS_CONVERT).ensureType();
-    test:assertEquals(moved.schedule, "0 2 * * 1");
+    test:assertEquals(moved.schedule, "0 2 10-28 * *");
     scheduler:JobSpec verifyMoved = check fakeScheduler.job(JOB_COINS_VERIFY).ensureType();
-    test:assertEquals([verifyMoved.schedule, verifyMoved.enabled], ["0 1 * * 1", false],
+    test:assertEquals([verifyMoved.schedule, verifyMoved.enabled], ["0 1 10-28 * *", false],
             "an hour before; off while coin.verification_enabled is off (the default)");
     http:Response verifyOn = check putSetting("coin.verification_enabled", true);
     test:assertEquals(check (check verifyOn.getJsonPayload()).schedulerSync, "SYNCED", "a schedule key");
@@ -453,10 +453,9 @@ function testCoinsVerifyJobRunsAnHourBeforeTheConversion() {
     test:assertEquals(off.id, JOB_COINS_VERIFY);
     test:assertEquals(off.uri, "http://amplify-jobs:9598/coins/verify");
     test:assertFalse(off.enabled, "off until an admin turns wallets on");
-    test:assertEquals(off.schedule, "0 1 1 * *", "MONTHLY: the 1st at 01:00 UTC");
+    test:assertEquals(off.schedule, "0 1 5-28 * *", "an hour before the conversion, on the same days");
     test:assertEquals(off.deadlineSeconds, 1800, "covers two runs of coinsVerifyMaxSeconds (540) and the 600 s retry interval");
-    test:assertEquals(desiredJobs({coinSchedule: "WEEKLY"})[4].schedule, "0 1 * * 1");
-    test:assertEquals(desiredJobs({coinSchedule: "DAILY"})[4].schedule, "0 1 * * *");
+    test:assertEquals(desiredJobs({coinConversionDay: 3})[4].schedule, "0 1 3-28 * *");
     test:assertFalse(desiredJobs({coinWalletsEnabled: true})[4].enabled, "verification off by default: no job");
     test:assertTrue(desiredJobs({coinWalletsEnabled: true, coinVerificationEnabled: true})[4].enabled);
     test:assertFalse(desiredJobs({coinVerificationEnabled: true})[4].enabled, "never without wallets");
