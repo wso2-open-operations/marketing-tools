@@ -1797,7 +1797,7 @@ components:
             TOKEN_EXPIRED, TOKEN_NOT_YET_VALID, TOKEN_ISSUER_INVALID, TOKEN_AUDIENCE_INVALID, TOKEN_CLAIMS_INVALID,
             ROUTE_NOT_PERMITTED, ROLE_NOT_PERMITTED, DEPENDENCY_UNAVAILABLE, EMAIL_CONFLICT, VALIDATION_FAILED,
             NOT_FOUND, METHOD_NOT_ALLOWED, PAYLOAD_TOO_LARGE, VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR,
-            CAMPAIGN_ALREADY_REGISTERED, NOT_WSO2_RESOURCE, INVALID_CAMPAIGN, INVALID_WINDOW, CAMPAIGN_ARCHIVED,
+            CAMPAIGN_ALREADY_REGISTERED, NOT_WSO2_RESOURCE, INVALID_CAMPAIGN, INVALID_WINDOW, CLOSES_AT_REQUIRED, CAMPAIGN_ARCHIVED,
             POST_HAS_ACTIVITY, CAMPAIGN_CLOSED, OAUTH_STATE_INVALID, OAUTH_REDIRECT_MISMATCH, MISSING_SCOPE, MEMBER_ALREADY_LINKED, CONNECTION_REMOVED,
             LINKEDIN_NOT_CONNECTED, PHOTO_UPLOAD_LIMIT_REACHED, NEEDS_RECONNECT, DUPLICATE_ACTION, COMMENTARY_REQUIRED, COMMENTARY_NOT_ALLOWED,
             COMMENTARY_TOO_LONG, FEATURE_DISABLED, CERTIFICATION_REQUIRED, EVIDENCE_ALREADY_CLAIMED,
@@ -1937,7 +1937,7 @@ components:
         isPriority: {type: boolean, default: false}
         tags: {type: array, maxItems: 20, items: {type: string, maxLength: 50}}
         opensAt: {type: string, format: date-time}
-        closesAt: {type: string, format: date-time, description: "Default `opensAt` + `campaign.default_window_days` (C7)"}
+        closesAt: {type: string, format: date-time, description: "Default `opensAt` + `campaign.default_window_days` (C7). Required for an Event (`EVENT`) post: no default, 422 `CLOSES_AT_REQUIRED` without it"}
     CampaignPatch:
       type: object
       additionalProperties: false
@@ -1963,7 +1963,7 @@ components:
         isPriority: {type: boolean}
         tags: {type: array, maxItems: 20, items: {type: string, maxLength: 50}}
         opensAt: {type: string, format: date-time}
-        closesAt: {type: string, format: date-time}
+        closesAt: {type: string, format: date-time, description: "Required when the edit moves the post into Event (`EVENT`) from another category: 422 `CLOSES_AT_REQUIRED` without it"}
     CampaignRegistration:
       type: object
       required: [campaign, run]
@@ -2331,7 +2331,7 @@ components:
         createdAt: {type: string, format: date-time}
         status: {type: string, nullable: true, enum: [HELD, PAID, null]}
         paidAt: {type: string, format: date-time, nullable: true, description: "When the row became Coins (PAID only)"}
-        coinReference: {type: string, nullable: true, description: "The CNV- reference of the Coins conversion that took the row (set while the transfer is in progress, kept once PAID; ADR-048)"}
+        coinReference: {type: string, nullable: true, description: "The CNV- reference of the Coins conversion that took the row (set while the transfer is in progress, kept once PAID; ADR-048), EXP-YYYY-MM when the row's month closed without it converting, or EXP-EARLIER when the one-time catch-up left it unconverted (V043; never paid). The catch-up's conversions use CNV-EARLIER-…"}
         verification: {type: string, nullable: true, enum: [VERIFIED, REMOVED, UNVERIFIABLE, PO_CLEARED, null], description: "Pre-coin verification (V027): VERIFIED the LinkedIn activity was there at verifiedAt; REMOVED it was gone and the row was reversed (\"No longer on LinkedIn\"); UNVERIFIABLE it could not be checked and the row is action required; PO_CLEARED a PO cleared it. Null: not checked yet, or never checked (adjustments, reversals and own-post claims submitted as a link are not; own posts written in Amplify are checked like reposts)"}
         verifiedAt: {type: string, format: date-time, nullable: true, description: "When verification was last set"}
         verificationReason: {type: string, nullable: true, enum: [NO_TOKEN, TOKEN_EXPIRED, NOT_PERMITTED, NO_ACTIVITY, SOURCE_NOT_FOUND, MEMBER_ERASED, null], description: "UNVERIFIABLE only: why the row could not be checked"}
@@ -2339,7 +2339,8 @@ components:
         campaignTitle: {type: string, nullable: true, description: "History rows only: the post the points were earned on"}
         ownPostUrl: {type: string, nullable: true, description: "History rows of OWN_POST only: the employee's own post on LinkedIn (absent on other rows; null when no valid post id was recorded)"}
         reversedBy: {type: string, nullable: true, description: "History rows only: the reference of the row that reversed this one"}
-        settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED], description: "History rows only: HELD counts toward the next Coins, PAID became Coins, ACTION_REQUIRED waits for the PO team"}
+        settlement: {type: string, enum: [HELD, PAID, EXPIRED, ACTION_REQUIRED], description: "History rows only: HELD counts toward its month's Coins, PAID became Coins, EXPIRED its month closed without it converting (never paid), ACTION_REQUIRED waits for the PO team"}
+        earlierPoints: {type: boolean, description: "History rows only, present (true) on rows of the one-time catch-up: points earned before the monthly rule that converted together (PAID) or closed under the target (EXPIRED)"}
         shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
     ShareMetrics:
       type: object
@@ -2383,7 +2384,8 @@ components:
         removalReason: {type: string, nullable: true, enum: [DUPLICATE, NOT_A_REAL_REPOST, SPAM, OTHER, null], description: "As in LedgerEntry"}
         campaignTitle: {type: string, nullable: true}
         reversedBy: {type: string, nullable: true}
-        settlement: {type: string, enum: [HELD, PAID, ACTION_REQUIRED]}
+        settlement: {type: string, enum: [HELD, PAID, EXPIRED, ACTION_REQUIRED]}
+        earlierPoints: {type: boolean, description: "As in LedgerEntry"}
         shareMetrics: {$ref: "#/components/schemas/ShareMetrics"}
         coins: {type: number, description: "COIN_CONVERSION only: Coins sent (at most 2 decimal places, e.g. 0.37)"}
         conversionStatus: {type: string, enum: [SENT, IN_PROGRESS], description: "COIN_CONVERSION only: SENT, or IN_PROGRESS while the transfer is not confirmed"}
@@ -2520,18 +2522,29 @@ components:
         standing: {$ref: "#/components/schemas/PersonalStanding"}
         coins:
           type: object
-          description: Coins for points. Points convert automatically, only in whole blocks; the rest carries over (ADR-048).
+          description: >-
+            Coins for points, once a month (ADR-048 amendment 2026-12-18): on `conversionDay` the month just ended is
+            decided. When a person's points earned in it reach `thresholdPoints`, all of them become Coins at the rate
+            (`blockPoints` points = `blockCoins` Coins: 150 points at 100 = 10 are 15 Coins); below it nothing converts.
+            Either way nothing carries to the next month.
           required: [walletsEnabled, blockPoints, blockCoins, schedule, heldPoints, convertedPoints, carryPoints,
             pointsTowardNext, coinsReceived, wallet]
           properties:
             walletsEnabled: {type: boolean, description: "The automatic conversion sends Coins to captured wallets (false: points keep counting)"}
-            blockPoints: {type: integer}
-            blockCoins: {type: number, description: "Coins one block of blockPoints becomes, at most 2 decimal places (1 point = 0.01 Coins is blockPoints 1, blockCoins 0.01)"}
-            schedule: {type: string, enum: [MONTHLY, WEEKLY, DAILY]}
-            heldPoints: {type: integer, description: "Points not yet paid out"}
-            convertedPoints: {type: integer, minimum: 0, description: "Points that became Coins: the PAID rows less carryPoints (a part block a conversion carried over). Points waiting for the PO team (action required) are not counted"}
-            carryPoints: {type: integer, description: "What the last conversion carried over; counts toward the next block"}
-            pointsTowardNext: {type: integer, description: "Progress to the next block (held plus carry)"}
+            rule: {type: string, enum: [MONTHLY_THRESHOLD], description: "The conversion rule: a month converts in full once it reaches thresholdPoints"}
+            blockPoints: {type: integer, description: "The rate: blockPoints points = blockCoins Coins"}
+            blockCoins: {type: number, description: "Coins blockPoints points become, at most 2 decimal places (1 point = 0.01 Coins is blockPoints 1, blockCoins 0.01)"}
+            schedule: {type: string, enum: [MONTHLY, WEEKLY, DAILY], description: "Always MONTHLY now"}
+            thresholdPoints: {type: integer, description: "Points a month must reach to convert (`coin.month_threshold_points`)"}
+            monthPoints: {type: integer, minimum: 0, description: "Points earned this UTC month, as the monthly leaderboard counts them"}
+            pointsToThreshold: {type: integer, minimum: 0, description: "Points still needed this month to reach thresholdPoints (0 once reached)"}
+            conversionDay: {type: integer, minimum: 1, maximum: 28, description: "Day of the next month (00:00 UTC) a month is decided"}
+            nextConversionOn: {type: string, format: date, description: "When this month's points convert (YYYY-MM-DD)"}
+            heldPoints: {type: integer, description: "Points not yet paid out whose month is still open"}
+            convertedPoints: {type: integer, minimum: 0, description: "Points that became Coins (the PAID rows)"}
+            expiredPoints: {type: integer, description: "Points of closed months that did not convert (below the threshold, or not eligible when the month was decided); never paid"}
+            carryPoints: {type: integer, description: "Deprecated: always 0, nothing carries over any more"}
+            pointsTowardNext: {type: integer, description: "Deprecated: this month's points, at most thresholdPoints (use monthPoints)"}
             coinsReceived: {type: number, description: "Coins the conversion has sent to the caller (at most 2 decimal places)"}
             wallet:
               allOf: [{$ref: "#/components/schemas/CoinWallet"}]

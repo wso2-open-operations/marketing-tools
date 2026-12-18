@@ -530,7 +530,7 @@ modules = [
 [[package]]
 org = "wso2"
 name = "amplify_domain"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
 	{org = "ballerina", name = "file"},
 	{org = "ballerina", name = "io"},

@@ -367,3 +367,38 @@ function postIdAndLinkGetTheRegistrationChecks() returns error? {
             [...DEFAULT_POST_LINK_ORIGINS, "http://localhost:19091"]);
     test:assertEquals(ok.resourceUrl, "http://localhost:19091/p");
 }
+
+@test:Config
+function eventPostNeedsAnEnd() returns error? {
+    CampaignDraft event = draft();
+    event.categoryCode = "EVENT";
+    // No default window for an event: the end is required.
+    test:assertEquals(code(newCampaign(event, POLICY, "id-e", "mkt-1", T0)), ERR_CLOSES_AT_REQUIRED);
+    CampaignDraft withEnd = event.clone();
+    withEnd.closesAt = types:addDays(T0, 3);
+    Campaign ends = check newCampaign(withEnd, POLICY, "id-e", "mkt-1", T0);
+    test:assertEquals(ends.closesAt, types:addDays(T0, 3), "the given end, not the 30-day default");
+    // Still a real window: the end must come after the start.
+    CampaignDraft backwards = event.clone();
+    backwards.closesAt = types:addDays(T0, -1);
+    test:assertEquals(code(newCampaign(backwards, POLICY, "id-e", "mkt-1", T0)), types:ERR_INVALID_WINDOW);
+    // Other categories keep the default.
+    Campaign product = check newCampaign(draft(), POLICY, "id-p", "mkt-1", T0);
+    test:assertEquals(product.closesAt, types:addDays(T0, DEFAULT_WINDOW_DAYS));
+    // The list is a policy setting.
+    CampaignPolicy noRule = {wso2OrganizationUrn: WSO2_ORG, endRequiredCategories: []};
+    Campaign defaulted = check newCampaign(event, noRule, "id-n", "mkt-1", T0);
+    test:assertEquals(defaulted.closesAt, types:addDays(T0, DEFAULT_WINDOW_DAYS));
+}
+
+@test:Config
+function movingIntoEventNeedsAnEnd() returns error? {
+    Campaign product = check newCampaign(draft(), POLICY, "id-p", "mkt-1", T0);
+    test:assertEquals(code(applyPatch(product, {categoryCode: "EVENT"}, T0)), ERR_CLOSES_AT_REQUIRED);
+    Campaign moved = check applyPatch(product, {categoryCode: "EVENT", closesAt: types:addDays(T0, 2)}, T0);
+    test:assertEquals(moved.categoryCode, "EVENT");
+    test:assertEquals(moved.closesAt, types:addDays(T0, 2));
+    // Already an event with its end: other edits don't ask again.
+    Campaign retitled = check applyPatch(moved, {title: "Meet us at the summit"}, T0);
+    test:assertEquals(retitled.closesAt, types:addDays(T0, 2));
+}

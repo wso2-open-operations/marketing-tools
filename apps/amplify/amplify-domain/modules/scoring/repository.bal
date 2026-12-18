@@ -135,6 +135,12 @@ public isolated class PgLedgerRepository {
             if before.status == types:PAID {
                 fail types:domainError(types:ERR_ALREADY_PAID, "These points became Coins and can't change");
             }
+            string? claimed = before.coin_reference;
+            if claimed is string && claimed.startsWith(EXPIRED_PREFIX) {
+                // Its month closed without it converting (V043): nothing can pay it any more, so nothing to settle.
+                fail types:domainError(types:ERR_ALREADY_PAID,
+                        "This month has closed for Coins; these points no longer convert");
+            }
             if before.coin_reference !is () {
                 // A conversion has claimed the row (its transfer may be on the way): holding it now would report a
                 // hold while the Coins are sent, and a failed transfer would leave it claimed. It is settled by the

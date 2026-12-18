@@ -56,8 +56,8 @@ type RecheckSettings record {|
     int dailyBudget = DEFAULT_RECHECK_DAILY_CALL_BUDGET;
     # `coin.wallets_enabled`: the Coins window applies only when conversions run
     boolean walletsEnabled = false;
-    # `coin.schedule`: which days are conversion days
-    string coinSchedule = "MONTHLY";
+    # `coin.conversion_day`: the conversion runs every day from it to the 28th (V043)
+    int conversionDay = scoring:DEFAULT_CONVERSION_DAY;
     # `engagement.daily_call_budget`
     int pageBudget = DEFAULT_DAILY_CALL_BUDGET;
     # `coin.verify_member_daily_call_budget`
@@ -80,7 +80,7 @@ isolated function runDeletionCheck(VerifyStore st, RecheckSettings settings, lin
     if !settings.enabled {
         return <VerifySkipped>{reason: RECHECK_OFF};
     }
-    if settings.walletsEnabled && inCoinsWindow(settings.coinSchedule, now) {
+    if settings.walletsEnabled && inCoinsWindow(settings.conversionDay, now) {
         return <VerifySkipped>{reason: COINS_WINDOW};
     }
     if member is () || cipher is () {
@@ -103,18 +103,18 @@ isolated function runDeletionCheck(VerifyStore st, RecheckSettings settings, lin
 }
 
 # Whether `now` is in a conversion day's Coins window: 00:50 to 03:00 UTC, around the pre-coin verification (01:00)
-# and the conversion (02:00), on the days `coin.schedule` converts (every day, Mondays, or the 1st).
+# and the conversion (02:00), on the days the conversion runs (`coin.conversion_day` to the 28th, V043).
 #
-# + coinSchedule - `coin.schedule`
+# + conversionDay - `coin.conversion_day`
 # + now - Run time
 # + return - True inside the window
-isolated function inCoinsWindow(string coinSchedule, time:Utc now) returns boolean {
+isolated function inCoinsWindow(int conversionDay, time:Utc now) returns boolean {
     time:Civil c = time:utcToCivil(now);
-    boolean conversionDay = coinSchedule == "DAILY"
-        || (coinSchedule == "WEEKLY" && time:dayOfWeek(c) == time:MONDAY)
-        || (coinSchedule != "DAILY" && coinSchedule != "WEEKLY" && c.day == 1);
+    int first = conversionDay >= 1 && conversionDay <= scoring:LAST_CONVERSION_DAY ? conversionDay
+        : scoring:DEFAULT_CONVERSION_DAY;
+    boolean converting = c.day >= first && c.day <= scoring:LAST_CONVERSION_DAY;
     int minuteOfDay = c.hour * 60 + c.minute;
-    return conversionDay && minuteOfDay >= 50 && minuteOfDay < 180;
+    return converting && minuteOfDay >= 50 && minuteOfDay < 180;
 }
 
 # The deletion check's settings from rows; missing or malformed values keep the defaults.
@@ -144,8 +144,8 @@ isolated function toRecheckSettings(store:Setting[] rows) returns RecheckSetting
             "coin.wallets_enabled" => {
                 s.walletsEnabled = v == true;
             }
-            "coin.schedule" => {
-                s.coinSchedule = v == "WEEKLY" ? "WEEKLY" : v == "DAILY" ? "DAILY" : "MONTHLY";
+            "coin.conversion_day" => {
+                s.conversionDay = v is int && v >= 1 && v <= scoring:LAST_CONVERSION_DAY ? v : s.conversionDay;
             }
             "engagement.daily_call_budget" => {
                 s.pageBudget = v is int && v >= 0 ? v : s.pageBudget;

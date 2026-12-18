@@ -189,10 +189,11 @@ final readonly & string[] AUTH_INTERNAL = [auth:KEYS_UNAVAILABLE, "RS256"];
 final readonly & string[] RENAMED = [types:ERR_CAMPAIGN_NOT_OPEN, types:ERR_CONNECTION_NEEDS_RECONNECT,
     types:ERR_SHARE_ALREADY_QUEUED, types:ERR_SHARE_ALREADY_PUBLISHED];
 
-# Every domain code amplify_common defines (they pass through `failure()` unchanged unless renamed).
+# Every domain code amplify_common defines, plus the ones a domain module defines (they pass through `failure()`
+# unchanged unless renamed).
 #
 # + return - Codes
-function domainCodes() returns string[] => [types:ERR_INVALID_EMPLOYEE_ID, types:ERR_INVALID_EMAIL,
+function domainCodes() returns string[] => [campaign:ERR_CLOSES_AT_REQUIRED, types:ERR_INVALID_EMPLOYEE_ID, types:ERR_INVALID_EMAIL,
     types:ERR_INVALID_MEMBER_URN, types:ERR_INVALID_POST_URN, types:ERR_INVALID_EVIDENCE_URL,
     types:ERR_EVIDENCE_URL_NOT_HTTPS, types:ERR_EVIDENCE_URL_TOO_LONG, types:ERR_EVIDENCE_URL_CREDENTIALS,
     types:ERR_EVIDENCE_URL_IP_HOST, types:ERR_INVALID_LEDGER_REFERENCE, types:ERR_INVALID_UUID,

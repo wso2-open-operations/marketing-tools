@@ -196,3 +196,43 @@ converted until a PO cleared each row.
   not taken back).
 - The deletion check (ADR-053) stays off for the same reason.
 
+
+## Amendment 2026-12-18: a monthly threshold, no carry-over (V043, S025)
+
+Decided by the product owner: Coins reward a month of activity, not a running total.
+
+- **Once a month, for the month just ended.** On `coin.conversion_day` (S025, default the 5th, 1-28, 00:00 UTC) the
+  run decides the month before. A run before that day does nothing (`202 SKIPPED NOT_DUE`). The scheduler fires the
+  conversion every day from that day to the 28th (`0 2 <day>-28 * *`; the verification job an hour earlier): the
+  first run decides the month, the later ones only finish it (refused transfers retried, wallets captured since,
+  a run stopped at its time limit, reconciles). The days between the month's end and the conversion day give the PO
+  team time to correct the month (reversals, settlements) before it is decided. `coin.schedule` is no longer read.
+- **Threshold, then all of it.** An employee whose convertible points earned in the month reach
+  `coin.month_threshold_points` (S025, default 100) gets all of them as Coins at the rate (`coin.block_points` =
+  `coin.block_coins`, 100 = 10 today): 150 points are 15 Coins, truncated to whole cents. Below the threshold nothing
+  converts.
+- **No carry-over.** Nothing is carried in or out (`scoring_coin_issue.rule = 'MONTHLY_THRESHOLD'`, carry 0; V043's
+  check). Points a cap holds back are not carried either; someone the run cap leaves out is not decided, so the month
+  stays open for a rerun once an admin raises the cap.
+- **Which rows count is unchanged.** The same eligibility as before (`isConvertible`, the V027 pairs,
+  `coin.verification_enabled` as configured); the rule only adds the month. A row counts in the month it was earned
+  (`created_at`, UTC, as the monthly leaderboard counts it); a reversal of points not yet paid counts in the month of
+  the row it reverses, so a pair stays together. A reversal of points already paid counts in its own month and lowers
+  that month's total (Coins sent are never taken back).
+- **A closed month is marked.** When a month's run ends DONE, its unpaid rows of everyone with nothing left to settle
+  (below the threshold, not eligible, a SENT issue's leftovers) get `coin_reference = 'EXP-YYYY-MM'`; the next month's
+  run marks whatever any earlier month still left (a skipped wallet, a transfer that never went through by then). An
+  expired row is never paid (every conversion query takes rows without a coin_reference), the PO can no longer settle
+  it, history shows it as `EXPIRED` and `GET /me/points` counts it in `expiredPoints`. Each expiry writes a
+  `CoinPointsExpired` audit row.
+- **Rollout: a one-time catch-up** (product owner's decision, 2026-12-18). The first run that decides a month (with
+  wallets on) records that month as the **cutover**: a run of its own, period `CATCHUP`, with
+  `covers_before` = the month's start (V043; one row ever, so the cutover never moves and is recorded, not a
+  setting). In that month's window, before the month itself, each employee's eligible points earned before the
+  cutover (phase 1 included, every earlier month), plus the `carry_out` of their last paid block-rule conversion,
+  are one bucket under the same threshold and rate: at or above it all of it converts (`rule = 'CATCH_UP'`,
+  reference `CNV-EARLIER-…`, the carry as `carry_in`), same caps, all-or-nothing balance check, retries and
+  reconciles; below it, it closes as `EXP-EARLIER`. Issues are unique per run and employee, so a rerun pays nobody
+  twice; after that window earlier points that still turn up close as `EXP-EARLIER` with the next month's run.
+  History labels them "Converted: earlier points" or "Not converted: earlier points under the target"
+  (`earlierPoints` on the history row). From then on only the monthly rule runs.

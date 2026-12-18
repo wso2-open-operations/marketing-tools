@@ -51,8 +51,8 @@ function testDeletionCheckSwitchWindowAndConfiguration() returns error? {
     FakeVerifyStore st = new ({}, ledger, [], [], (), []);
     test:assertEquals(check runDeletionCheck(st, {enabled: false}, new FakeMemberPosts(), (), syncCipher, (),
             RECHECK_T0), <VerifySkipped>{reason: RECHECK_OFF});
-    test:assertEquals(check runDeletionCheck(st, {walletsEnabled: true}, new FakeMemberPosts(), (), syncCipher, (),
-            VERIFY_T0), <VerifySkipped>{reason: COINS_WINDOW});
+    test:assertEquals(check runDeletionCheck(st, {walletsEnabled: true, conversionDay: 1}, new FakeMemberPosts(), (),
+            syncCipher, (), VERIFY_T0), <VerifySkipped>{reason: COINS_WINDOW}, "1 Dec 01:00 with conversions from the 1st");
     test:assertEquals(check runDeletionCheck(st, {}, (), (), syncCipher, (), RECHECK_T0),
             <VerifySkipped>{reason: "NOT_CONFIGURED"});
     test:assertEquals(ledger.marked(), {});
@@ -75,25 +75,26 @@ function testDeletionCheckStopsAtItsOwnBudget() returns error? {
 
 @test:Config
 function testCoinsWindowAndRecheckSettings() {
-    time:Utc monthly = VERIFY_T0; // 1 Dec 01:00
-    test:assertTrue(inCoinsWindow("MONTHLY", monthly));
-    test:assertTrue(inCoinsWindow("MONTHLY", time:utcAddSeconds(monthly, -600)), "00:50");
-    test:assertFalse(inCoinsWindow("MONTHLY", time:utcAddSeconds(monthly, -660)), "00:49");
-    test:assertFalse(inCoinsWindow("MONTHLY", time:utcAddSeconds(monthly, 7200)), "03:00");
-    test:assertFalse(inCoinsWindow("MONTHLY", RECHECK_T0), "the 4th");
-    test:assertTrue(inCoinsWindow("DAILY", RECHECK_T0), "every day");
-    test:assertFalse(inCoinsWindow("WEEKLY", RECHECK_T0), "2026-12-04 is a Friday");
-    test:assertTrue(inCoinsWindow("WEEKLY", time:utcAddSeconds(VERIFY_T0, 6 * 86400)), "2026-12-07 is a Monday");
+    time:Utc dec5 = time:utcAddSeconds(VERIFY_T0, 4 * 86400); // 5 Dec 01:00
+    test:assertTrue(inCoinsWindow(5, dec5));
+    test:assertTrue(inCoinsWindow(5, time:utcAddSeconds(dec5, -600)), "00:50");
+    test:assertFalse(inCoinsWindow(5, time:utcAddSeconds(dec5, -660)), "00:49");
+    test:assertFalse(inCoinsWindow(5, time:utcAddSeconds(dec5, 7200)), "03:00");
+    test:assertFalse(inCoinsWindow(5, RECHECK_T0), "the 4th is before the conversion day");
+    test:assertTrue(inCoinsWindow(5, time:utcAddSeconds(dec5, 23 * 86400)), "the 28th still converts");
+    test:assertFalse(inCoinsWindow(5, time:utcAddSeconds(dec5, 24 * 86400)), "the 29th does not");
+    test:assertTrue(inCoinsWindow(1, VERIFY_T0), "from the 1st");
+    test:assertFalse(inCoinsWindow(0, RECHECK_T0), "an unusable day is the 5th");
 
     RecheckSettings s = toRecheckSettings([
         setting("engagement.recheck_enabled", false), setting("engagement.recheck_interval_minutes", 1),
         setting("engagement.recheck_window_days", 3), setting("engagement.recheck_max_per_run", 10),
         setting("engagement.recheck_daily_call_budget", 50), setting("coin.wallets_enabled", true),
-        setting("coin.schedule", "WEEKLY"), setting("engagement.daily_call_budget", 100),
+        setting("coin.conversion_day", 3), setting("engagement.daily_call_budget", 100),
         setting("coin.verify_member_daily_call_budget", 500)
     ]);
     test:assertEquals(s, {enabled: false, intervalMinutes: 1, windowDays: 3, maxPerRun: 10, dailyBudget: 50,
-        walletsEnabled: true, coinSchedule: "WEEKLY", pageBudget: 100, memberBudget: 500});
+        walletsEnabled: true, conversionDay: 3, pageBudget: 100, memberBudget: 500});
     test:assertEquals(toRecheckSettings([setting("engagement.recheck_interval_minutes", 0),
         setting("engagement.recheck_daily_call_budget", "x")]), <RecheckSettings>{});
     test:assertTrue(schedulerMayCall("POST", ["engagement", "recheck"]));

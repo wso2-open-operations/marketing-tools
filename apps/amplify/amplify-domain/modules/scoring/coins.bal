@@ -14,10 +14,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Automatic Coins conversion (phase 2, ADR-048). Once a period (`coin.schedule`), every employee's HELD ledger points
-// not yet taken by a conversion, plus the carry of their last paid conversion, become Coins in whole blocks
-// (`coin.block_points` points = `coin.block_coins` Coins); the rest carries over. Caps: `coin.max_coins_per_person`
-// per run and `coin.max_coins_per_run` for the period; what a cap holds back carries over too.
+// Automatic Coins conversion (phase 2, ADR-048; monthly rule, amendment 2026-12-18, V043). Once a month, on
+// `coin.conversion_day` (00:00 UTC), the month just ended is decided: an employee whose convertible points earned in
+// that month reach `coin.month_threshold_points` gets all of them as Coins at the rate (`coin.block_points` points =
+// `coin.block_coins` Coins, so 150 points at 100 = 10 are 15 Coins, truncated to whole cents); below it nothing
+// converts. Nothing carries to the next month. Which rows are eligible is unchanged (`isConvertible` and the
+// repository's candidate query, V027); the rule only adds the month: a row counts in the month it was earned
+// (`created_at`, UTC, as the monthly leaderboard counts it), and a reversal of points not yet paid counts with the row
+// it reverses, so a pair stays in one month. Caps: `coin.max_coins_per_person` per month and `coin.max_coins_per_run`
+// for the month; what a cap holds back is not carried either (a person the run cap leaves out is not decided: the
+// month stays open for a rerun).
+//
+// One-time catch-up (amendment 2026-12-18, rollout): the first run that decides a month records it as the cutover
+// (`scoring_coin_run` period `CATCHUP`, `covers_before` = that month's start). In that month's window, before the month
+// itself, every employee's eligible points earned before the cutover (phase 1 included), plus the carry of their last
+// paid conversion under the old block rule, are one bucket: when it reaches the threshold, all of it converts at the
+// rate (`RULE_CATCH_UP`, references `CNV-EARLIER-…`); below it, it closes (`EXP-EARLIER`). Unique per run and employee,
+// so a rerun pays nobody twice; after that window only the monthly rule runs.
+//
+// The runs on the days after the decision day (to the 28th) only finish that month: retries of refused transfers,
+// people who captured a wallet since, a run stopped at its time limit, reconciles. When a month's run ends DONE, the
+// month's rows nobody can still be paid for are marked expired (`coin_reference = 'EXP-YYYY-MM'`); a month's run also
+// expires what any earlier month left, so an expired row is never paid.
 //
 // Per employee, three steps (the jobs' `POST /coins/convert` runs them):
 //   1. `begin` (one transaction): the issue row PENDING, and its `CNV-` reference set on the ledger rows it takes;
@@ -67,6 +85,43 @@ public const RUN_PARTIAL = "PARTIAL";
 public const RUN_STOPPED = "STOPPED";
 # `coin.wallets_enabled` is false: nothing ran, points keep counting.
 public const RUN_WALLETS_OFF = "WALLETS_OFF";
+# Before `coin.conversion_day`: the month just ended is not decided yet, nothing ran.
+public const RUN_NOT_DUE = "NOT_DUE";
+
+# Prefix of the mark a closed month leaves on its rows that did not convert (`EXP-2026-11`): never paid.
+public const string EXPIRED_PREFIX = "EXP-";
+
+# Issue rule before the monthly rule: whole blocks, the rest carried (V026, V034).
+public const RULE_BLOCKS = "BLOCKS";
+# The monthly rule (V043): all of the month's points at the rate once they reach the threshold, nothing carried.
+public const RULE_MONTHLY_THRESHOLD = "MONTHLY_THRESHOLD";
+# The one-time catch-up (V043): everything eligible earned before the cutover, plus an old carry, as one bucket.
+public const RULE_CATCH_UP = "CATCH_UP";
+
+# Rule of an issue.
+public type CoinRule RULE_BLOCKS|RULE_MONTHLY_THRESHOLD|RULE_CATCH_UP;
+
+# Period of the one catch-up run (`scoring_coin_run`).
+public const string CATCH_UP_PERIOD = "CATCHUP";
+# Prefix of a catch-up issue's reference (`CNV-EARLIER-…`): history tells converted earlier points apart.
+public const string CATCH_UP_REFERENCE_PREFIX = "CNV-EARLIER-";
+# Mark of earlier points the catch-up left unconverted.
+public const string EXPIRED_EARLIER = "EXP-EARLIER";
+
+# The one catch-up: its run and the cutover, the start of the first month the monthly rule decided.
+public type CatchUp record {|
+    # The catch-up run (`period` `CATCHUP`)
+    string id;
+    # Rows earned before this are the catch-up's
+    time:Utc coversBefore;
+|};
+
+# Default `coin.month_threshold_points`.
+public const int DEFAULT_MONTH_THRESHOLD_POINTS = 100;
+# Default `coin.conversion_day`.
+public const int DEFAULT_CONVERSION_DAY = 5;
+# Latest `coin.conversion_day` (every month has it).
+public const int LAST_CONVERSION_DAY = 28;
 
 # Why a run stopped.
 public const STOP_INSUFFICIENT_BALANCE = "INSUFFICIENT_BALANCE";
@@ -103,8 +158,12 @@ public type CoinSettings record {|
     decimal maxCoinsPerPerson = 500;
     # `coin.max_coins_per_run`
     decimal maxCoinsPerRun = 50000;
-    # `coin.schedule`: `MONTHLY`, `WEEKLY` or `DAILY`; names the period
+    # `coin.schedule`: no longer read by the conversion (monthly since V043); kept for the older rows
     string schedule = "MONTHLY";
+    # `coin.month_threshold_points`: a month converts only when its points reach this
+    int monthThresholdPoints = DEFAULT_MONTH_THRESHOLD_POINTS;
+    # `coin.conversion_day`: the day of the next month (1-28, 00:00 UTC) a month is decided
+    int conversionDay = DEFAULT_CONVERSION_DAY;
     # `coin.verify_max_age_hours`: an engagement row converts only when verified this recently (V027)
     int verifyMaxAgeHours = DEFAULT_VERIFY_MAX_AGE_HOURS;
     # `coin.verification_enabled`: whether an engagement row must be verified on LinkedIn (or cleared by a PO) before
@@ -125,9 +184,9 @@ public type ConvertibleRow record {|
 public type CoinCandidate record {|
     # Employee
     types:EmployeeId employeeId;
-    # carry_out of their last SENT issue
+    # Carry in: always 0 under the monthly rule (kept for the issue's columns)
     int carryIn;
-    # Their HELD rows no conversion has taken
+    # Their convertible rows of the month
     ConvertibleRow[] rows;
     # Captured wallet, `()` when none
     string? walletAddress;
@@ -141,14 +200,16 @@ public type CoinPlan record {|
     int pointsIn;
     # Carry in
     int carryIn;
-    # Coins, whole blocks (blocks x `blockCoins`)
+    # Coins
     decimal coins;
-    # Carry out
+    # Carry out (0 under the monthly rule)
     int carryOut;
     # Rate used
     int blockPoints;
     # Rate used
     decimal blockCoins;
+    # The rule the issue follows
+    CoinRule rule = RULE_BLOCKS;
     # Rows taken
     types:LedgerReference[] references;
     # Wallet, `()` when none (the issue is SKIPPED_NO_WALLET)
@@ -187,6 +248,18 @@ public type CoinIssue record {|
     time:Utc? nextAttemptAt;
     # When the last transfer call started
     time:Utc? attemptedAt;
+|};
+
+# The month a run decides: the month just ended, its bounds and the decision time.
+public type CoinMonth record {|
+    # `2026-11`
+    string period;
+    # First instant of the month, UTC
+    time:Utc 'start;
+    # First instant of the next month, UTC
+    time:Utc end;
+    # Decision time: `coin.conversion_day` of the next month, 00:00 UTC (no run decides the month before it)
+    time:Utc cutoff;
 |};
 
 # The run of one period (`scoring_coin_run`).
@@ -251,6 +324,12 @@ public type CoinRunReport record {|
     int notInDirectory = 0;
     # The period's totals
     CoinRunTotals? totals = ();
+    # Ledger rows marked expired by this run (a closed month's rows that did not convert)
+    int expired = 0;
+    # Whether this run did the one-time catch-up (the cutover month's window)
+    boolean catchUp = false;
+    # Transfers of the catch-up in this run (counted in `sent` too)
+    int catchUpSent = 0;
 |};
 
 # Run limits.
@@ -286,12 +365,63 @@ public type CoinRepository isolated object {
     # + return - Employee -> issue, or an error
     public isolated function issuesOf(string runId) returns map<CoinIssue>|error;
 
-    # Employees with convertible rows (`isConvertible`) or a carry, oldest waiting first.
+    # Employees with convertible rows (`isConvertible`, the same eligibility as before the monthly rule) earned in the
+    # month (a reversal of points not paid counts in the reversed row's month), oldest waiting first. No carry
+    # (`carryIn` 0).
     #
+    # + month - The month decided
     # + verifiedSince - An engagement row counts only when verified at or after this (or cleared by a PO); `()` = no
     # verification needed (`coin.verification_enabled` off)
     # + return - Candidates, or an error
-    public isolated function candidates(time:Utc? verifiedSince) returns CoinCandidate[]|error;
+    public isolated function candidates(CoinMonth month, time:Utc? verifiedSince) returns CoinCandidate[]|error;
+
+    # Marks expired (`EXP-YYYY-MM`) every unpaid, untaken row earned before `before` (HELD or action required): the
+    # months before the one being decided are closed. An audit row with the count.
+    #
+    # + before - Start of the month being decided
+    # + now - Time
+    # + return - Rows marked, or an error
+    public isolated function expireBefore(time:Utc before, time:Utc now) returns int|error;
+
+    # Marks expired the month's unpaid, untaken rows of everyone who has no issue still to settle in the run (none, or
+    # SENT): below the threshold, or left out at the cutoff. People with a FAILED, skipped or open issue, and the
+    # `undecided` ones the run passed over, keep theirs until the next month's run (`expireBefore`). An audit row with
+    # the count.
+    #
+    # + month - The month decided
+    # + runId - Its run
+    # + undecided - Employees the run did not decide (an open issue elsewhere, a back-off, rows changed under the plan)
+    # + now - Time
+    # + return - Rows marked, or an error
+    public isolated function expireMonth(CoinMonth month, string runId, string[] undecided, time:Utc now)
+        returns int|error;
+
+    # The one catch-up: records it, with `coversBefore` as the cutover, the first time; returns the recorded one after
+    # (its cutover never moves).
+    #
+    # + coversBefore - Start of the month this run decides
+    # + now - Time
+    # + return - The catch-up, or an error
+    public isolated function openCatchUp(time:Utc coversBefore, time:Utc now) returns CatchUp|error;
+
+    # Employees with convertible rows earned before the cutover (the same eligibility, a reversal of unpaid points in
+    # its row's month), or a carry left by their last paid block-rule conversion (`carryIn`), oldest waiting first.
+    #
+    # + before - The cutover
+    # + verifiedSince - As in `candidates`
+    # + return - Candidates, or an error
+    public isolated function catchUpCandidates(time:Utc before, time:Utc? verifiedSince) returns CoinCandidate[]|error;
+
+    # Marks `EXP-EARLIER` the unpaid, untaken rows earned before the cutover of everyone the catch-up decided (as
+    # `expireMonth` decides who). An audit row with the count.
+    #
+    # + runId - The catch-up run
+    # + before - The cutover
+    # + undecided - Employees the catch-up did not decide
+    # + now - Time
+    # + return - Rows marked, or an error
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided, time:Utc now)
+        returns int|error;
 
     # Coins already committed in the run (SENT, PENDING, UNKNOWN).
     #
@@ -398,6 +528,7 @@ public type CoinWalletRepository isolated object {
 # + verifiedSince - Verification cutoff; `()` = verification not considered
 # + return - True when convertible
 public isolated function isConvertible(types:LedgerEntry entry, time:Utc? verifiedSince = ()) returns boolean {
+    // An expired row (`EXP-`) has a coin_reference too: never convertible.
     if entry.status != types:HELD || entry.coinReference !is () {
         return false;
     }
@@ -407,77 +538,113 @@ public isolated function isConvertible(types:LedgerEntry entry, time:Utc? verifi
     return verificationCurrent(entry, verifiedSince);
 }
 
-# The period a run at `now` belongs to: `2026-12` (MONTHLY), the ISO week `2026-W49` (WEEKLY) or `2026-12-01`
-# (DAILY), all UTC.
-#
-# + schedule - `coin.schedule`
-# + now - Run time
-# + return - Period key
-public isolated function coinPeriod(string schedule, time:Utc now) returns string {
-    time:Civil c = time:utcToCivil(now);
-    if schedule == "DAILY" {
-        return string `${c.year}-${pad2(c.month)}-${pad2(c.day)}`;
-    }
-    if schedule == "WEEKLY" {
-        // ISO 8601: a week belongs to the year of its Thursday; 1970-01-01 was a Thursday.
-        int days = now[0] / 86400;
-        int weekday = (days + 3) % 7 + 1;
-        int thursday = days - weekday + 4;
-        time:Civil t = time:utcToCivil([thursday * 86400, 0]);
-        time:Utc|time:Error jan1 = time:utcFromCivil({year: t.year, month: 1, day: 1, hour: 0, minute: 0, second: 0,
-            utcOffset: {hours: 0, minutes: 0}});
-        int jan1Days = jan1 is time:Utc ? jan1[0] / 86400 : thursday;
-        int week = (thursday - jan1Days) / 7 + 1;
-        return string `${t.year}-W${pad2(week)}`;
-    }
-    return string `${c.year}-${pad2(c.month)}`;
-}
-
 isolated function pad2(int n) returns string => n < 10 ? "0" + n.toString() : n.toString();
 
-# Plans one employee's conversion: carry in plus the rows, in whole blocks, within the person cap and what is left
-# of the run cap; the rest carries out.
+# The month a run at `now` decides: the month before `now`'s, once `conversionDay` 00:00 UTC of `now`'s month has
+# come; `()` before that (the month is not decided yet). A day outside 1-28 falls back to the default.
 #
-# + candidate - What the employee brings
-# + settings - Rate and caps
+# + now - Run time
+# + conversionDay - `coin.conversion_day`
+# + return - The month, or `()` when not due
+public isolated function conversionMonth(time:Utc now, int conversionDay) returns CoinMonth? {
+    int day = conversionDay >= 1 && conversionDay <= LAST_CONVERSION_DAY ? conversionDay : DEFAULT_CONVERSION_DAY;
+    time:Civil c = time:utcToCivil(now);
+    time:Utc|time:Error thisMonth = utcMidnight(c.year, c.month, 1);
+    time:Utc|time:Error cutoff = utcMidnight(c.year, c.month, day);
+    int py = c.month == 1 ? c.year - 1 : c.year;
+    int pm = c.month == 1 ? 12 : c.month - 1;
+    time:Utc|time:Error lastMonth = utcMidnight(py, pm, 1);
+    if thisMonth is time:Error || cutoff is time:Error || lastMonth is time:Error || types:isBefore(now, cutoff) {
+        return ();
+    }
+    return {period: string `${py}-${pad2(pm)}`, 'start: lastMonth, end: thisMonth, cutoff};
+}
+
+# The date `conversionDay` of the month after `now`'s, `YYYY-MM-DD`: when the points earned this month convert.
+#
+# + now - Time
+# + conversionDay - `coin.conversion_day`
+# + return - The date
+public isolated function nextConversionDate(time:Utc now, int conversionDay) returns string {
+    int day = conversionDay >= 1 && conversionDay <= LAST_CONVERSION_DAY ? conversionDay : DEFAULT_CONVERSION_DAY;
+    time:Civil c = time:utcToCivil(now);
+    int y = c.month == 12 ? c.year + 1 : c.year;
+    int m = c.month == 12 ? 1 : c.month + 1;
+    return string `${y}-${pad2(m)}-${pad2(day)}`;
+}
+
+isolated function utcMidnight(int year, int month, int day) returns time:Utc|time:Error =>
+    time:utcFromCivil({year, month, day, hour: 0, minute: 0, second: 0, utcOffset: {hours: 0, minutes: 0}});
+
+# Plans one employee's month under the monthly rule: when the month's points reach the threshold, all of them convert
+# at the rate (truncated to whole cents), within the person cap and what is left of the run cap; nothing carries.
+#
+# + candidate - What the employee brings (their month's rows)
+# + settings - Rate, threshold and caps
 # + runRemaining - Coins left under the run cap; `()` = not counted (an employee without a wallet gets nothing now)
-# + return - The plan, or `()` when no whole block is due
-public isolated function planConversion(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining)
+# + return - The plan, or `()` when the month is below the threshold or nothing is due
+public isolated function planMonth(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining)
+        returns CoinPlan? => planBucket(candidate, settings, runRemaining, RULE_MONTHLY_THRESHOLD);
+
+# Plans one employee's catch-up: their points earned before the cutover plus an old carry, one bucket under the same
+# threshold and rate as a month.
+#
+# + candidate - What the employee brings (earlier rows and `carryIn`)
+# + settings - Rate, threshold and caps
+# + runRemaining - Coins left under the run cap; `()` = not counted
+# + return - The plan, or `()` when the bucket is below the threshold or nothing is due
+public isolated function planCatchUp(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining)
+        returns CoinPlan? => planBucket(candidate, settings, runRemaining, RULE_CATCH_UP);
+
+isolated function planBucket(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining, CoinRule rule)
         returns CoinPlan? {
     if settings.blockPoints <= 0 || !isCoinAmount(settings.blockCoins) {
         return ();
     }
-    int pointsIn = 0;
+    int rowPoints = 0;
     foreach ConvertibleRow r in candidate.rows {
-        pointsIn += r.points;
+        rowPoints += r.points;
     }
-    int eligible = candidate.carryIn + pointsIn;
-    int blocks = eligible > 0 ? eligible / settings.blockPoints : 0;
-    int personBlocks = wholeBlocks(settings.maxCoinsPerPerson, settings.blockCoins);
-    if personBlocks < blocks {
-        blocks = personBlocks;
+    int carryIn = rule == RULE_CATCH_UP && candidate.carryIn > 0 ? candidate.carryIn : 0;
+    int points = rowPoints + carryIn;
+    int threshold = settings.monthThresholdPoints < 1 ? 1 : settings.monthThresholdPoints;
+    if points < threshold {
+        return ();
+    }
+    decimal coins = wholeCents(<decimal>points * settings.blockCoins / <decimal>settings.blockPoints);
+    decimal personCap = wholeCents(settings.maxCoinsPerPerson);
+    if personCap < coins {
+        coins = personCap;
     }
     if runRemaining is decimal {
-        int runBlocks = wholeBlocks(runRemaining, settings.blockCoins);
-        if runBlocks < blocks {
-            blocks = runBlocks;
+        decimal runCap = wholeCents(runRemaining);
+        if runCap < coins {
+            coins = runCap;
         }
     }
-    if blocks <= 0 {
+    if coins <= 0d {
         return ();
     }
     return {
         employeeId: candidate.employeeId,
-        pointsIn,
-        carryIn: candidate.carryIn,
-        coins: <decimal>blocks * settings.blockCoins,
-        carryOut: eligible - blocks * settings.blockPoints,
+        pointsIn: rowPoints,
+        carryIn,
+        coins,
+        carryOut: 0,
         blockPoints: settings.blockPoints,
         blockCoins: settings.blockCoins,
         references: from ConvertibleRow r in candidate.rows select r.reference,
-        walletAddress: candidate.walletAddress
+        walletAddress: candidate.walletAddress,
+        rule
     };
 }
+
+# A Coin amount truncated to whole cents (never rounded up); 0 for a negative amount.
+#
+# + amount - Coins
+# + return - Whole cents
+isolated function wholeCents(decimal amount) returns decimal =>
+    amount <= 0d ? 0d : (amount * 100d).floor() / 100d;
 
 # Most decimal places of a Coin amount Amplify uses (the Coins service takes up to `coins:AMOUNT_PLACES`).
 public const int COIN_PLACES = 2;
@@ -489,19 +656,6 @@ public const int COIN_PLACES = 2;
 public isolated function isCoinAmount(decimal amount) returns boolean {
     decimal cents = amount * 100d;
     return amount > 0d && cents == cents.floor();
-}
-
-# How many whole blocks of `blockCoins` fit in `coins` (0 when none or negative).
-#
-# + coins - Coins available
-# + blockCoins - Coins in one block, more than 0
-# + return - Whole blocks
-isolated function wholeBlocks(decimal coins, decimal blockCoins) returns int {
-    if coins <= 0d || blockCoins <= 0d {
-        return 0;
-    }
-    decimal blocks = (coins / blockCoins).floor();
-    return blocks > <decimal>int:MAX_VALUE ? int:MAX_VALUE : <int>blocks;
 }
 
 # When a FAILED issue may be retried in the same period: 15 minutes, doubling per attempt, at most a day.
@@ -523,6 +677,13 @@ public isolated function retryAt(int attempts, time:Utc now) returns time:Utc {
 #
 # + return - Reference
 public isolated function newCoinReference() returns string => COIN_REFERENCE_PREFIX + types:newUuidV7();
+
+# A new reference for an issue of `rule`: `CNV-EARLIER-…` for the catch-up, else `CNV-…`.
+#
+# + rule - The issue's rule
+# + return - Reference
+public isolated function newIssueReference(CoinRule rule) returns string =>
+    rule == RULE_CATCH_UP ? CATCH_UP_REFERENCE_PREFIX + types:newUuidV7() : newCoinReference();
 
 # Whether two decimal amounts are equal (`"10"` and `"10.000000000"` are).
 #
@@ -591,7 +752,12 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     if !settings.walletsEnabled {
         return {status: RUN_WALLETS_OFF};
     }
-    string period = coinPeriod(settings.schedule, now);
+    CoinMonth? due = conversionMonth(now, settings.conversionDay);
+    if due is () {
+        return {status: RUN_NOT_DUE};
+    }
+    CoinMonth month = due;
+    string period = month.period;
     CoinRun run = check repo.openRun(period, now);
     CoinRunReport report = {status: RUN_DONE, period};
     string? cid = options.correlationId;
@@ -605,18 +771,103 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     // 1. Settle what earlier runs left open, before anything new goes out.
     check reconcileOpen(repo, port, master.walletAddress, options, now, report);
 
-    // 2. Plan. Employees with an issue still open are passed over: their rows are tagged and nothing is resent.
+    // 2. The one-time catch-up: recorded by the first run that decides a month, done in that month's window only.
+    // Outside it, the months before this one are closed.
+    CatchUp catchUp = check repo.openCatchUp(month.'start, now);
+    boolean catchingUp = catchUp.coversBefore == month.'start;
+    if !catchingUp {
+        report.expired += check repo.expireBefore(month.'start, now);
+    }
+
+    // Employees with an issue still open are passed over: their rows are tagged and nothing is resent.
     map<boolean> open = {};
     foreach CoinIssue i in check repo.openIssues() {
         open[i.employeeId] = true;
     }
     map<boolean> held = check repo.backedOff(now);
+    time:Utc? cutoff = settings.verificationEnabled ? verifiedSince(settings, now) : ();
+    decimal started = time:monotonicNow();
+    string balance = master.balance;
+
+    if catchingUp {
+        report.catchUp = true;
+        CoinRun catchUpRun = {id: catchUp.id, period: CATCH_UP_PERIOD};
+        int sentBefore = report.sent;
+        BucketOutcome earlier = check decideBucket(repo, port, settings, options, now, report, catchUpRun,
+                check repo.catchUpCandidates(month.'start, cutoff), open, held, RULE_CATCH_UP, balance, started);
+        report.catchUpSent = report.sent - sentBefore;
+        string? why = earlier.stopReason;
+        if why is string {
+            _ = check repo.finishRun(catchUp.id, RUN_STOPPED, why, now);
+            return stop(repo, run, report, why, now);
+        }
+        if report.status == RUN_PARTIAL {
+            _ = check repo.finishRun(catchUp.id, RUN_PARTIAL, (), now);
+            report.totals = check repo.finishRun(run.id, RUN_PARTIAL, (), now);
+            return report;
+        }
+        report.expired += check repo.expireCatchUp(catchUp.id, month.'start, earlier.undecided, now);
+        _ = check repo.finishRun(catchUp.id, RUN_DONE, (), now);
+        // The catch-up spent from the master wallet: the month is checked against what is left.
+        coins:MasterBalance|coins:CoinsError after = port.masterBalance(cid);
+        if after is coins:CoinsError {
+            log:printWarn("Coins conversion: master balance unavailable", errorCode = after.detail().code);
+            return stop(repo, run, report, STOP_COINS_UNAVAILABLE, now);
+        }
+        balance = after.balance;
+    }
+
+    // 3. The month just ended.
+    BucketOutcome thisMonth = check decideBucket(repo, port, settings, options, now, report, run,
+            check repo.candidates(month, cutoff), open, held, RULE_MONTHLY_THRESHOLD, balance, started);
+    string? stopReason = thisMonth.stopReason;
+    if stopReason is string {
+        return stop(repo, run, report, stopReason, now);
+    }
+    if report.status == RUN_DONE {
+        // Everyone was planned: the month's rows that can no longer be paid are closed now.
+        report.expired += check repo.expireMonth(month, run.id, thisMonth.undecided, now);
+    }
+    report.totals = check repo.finishRun(run.id, report.status, (), now);
+    return report;
+}
+
+# What deciding one bucket (the catch-up, or the month) left.
+type BucketOutcome record {|
+    # Why the run must stop, else `()`
+    string? stopReason;
+    # Employees passed over without a decision
+    string[] undecided;
+|};
+
+# Plans and sends one bucket in its run: the catch-up (`RULE_CATCH_UP`) or the month. Within the person cap and the
+# run cap of that run, all or nothing against the master balance, one employee at a time; sets `report.status` to
+# PARTIAL at the time limit.
+#
+# + repo - Conversion repository
+# + port - Coins service
+# + settings - Rate, threshold and caps
+# + options - Limits and correlation id
+# + now - Run time
+# + report - Counts, updated here
+# + run - The bucket's run
+# + candidates - Its candidates
+# + open - Employees with an open issue
+# + held - Employees in a back-off
+# + rule - `RULE_CATCH_UP` or `RULE_MONTHLY_THRESHOLD`
+# + balance - The master wallet's balance, as the service answered it
+# + started - When the run started (`time:monotonicNow`)
+# + return - The outcome, or a repository error
+isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, CoinSettings settings, ConvertOptions options,
+        time:Utc now, CoinRunReport report, CoinRun run, CoinCandidate[] candidates, map<boolean> open,
+        map<boolean> held, CoinRule rule, string balance, decimal started) returns BucketOutcome|error {
     map<CoinIssue> existing = check repo.issuesOf(run.id);
     decimal runRemaining = settings.maxCoinsPerRun - check repo.committedCoins(run.id);
     CoinPlan[] sends = [];
     CoinPlan[] noWallet = [];
-    time:Utc? cutoff = settings.verificationEnabled ? verifiedSince(settings, now) : ();
-    foreach CoinCandidate c in check repo.candidates(cutoff) {
+    // Passed over without a decision: their bucket stays open for a later run of the same window.
+    string[] undecided = [];
+    foreach CoinCandidate c in candidates {
         if options.notInDirectory.hasKey(c.employeeId) {
             report.notInDirectory += 1;
             continue;
@@ -624,32 +875,39 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
         CoinIssue? ex = existing[c.employeeId];
         if open.hasKey(c.employeeId) || held.hasKey(c.employeeId) || (ex is CoinIssue && !retryDue(ex, now)) {
             report.passedOver += 1;
+            if ex is () {
+                undecided.push(c.employeeId);
+            }
             continue;
         }
         if c.walletAddress is () {
-            CoinPlan? p = planConversion(c, settings, ());
+            CoinPlan? p = planBucket(c, settings, (), rule);
             if p is CoinPlan {
                 noWallet.push(p);
             }
             continue;
         }
-        CoinPlan? p = planConversion(c, settings, runRemaining);
+        CoinPlan? p = planBucket(c, settings, runRemaining, rule);
         if p is CoinPlan {
             runRemaining -= p.coins;
             sends.push(p);
+        } else if planBucket(c, settings, (), rule) is CoinPlan {
+            // Due, but the run cap is spent: not decided. The bucket stays open for a rerun once the cap is raised.
+            report.passedOver += 1;
+            undecided.push(c.employeeId);
         }
     }
 
-    // 3. No partial sends: the master wallet must cover the whole run.
+    // No partial sends: the master wallet must cover the whole bucket.
     decimal total = 0;
     foreach CoinPlan p in sends {
         total += p.coins;
     }
-    decimal|error balance = decimal:fromString(master.balance.trim());
-    if balance is error || balance < total {
+    decimal|error have = decimal:fromString(balance.trim());
+    if have is error || have < total {
         log:printWarn("Coins conversion stopped: the master wallet can't cover the run", coinsDue = total,
-                period = period);
-        return stop(repo, run, report, STOP_INSUFFICIENT_BALANCE, now);
+                period = run.period);
+        return {stopReason: STOP_INSUFFICIENT_BALANCE, undecided};
     }
 
     foreach CoinPlan p in noWallet {
@@ -657,24 +915,17 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
         report.skippedNoWallet += 1;
     }
 
-    // 4. Send, one employee at a time.
-    decimal started = time:monotonicNow();
-    string? stopReason = ();
     foreach CoinPlan p in sends {
         if time:monotonicNow() - started > options.maxSeconds {
             report.status = RUN_PARTIAL;
             break;
         }
-        stopReason = check sendOne(repo, port, p, run.id, cid, now, report);
+        string? stopReason = check sendOne(repo, port, p, run.id, options.correlationId, now, report, undecided);
         if stopReason is string {
-            break;
+            return {stopReason, undecided};
         }
     }
-    if stopReason is string {
-        return stop(repo, run, report, stopReason, now);
-    }
-    report.totals = check repo.finishRun(run.id, report.status, (), now);
-    return report;
+    return {stopReason: (), undecided};
 }
 
 # Captures the signed-in employee's wallet from the Coins service: their default wallet, else the first.
@@ -728,14 +979,16 @@ isolated function retryDue(CoinIssue issue, time:Utc now) returns boolean {
 # + cid - Correlation id
 # + now - Run time
 # + report - Counts, updated here
+# + undecided - Employees the run passes over without a decision, added to here
 # + return - A stop reason when the run must stop, else `()`; an error when an outcome could not be recorded
 isolated function sendOne(CoinRepository repo, coins:CoinsPort port, CoinPlan plan, string runId, string? cid,
-        time:Utc now, CoinRunReport report) returns string?|error {
+        time:Utc now, CoinRunReport report, string[] undecided) returns string?|error {
     CoinIssue|error issue = repo.begin(plan, runId, now);
     if issue is error {
         // Rows changed under the plan (a reversal, a PO flag): nothing written, the next run plans again.
         log:printWarn("Coins conversion: issue not started", 'error = resilience:loggable(issue));
         report.passedOver += 1;
+        undecided.push(plan.employeeId);
         return;
     }
     coins:Transfer|coins:CoinsError sent = port.transfer(<string>plan.walletAddress, plan.coins, cid);
