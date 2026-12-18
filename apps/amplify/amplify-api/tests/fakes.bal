@@ -66,7 +66,8 @@ isolated function mockSettingRows() returns store:Setting[]|error {
 }
 
 @test:Mock {functionName: "categoryList"}
-isolated function mockCategories() returns campaign:Category[]|error => [{code: "PRODUCT", label: "Product", sortOrder: 1}];
+isolated function mockCategories() returns campaign:Category[]|error => [{code: "PRODUCT", label: "Product", sortOrder: 1},
+    {code: "EVENT", label: "Event", sortOrder: 4}];
 
 @test:Mock {functionName: "tagList"}
 isolated function mockTags() returns string[]|error => ["ballerina"];
