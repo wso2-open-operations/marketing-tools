@@ -797,7 +797,7 @@ isolated function campaignIdsOf(types:LedgerEntry[] rows) returns string[] {
 # + titles - Campaign id -> title
 # + full - Whether the caller is the owner or the PO team (settlement and reversals are theirs only)
 # + ownPostUrns - Engagement id -> LinkedIn post, for `OWN_POST` rows (`ownPostUrl`)
-# + metrics - Engagement id -> the post's latest LinkedIn analytics reading (`post`, owner and PO team only)
+# + metrics - Engagement id -> the post's latest LinkedIn analytics reading (`shareMetrics`, owner and PO team only)
 # + return - The row
 isolated function historyItem(json base, types:LedgerEntry e, map<string> reversals, map<string> titles,
         boolean full = true, map<string> ownPostUrns = {}, map<reporting:PostMetrics> metrics = {}) returns json {
@@ -814,7 +814,7 @@ isolated function historyItem(json base, types:LedgerEntry e, map<string> revers
         row["settlement"] = settlementOf(e.status);
         reporting:PostMetrics? m = e.sourceType == types:ENGAGEMENT && sourceId is string ? metrics[sourceId] : ();
         if m is reporting:PostMetrics {
-            row["post"] = m.toJson();
+            row["shareMetrics"] = m.toJson();
         }
     }
     return row;
