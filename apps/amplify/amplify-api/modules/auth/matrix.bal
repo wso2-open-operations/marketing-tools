@@ -88,6 +88,7 @@ final Rule[] & readonly MATRIX_PART_1 = [
 ];
 
 final Rule[] & readonly MATRIX_PART_2 = [
+    {method: "GET", path: "/leaderboard/team", requires: EMPLOYEE, capability: "leaderboard.team.read", useCase: "Celebrate team board, this month by default: own team; another team only with CAN_ADJUST_POINTS or CAN_ADMIN (leaderboard.team.read_any), else 403 TEAM_SCOPE"},
     {method: "GET", path: "/leaderboard/top", requires: EMPLOYEE, capability: "leaderboard.top.read", useCase: "Celebrate top three and My position, this month by default, company wide, monthly totals cached 2 hours (ADR-037)"},
     {method: "GET", path: "/leaderboard/people", requires: EMPLOYEE, capability: "leaderboard.people.read", useCase: "Company, BU or team board; open to every employee (ADR-035)"},
     {method: "GET", path: "/leaderboard/groups", requires: EMPLOYEE, capability: "leaderboard.groups.read", useCase: "Teams or BUs ranked; open to every employee (ADR-035)"},
@@ -139,7 +140,9 @@ public final Rule[] & readonly ACTIVITY_MATRIX = [...MATRIX_PART_1, ...MATRIX_PA
 # show the right controls.
 public final Rule[] & readonly USE_CASE_CAPABILITIES = [
     {method: "GET", path: "/campaigns", requires: CAN_CAMPAIGN, capability: "campaigns.read_any_status"},
-    {method: "GET", path: "/team/{employeeId}/history", requires: CAN_ADJUST_POINTS, capability: "team.history.read_any"}
+    {method: "GET", path: "/team/{employeeId}/history", requires: CAN_ADJUST_POINTS, capability: "team.history.read_any"},
+    {method: "GET", path: "/leaderboard/team", requires: CAN_ADJUST_POINTS, capability: "leaderboard.team.read_any"},
+    {method: "GET", path: "/leaderboard/team", requires: CAN_ADMIN, capability: "leaderboard.team.read_any"}
 ];
 
 # Routes that skip authentication: probes only, never published through the proxy.
