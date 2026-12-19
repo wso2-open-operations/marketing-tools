@@ -183,7 +183,7 @@ function testCoinRepositoryRoundTrip() returns error? {
     check db.close();
 }
 
-// A month far in the past that no other test writes: the expiry closes everything earned before a bound.
+// A month far in the past that no other test writes.
 function utcAt(string iso) returns time:Utc => checkpanic time:utcFromString(iso);
 
 @test:Config {groups: ["integration"], enable: itEnabled}
@@ -220,11 +220,14 @@ function testAMonthCountsWhereItWasEarnedAndClosesWhenDecided() returns error? {
             "February is not March's");
     test:assertEquals(scoring:planMonth(dc, settings, ()), (), "40 is below the threshold");
 
-    // Closing February marks dan's leftover; nothing of March or later moves.
-    int before = check repo.expireBefore(march.'start, utcAt("1991-04-05T00:00:00Z"));
-    test:assertTrue(before >= 1);
-    test:assertEquals(check ledgerStatus(db, d0.reference), ["HELD", "EXP-1991-02"]);
+    // February was never decided: it stays open (listed for the next run to decide), and nothing in it closes.
+    string[] undecided = check repo.openMonths(utcAt("1991-01-01T00:00:00Z"), march.'start);
+    test:assertTrue(undecided.indexOf("1991-02") is int, "a month no run decided stays open");
+    test:assertEquals(check ledgerStatus(db, d0.reference), ["HELD", ()]);
     test:assertEquals(check ledgerStatus(db, d1.reference), ["HELD", ()]);
+    // The screen's figure is the conversion's: carol's March counts 150 (her reversed 30 nets out).
+    test:assertEquals(check scoring:convertibleMonthPoints(db, carol, march, ()), 150);
+    test:assertEquals(check scoring:convertibleMonthPoints(db, dan, march, ()), 40);
 
     // March decided: carol has an issue, dan none. Dan's March closes; carol's issue keeps hers until it settles.
     scoring:CoinRun run = check repo.openRun(check itPeriod(), utcAt("1991-04-05T00:00:00Z"));
@@ -242,13 +245,20 @@ function testAMonthCountsWhereItWasEarnedAndClosesWhenDecided() returns error? {
     error? settled = ledger.updateSettlement(d1.reference, (), utcAt("1991-04-06T00:00:00Z"));
     test:assertTrue(settled is types:DomainError && settled.detail().code == types:ERR_ALREADY_PAID);
     scoring:PointsSummary danPoints = check scoring:pointsSummaryOf(db, dan);
-    test:assertEquals([danPoints.held, danPoints.expired], [0, 90]);
+    test:assertEquals([danPoints.held, danPoints.expired], [50, 40], "March closed; February, undecided, is kept");
 
-    // The next month's run closes what March left, carol's skipped rows included.
-    int may = check repo.expireBefore(utcAt("1991-04-01T00:00:00Z"), utcAt("1991-05-05T00:00:00Z"));
-    test:assertTrue(may >= 3);
-    test:assertEquals(check ledgerStatus(db, c1.reference), ["HELD", "EXP-1991-03"]);
-    test:assertEquals(check ledgerStatus(db, rev.reference), ["HELD", "EXP-1991-03"], "a reversal closes with its row");
+    // Carol qualified but had no wallet: her March is never closed. It stays open for every later run.
+    string[] later = check repo.openMonths(utcAt("1991-01-01T00:00:00Z"), utcAt("1991-05-01T00:00:00Z"));
+    test:assertTrue(later.indexOf("1991-03") is int, "a qualified person's month stays open until paid");
+    test:assertEquals(check ledgerStatus(db, c1.reference), ["HELD", ()]);
+    test:assertEquals(check ledgerStatus(db, rev.reference), ["HELD", ()]);
+    // In May she has a wallet: the same issue is retried (same reference) and her March is paid.
+    test:assertEquals((check repo.findRun(run.period) ?: {id: "", period: ""}).id, run.id);
+    pc.walletAddress = "0xcarol";
+    scoring:CoinIssue retried = check repo.begin(pc, run.id, utcAt("1991-05-05T00:00:00Z"));
+    check repo.markSent(retried, "tx-month-" + carol, utcAt("1991-05-05T00:00:00Z"));
+    test:assertEquals(check ledgerStatus(db, c1.reference), ["PAID", retried.reference]);
+    test:assertEquals(check ledgerStatus(db, rev.reference), ["PAID", retried.reference], "the pair is paid together");
     test:assertEquals(check ledgerStatus(db, april.reference), ["HELD", ()]);
     check db.close();
 }
@@ -306,10 +316,11 @@ function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
     test:assertTrue(closed >= 1);
     test:assertEquals(check ledgerStatus(db, h1.reference), ["HELD", scoring:EXPIRED_EARLIER]);
     test:assertTrue(find(check repo.catchUpCandidates(cutover, ()), fay) is (), "paid once");
-    // A later month's run closes earlier points that turn up after the window as earlier points too.
+    // Earlier points that turn up after the window are not closed unseen: later runs decide them by the catch-up rule.
     types:LedgerEntry late = check scoring:adjustPoints(ledger, hal, 500, "it", po, (), (), utcAt("1984-09-10T10:00:00Z"));
-    _ = check repo.expireBefore(utcAt("1985-02-01T00:00:00Z"), utcAt("1985-03-05T00:00:00Z"));
-    test:assertEquals(check ledgerStatus(db, late.reference), ["HELD", scoring:EXPIRED_EARLIER]);
+    scoring:CoinCandidate hc = <scoring:CoinCandidate>find(check repo.catchUpCandidates(cutover, ()), hal);
+    string[] halRows = from scoring:ConvertibleRow r in hc.rows select r.reference;
+    test:assertEquals(halRows, [late.reference]);
     check db.close();
 }
 

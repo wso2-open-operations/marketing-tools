@@ -2536,7 +2536,7 @@ components:
             blockCoins: {type: number, description: "Coins blockPoints points become, at most 2 decimal places (1 point = 0.01 Coins is blockPoints 1, blockCoins 0.01)"}
             schedule: {type: string, enum: [MONTHLY, WEEKLY, DAILY], description: "Always MONTHLY now"}
             thresholdPoints: {type: integer, description: "Points a month must reach to convert (`coin.month_threshold_points`)"}
-            monthPoints: {type: integer, minimum: 0, description: "Points earned this UTC month, as the monthly leaderboard counts them"}
+            monthPoints: {type: integer, minimum: 0, description: "This UTC month's points as the Coins conversion counts them (HELD rows it can take, verified when the verification is on, a reversal of unpaid points in its row's month); unlike the monthly leaderboard, action-required rows don't count"}
             pointsToThreshold: {type: integer, minimum: 0, description: "Points still needed this month to reach thresholdPoints (0 once reached)"}
             conversionDay: {type: integer, minimum: 1, maximum: 28, description: "Day of the next month (00:00 UTC) a month is decided"}
             nextConversionOn: {type: string, format: date, description: "When this month's points convert (YYYY-MM-DD)"}

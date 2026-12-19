@@ -61,10 +61,10 @@ isolated class OneEmployeeRepo {
         [{employeeId: "e1", carryIn: 0, rows: [{reference: "ADJ-1", points: 150}, {reference: "ADJ-2", points: 80}],
             walletAddress: "0xe1"}];
 
-    public isolated function expireBefore(time:Utc before, time:Utc now) returns int|error {
-        self.note("expire before " + time:utcToString(before));
-        return 0;
-    }
+    // No earlier month holds unpaid points: only the month just ended is decided.
+    public isolated function openMonths(time:Utc after, time:Utc before) returns string[]|error => [];
+
+    public isolated function findRun(string period) returns scoring:CoinRun|error? => ();
 
     public isolated function expireMonth(scoring:CoinMonth month, string runId, string[] undecided, time:Utc now)
             returns int|error {
@@ -83,6 +83,8 @@ isolated class OneEmployeeRepo {
             returns int|error => 0;
 
     public isolated function committedCoins(string runId) returns decimal|error => 0;
+
+    public isolated function committedByEmployee(string runId) returns map<decimal>|error => {};
 
     public isolated function transferTaken(string transferReference) returns boolean|error => false;
 
@@ -265,8 +267,7 @@ function testOneEmployeeIsPaidThroughTheDomainConversion() returns error? {
     }
     test:assertEquals([result.status, result.period, result.sent, result.coinsSent], ["DONE", "2026-11", 1, 23d],
             "November's 230 points, all at 100 = 10");
-    test:assertEquals(repo.log(), ["open 2026-11", "expire before 2026-11-01T00:00:00Z", "begin e1 23 0",
-        "sent tx-1", "expire 2026-11", "finish DONE"]);
+    test:assertEquals(repo.log(), ["open 2026-11", "begin e1 23 0", "sent tx-1", "expire 2026-11", "finish DONE"]);
     test:assertEquals(svc.log(), ["transfer 0xe1 23 corr-coins"], "the correlation id goes to the Coins service");
     logCoinConversion(result, "corr-coins");
     logCoinConversion(<CoinsSkipped>{reason: "WALLETS_OFF"}, ());

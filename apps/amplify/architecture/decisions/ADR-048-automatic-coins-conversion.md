@@ -212,19 +212,26 @@ Decided by the product owner: Coins reward a month of activity, not a running to
   `coin.block_coins`, 100 = 10 today): 150 points are 15 Coins, truncated to whole cents. Below the threshold nothing
   converts.
 - **No carry-over.** Nothing is carried in or out (`scoring_coin_issue.rule = 'MONTHLY_THRESHOLD'`, carry 0; V043's
-  check). Points a cap holds back are not carried either; someone the run cap leaves out is not decided, so the month
-  stays open for a rerun once an admin raises the cap.
+  check). Within one bucket the person cap truncates as before (the rows go with the capped amount); someone a cap
+  leaves nothing for is not decided, so their bucket stays open for a later run (or a raised cap), never closed.
 - **Which rows count is unchanged.** The same eligibility as before (`isConvertible`, the V027 pairs,
   `coin.verification_enabled` as configured); the rule only adds the month. A row counts in the month it was earned
   (`created_at`, UTC, as the monthly leaderboard counts it); a reversal of points not yet paid counts in the month of
   the row it reverses, so a pair stays together. A reversal of points already paid counts in its own month and lowers
   that month's total (Coins sent are never taken back).
-- **A closed month is marked.** When a month's run ends DONE, its unpaid rows of everyone with nothing left to settle
-  (below the threshold, not eligible, a SENT issue's leftovers) get `coin_reference = 'EXP-YYYY-MM'`; the next month's
-  run marks whatever any earlier month still left (a skipped wallet, a transfer that never went through by then). An
-  expired row is never paid (every conversion query takes rows without a coin_reference), the PO can no longer settle
-  it, history shows it as `EXPIRED` and `GET /me/points` counts it in `expiredPoints`. Each expiry writes a
-  `CoinPointsExpired` audit row.
+- **A closed month is marked; qualified points are never forfeited** (product owner's decision, 2026-12-19, PR #350
+  review). When a run decides a month and ends DONE, the unpaid rows of everyone with nothing left to settle (below
+  the threshold, not eligible, a SENT issue's leftovers) get `coin_reference = 'EXP-YYYY-MM'`. Points of someone who
+  **qualified** are kept until they are paid, whatever held the payout up: an empty master wallet
+  (`INSUFFICIENT_BALANCE`), a refused transfer (`REJECTED`, `RECIPIENT_NOT_FOUND`), a lost one (`UNKNOWN`, then
+  `FAILED` after two empty searches), no wallet captured yet (`SKIPPED_NO_WALLET`), a cap. A month is closed only by
+  a run that decided it: a run that stopped before deciding it closes nothing. Every run first decides again each
+  earlier month that still holds unpaid rows (`openMonths`, oldest first, each under its own run and run cap): a
+  qualified person's FAILED or skipped issue is retried with the same reference (attempts + 1), so a payout is
+  never doubled, and the rest of an undecided month is decided then. There is no deadline to capture a wallet for
+  points already qualified. An expired row is never paid (every conversion query takes rows without a
+  coin_reference), the PO can no longer settle it, history shows it as `EXPIRED` and `GET /me/points` counts it in
+  `expiredPoints`. Each expiry writes a `CoinPointsExpired` audit row.
 - **Rollout: a one-time catch-up** (product owner's decision, 2026-12-18). The first run that decides a month (with
   wallets on) records that month as the **cutover**: a run of its own, period `CATCHUP`, with
   `covers_before` = the month's start (V043; one row ever, so the cutover never moves and is recorded, not a
@@ -233,6 +240,10 @@ Decided by the product owner: Coins reward a month of activity, not a running to
   are one bucket under the same threshold and rate: at or above it all of it converts (`rule = 'CATCH_UP'`,
   reference `CNV-EARLIER-…`, the carry as `carry_in`), same caps, all-or-nothing balance check, retries and
   reconciles; below it, it closes as `EXP-EARLIER`. Issues are unique per run and employee, so a rerun pays nobody
-  twice; after that window earlier points that still turn up close as `EXP-EARLIER` with the next month's run.
+  twice. The catch-up and its cutover month share **one budget** (PR #350 review): together they stay within
+  `coin.max_coins_per_run`, and each person within `coin.max_coins_per_person`, across both; what doesn't fit waits
+  for a later run of the window (or a raised cap), as caps work. After the window, a qualified person's unpaid
+  catch-up is retried like a month, and earlier points that still turn up are decided by the same rule (an old carry
+  counts until the catch-up settles that person).
   History labels them "Converted: earlier points" or "Not converted: earlier points under the target"
   (`earlierPoints` on the history row). From then on only the monthly rule runs.

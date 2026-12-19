@@ -288,8 +288,11 @@ isolated function myPoints(auth:Principal p, string? correlationId, string perio
         scoring:PointsSummary summary = check pointsSummary(p.employeeId);
         scoring:CoinSummary coinSummaryRow = check coinSummary(p.employeeId);
         time:Utc now = time:utcNow();
+        // This month's progress to the Coins threshold counts what the conversion will count, not the leaderboard's
+        // month (which includes action-required rows and puts a reversal in its own month).
+        int monthPoints = check coinMonthPoints(p.employeeId, settings, now);
         return {period, standing: personal(p.employeeId, mine, settings.topN).toJson(), monthly: monthly.toJson(),
-            coins: coinsOf(settings, summary, coinSummaryRow, monthPointsOf(monthly, now), now)};
+            coins: coinsOf(settings, summary, coinSummaryRow, monthPoints, now)};
     } on fail error e {
         return failure(e, correlationId, "My points");
     }
@@ -942,7 +945,7 @@ isolated function withClaimant(json base, identity:EmployeeMatch? person) return
 # + settings - Settings
 # + summary - The caller's points summary
 # + coinRow - The caller's conversions and wallet
-# + monthPoints - Points earned this UTC month (as the monthly leaderboard counts them)
+# + monthPoints - This UTC month's points as the conversion counts them (`scoring:convertibleMonthPoints`)
 # + now - Time
 # + return - The block
 isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scoring:CoinSummary coinRow,
@@ -964,29 +967,14 @@ isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scor
         conversionDay: settings.coinConversionDay,
         nextConversionOn: scoring:nextConversionDate(now, settings.coinConversionDay),
         heldPoints: held,
-        convertedPoints: summary.paid < 0 ? 0 : summary.paid,
-        expiredPoints: summary.expired < 0 ? 0 : summary.expired,
+        convertedPoints: int:max(0, summary.paid),
+        expiredPoints: int:max(0, summary.expired),
         // Older screens: nothing carries any more, and "toward next" is this month's progress to the threshold.
         carryPoints: 0,
         pointsTowardNext: int:min(counted, threshold),
         coinsReceived: coinRow.coinsReceived,
         wallet: address is string && capturedAt is time:Utc ? walletDto(address, capturedAt) : ()
     };
-}
-
-# The points earned in `now`'s UTC month, from the monthly totals.
-#
-# + monthly - The person's months
-# + now - Time
-# + return - Points this month (0 when none)
-isolated function monthPointsOf(recognition:MonthPoints[] monthly, time:Utc now) returns int {
-    string month = time:utcToString(now).substring(0, 7);
-    foreach recognition:MonthPoints m in monthly {
-        if m.month == month {
-            return m.points;
-        }
-    }
-    return 0;
 }
 
 # Current point values per action (`GET /point-values`, every employee): what each activity earns today.

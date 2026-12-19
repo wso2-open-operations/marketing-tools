@@ -348,6 +348,15 @@ isolated function mockPointsByEmailOf(string period) returns recognition:EmailPo
         select {email: s.email, totalPoints: s.totalPoints};
 }
 
+// What the conversion would count this month (the action-required and reversed rows the monthly totals hold are not).
+const int CONVERTIBLE_MONTH_POINTS = 25;
+
+@test:Mock {functionName: "coinMonthPoints"}
+isolated function mockCoinMonthPoints(types:EmployeeId employeeId, Settings settings, time:Utc now) returns int|error {
+    check dbGate();
+    return CONVERTIBLE_MONTH_POINTS;
+}
+
 @test:Mock {functionName: "monthlyPoints"}
 isolated function mockMonthlyPoints(types:EmployeeId employeeId) returns recognition:MonthPoints[]|error {
     check dbGate();

@@ -338,6 +338,10 @@ function testMeAndPointsShapesAndNoStore() returns error? {
     test:assertEquals(points.statusCode, 200);
     check assertShape(points, "MyPoints");
     check assertStandardJson(points);
+    // The month's progress is the conversion's count (the seam), not the leaderboard's monthly totals (30 this month).
+    json body = check points.getJsonPayload();
+    test:assertEquals([check body.coins.monthPoints, check body.coins.pointsToThreshold], [CONVERTIBLE_MONTH_POINTS,
+            100 - CONVERTIBLE_MONTH_POINTS]);
     test:assertEquals((check send("GET", "/me/points?period=2026-Q5", (), token)).statusCode, 400);
 
     http:Response anon = check api->get("/me");
@@ -810,9 +814,6 @@ function testCoinsAreThisMonthAgainstTheThreshold() returns error? {
     map<json> negative = <map<json>>coinsOf(s, {total: -5, held: -5, paid: 0, actionRequired: 0}, none, -5, dec18);
     test:assertEquals([negative["monthPoints"], negative["pointsToThreshold"]], [0, 100],
             "a reversal can't make the month negative");
-    test:assertEquals(monthPointsOf([{month: "2026-11", points: 90, actions: 3}, {month: "2026-12", points: 60,
-        actions: 2}], dec18), 60);
-    test:assertEquals(monthPointsOf([], dec18), 0);
 }
 
 @test:Config

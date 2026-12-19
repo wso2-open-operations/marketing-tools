@@ -243,6 +243,22 @@ isolated function coinSummary(types:EmployeeId employeeId) returns scoring:CoinS
     }
 }
 
+# The caller's points this UTC month as the Coins conversion counts them (a seam the tests replace).
+#
+# + employeeId - Employee
+# + settings - Settings (the verification switch and its window)
+# + now - Time
+# + return - The points, or an error
+isolated function coinMonthPoints(types:EmployeeId employeeId, Settings settings, time:Utc now) returns int|error {
+    string period = time:utcToString(now).substring(0, 7);
+    scoring:CoinMonth month = check scoring:monthFor(period);
+    time:Utc? since = settings.coinVerificationEnabled
+        ? scoring:verifiedSince({verifyMaxAgeHours: settings.coinVerifyMaxAgeHours}, now) : ();
+    retry<resilience:TransientDbRetry> (dbReadRetries) {
+        return check scoring:convertibleMonthPoints(check db(), employeeId, month, since);
+    }
+}
+
 isolated function pointRuleRepository(store:Actor actor) returns scoring:PointRuleRepository|error =>
     new scoring:PgPointRuleRepository(check db(), actor);
 

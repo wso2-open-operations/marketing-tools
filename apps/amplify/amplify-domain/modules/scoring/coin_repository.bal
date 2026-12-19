@@ -177,10 +177,18 @@ public isolated class PgCoinRepository {
                     c.rows.push({reference: r.reference, points: r.points});
                 }
             };
-        // An old carry: the carry_out of the employee's last paid conversion under the block rule (V026), counted in.
+        // An old carry: the carry_out of the employee's last paid conversion under the block rule (V026), counted in
+        // until the catch-up settles the person: not once their catch-up is paid, nor once a finished catch-up closed
+        // them under the target (no issue).
         stream<record {|string employee_id; int carry_out;|}, error?> carries = self.db->query(`
-            SELECT DISTINCT ON (employee_id) employee_id, carry_out FROM scoring_coin_issue
-            WHERE status = 'SENT' AND rule = 'BLOCKS' ORDER BY employee_id, sent_at DESC, created_at DESC`);
+            SELECT DISTINCT ON (i.employee_id) i.employee_id, i.carry_out FROM scoring_coin_issue i
+            WHERE i.status = 'SENT' AND i.rule = 'BLOCKS'
+              AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
+                              WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id AND c.status = 'SENT')
+              AND (NOT EXISTS (SELECT 1 FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD} AND status = 'DONE')
+                   OR EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
+                              WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id))
+            ORDER BY i.employee_id, i.sent_at DESC, i.created_at DESC`);
         string[] carryOnly = [];
         check from var r in carries
             do {
@@ -218,13 +226,23 @@ public isolated class PgCoinRepository {
         return n is error ? n : n.ensureType();
     }
 
-    public isolated function expireBefore(time:Utc before, time:Utc now) returns int|error {
-        final readonly & time:Utc b = before.cloneReadOnly();
-        final readonly & time:Utc at = now.cloneReadOnly();
-        anydata|error n = store:inTransactionValue(isolated function () returns int|error =>
-                self.expireTx(sql:queryConcat(`e.earned_at < CAST(${store:ts(b)} AS timestamptz)`), "before",
-                    time:utcToString(b), at));
-        return n is error ? n : n.ensureType();
+    public isolated function openMonths(time:Utc after, time:Utc before) returns string[]|error {
+        stream<record {|string period;|}, error?> rows = self.db->query(sql:queryConcat(`
+            SELECT DISTINCT to_char(e.earned_at AT TIME ZONE 'UTC', 'YYYY-MM') AS period
+              FROM `, unpaidRows(), ` e
+             WHERE e.earned_at >= CAST(${store:ts(after)} AS timestamptz)
+               AND e.earned_at < CAST(${store:ts(before)} AS timestamptz)
+             ORDER BY 1`));
+        return from var r in rows select r.period;
+    }
+
+    public isolated function findRun(string period) returns CoinRun|error? {
+        CoinRun|error run = self.db->queryRow(`
+            SELECT id::text AS id, period FROM scoring_coin_run WHERE period = ${period}`);
+        if run is error {
+            return store:isNoRows(run) ? () : run;
+        }
+        return run;
     }
 
     public isolated function expireMonth(CoinMonth month, string runId, string[] undecided, time:Utc now)
@@ -251,7 +269,7 @@ public isolated class PgCoinRepository {
     # A row's month is its `created_at` month, or for a reversal of points not paid, the reversed row's.
     #
     # + condition - Extra condition on `e` (`earned_at`, `employee_id`)
-    # + scope - `before` or `month`, for the audit
+    # + scope - `month` or `catch-up`, for the audit
     # + bound - The month or bound, for the audit
     # + now - Time
     # + return - Rows marked, or an error
@@ -265,13 +283,7 @@ public isolated class PgCoinRepository {
                            WHEN e.earned_at < (SELECT covers_before FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD})
                            THEN ${EXPIRED_EARLIER}
                            ELSE ${EXPIRED_PREFIX} || to_char(e.earned_at AT TIME ZONE 'UTC', 'YYYY-MM') END
-                  FROM (SELECT u.reference, u.employee_id,
-                               CASE WHEN u.source_type = 'REVERSAL' AND o.reference IS NOT NULL
-                                         AND o.status IS DISTINCT FROM 'PAID'
-                                    THEN o.created_at ELSE u.created_at END AS earned_at
-                          FROM scoring_points_ledger u
-                          LEFT JOIN scoring_points_ledger o ON o.reference = u.reverses_reference
-                         WHERE (u.status = 'HELD' OR u.status IS NULL) AND u.coin_reference IS NULL) e
+                  FROM `, unpaidRows(), ` e
                  WHERE l.reference = e.reference AND `, condition));
             marked = r.affectedRowCount ?: 0;
             if marked > 0 {
@@ -288,6 +300,19 @@ public isolated class PgCoinRepository {
             SELECT coalesce(sum(coins), 0)::numeric FROM scoring_coin_issue
             WHERE run_id = CAST(${runId} AS uuid) AND status IN ('SENT', 'PENDING', 'UNKNOWN')`);
         return coins;
+    }
+
+    public isolated function committedByEmployee(string runId) returns map<decimal>|error {
+        stream<record {|string employee_id; decimal coins;|}, error?> rows = self.db->query(`
+            SELECT employee_id, sum(coins)::numeric AS coins FROM scoring_coin_issue
+            WHERE run_id = CAST(${runId} AS uuid) AND status IN ('SENT', 'PENDING', 'UNKNOWN')
+            GROUP BY employee_id`);
+        map<decimal> byEmployee = {};
+        check from var r in rows
+            do {
+                byEmployee[r.employee_id] = r.coins;
+            };
+        return byEmployee;
     }
 
     public isolated function transferTaken(string transferReference) returns boolean|error {
@@ -538,6 +563,27 @@ public isolated class PgCoinWalletRepository {
     }
 }
 
+# The points of one employee's month as the conversion counts them (the same rows `candidates` takes: `isConvertible`
+# and the V027 pairs, a reversal of unpaid points in its row's month), so the screen's progress to the threshold is the
+# figure the conversion decides on. Rows already taken or closed don't count.
+#
+# + db - Client
+# + employeeId - Employee
+# + month - The month
+# + verifiedSince - As in `candidates`; `()` = no verification needed (`coin.verification_enabled` off)
+# + return - The points (can be negative), or an error
+public isolated function convertibleMonthPoints(postgresql:Client db, types:EmployeeId employeeId, CoinMonth month,
+        time:Utc? verifiedSince) returns int|error {
+    boolean checkVerification = verifiedSince is time:Utc;
+    string? since = store:ts(verifiedSince is time:Utc ? verifiedSince : time:utcNow());
+    int points = check db->queryRow(sql:queryConcat(`SELECT coalesce(sum(c.points), 0)::int FROM (`,
+            convertibleRows(checkVerification, since), `
+              AND l.employee_id = ${employeeId}
+              AND `, earnedAt(), ` >= CAST(${store:ts(month.'start)} AS timestamptz)
+              AND `, earnedAt(), ` < CAST(${store:ts(month.end)} AS timestamptz)) c`));
+    return points;
+}
+
 # Masks the wallet address on coin issues that are settled (SENT, FAILED, SKIPPED_NO_WALLET) and older than
 # `retentionDays`: the reconcile needs the full address only while an issue is PENDING or UNKNOWN, and a FAILED issue
 # retried in its period is planned again with the captured wallet. The masked form (`0x12ab…9f3c`, the screens' form)
@@ -609,6 +655,18 @@ isolated function convertibleRows(boolean checkVerification, string? since) retu
                             OR EXISTS (SELECT 1 FROM scoring_points_ledger r
                                        WHERE r.reverses_reference = l.reference
                                          AND r.status = 'HELD' AND r.coin_reference IS NULL))))`;
+
+# Every unpaid, untaken ledger row (HELD or action required, no coin reference) with the month it was earned in, as
+# `(reference, employee_id, earned_at)`: its `created_at`, or for a reversal of points not paid, the reversed row's.
+#
+# + return - The subquery, in parentheses
+isolated function unpaidRows() returns sql:ParameterizedQuery => `(SELECT u.reference, u.employee_id,
+                               CASE WHEN u.source_type = 'REVERSAL' AND o.reference IS NOT NULL
+                                         AND o.status IS DISTINCT FROM 'PAID'
+                                    THEN o.created_at ELSE u.created_at END AS earned_at
+                          FROM scoring_points_ledger u
+                          LEFT JOIN scoring_points_ledger o ON o.reference = u.reverses_reference
+                         WHERE (u.status = 'HELD' OR u.status IS NULL) AND u.coin_reference IS NULL)`;
 
 # When `l` (with `m`, the row it reverses) was earned: its own `created_at`, or for a reversal of points not paid, the
 # reversed row's, so the pair stays in one month.

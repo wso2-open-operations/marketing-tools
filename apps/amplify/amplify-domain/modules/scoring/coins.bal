@@ -375,18 +375,26 @@ public type CoinRepository isolated object {
     # + return - Candidates, or an error
     public isolated function candidates(CoinMonth month, time:Utc? verifiedSince) returns CoinCandidate[]|error;
 
-    # Marks expired (`EXP-YYYY-MM`) every unpaid, untaken row earned before `before` (HELD or action required): the
-    # months before the one being decided are closed. An audit row with the count.
+    # The months (`YYYY-MM`, oldest first) earned in `[after, before)` that still hold unpaid, untaken rows (HELD or
+    # action required, no coin reference): a month no run finished deciding (the run stopped before it), and a month
+    # with points kept for people who qualified but aren't paid yet (a refused or lost transfer, no wallet, a cap).
+    # Each run decides these again before the month just ended; nothing earned in them closes until a run decides it.
     #
-    # + before - Start of the month being decided
-    # + now - Time
-    # + return - Rows marked, or an error
-    public isolated function expireBefore(time:Utc before, time:Utc now) returns int|error;
+    # + after - The cutover (earlier months are the catch-up's)
+    # + before - Start of the month the run decides
+    # + return - Periods, or an error
+    public isolated function openMonths(time:Utc after, time:Utc before) returns string[]|error;
+
+    # The run of a period, if one was opened (read only: the run is not reopened).
+    #
+    # + period - Period
+    # + return - The run, `()` when none, or an error
+    public isolated function findRun(string period) returns CoinRun|error?;
 
     # Marks expired the month's unpaid, untaken rows of everyone who has no issue still to settle in the run (none, or
     # SENT): below the threshold, or left out at the cutoff. People with a FAILED, skipped or open issue, and the
-    # `undecided` ones the run passed over, keep theirs until the next month's run (`expireBefore`). An audit row with
-    # the count.
+    # `undecided` ones the run passed over, keep theirs: they qualified (or weren't decided), and the next run decides
+    # the month again (`openMonths`) until they are paid. An audit row with the count.
     #
     # + month - The month decided
     # + runId - Its run
@@ -428,6 +436,12 @@ public type CoinRepository isolated object {
     # + runId - Run
     # + return - Coins, or an error
     public isolated function committedCoins(string runId) returns decimal|error;
+
+    # Coins committed in the run per employee (SENT, PENDING, UNKNOWN).
+    #
+    # + runId - Run
+    # + return - Employee -> Coins, or an error
+    public isolated function committedByEmployee(string runId) returns map<decimal>|error;
 
     # Whether another issue already holds a transfer reference.
     #
@@ -573,6 +587,22 @@ public isolated function nextConversionDate(time:Utc now, int conversionDay) ret
     return string `${y}-${pad2(m)}-${pad2(day)}`;
 }
 
+# The month named `YYYY-MM`, with its bounds (`cutoff` is its end: an earlier month is decided by whichever run
+# comes next).
+#
+# + period - `2026-11`
+# + return - The month, or an error for a malformed period
+public isolated function monthFor(string period) returns CoinMonth|error {
+    if !re `[0-9]{4}-(0[1-9]|1[0-2])`.isFullMatch(period) {
+        return error("Not a month: " + period);
+    }
+    int y = check int:fromString(period.substring(0, 4));
+    int m = check int:fromString(period.substring(5, 7));
+    time:Utc 'start = check utcMidnight(y, m, 1);
+    time:Utc end = check utcMidnight(m == 12 ? y + 1 : y, m == 12 ? 1 : m + 1, 1);
+    return {period, 'start, end, cutoff: end};
+}
+
 isolated function utcMidnight(int year, int month, int day) returns time:Utc|time:Error =>
     time:utcFromCivil({year, month, day, hour: 0, minute: 0, second: 0, utcOffset: {hours: 0, minutes: 0}});
 
@@ -596,25 +626,48 @@ public isolated function planMonth(CoinCandidate candidate, CoinSettings setting
 public isolated function planCatchUp(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining)
         returns CoinPlan? => planBucket(candidate, settings, runRemaining, RULE_CATCH_UP);
 
-isolated function planBucket(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining, CoinRule rule)
-        returns CoinPlan? {
+# Whether an employee's bucket qualifies: the rate is usable and its points (plus an old carry, catch-up only) reach
+# the threshold. A qualified bucket is never closed unpaid: when a cap leaves nothing to send now, it waits.
+#
+# + candidate - What the employee brings
+# + settings - Rate and threshold
+# + rule - `RULE_MONTHLY_THRESHOLD` or `RULE_CATCH_UP`
+# + return - True when it qualifies
+public isolated function isDue(CoinCandidate candidate, CoinSettings settings, CoinRule rule) returns boolean {
     if settings.blockPoints <= 0 || !isCoinAmount(settings.blockCoins) {
-        return ();
+        return false;
     }
-    int rowPoints = 0;
+    int threshold = settings.monthThresholdPoints < 1 ? 1 : settings.monthThresholdPoints;
+    return bucketPoints(candidate, rule) >= threshold;
+}
+
+isolated function bucketPoints(CoinCandidate candidate, CoinRule rule) returns int {
+    int points = rule == RULE_CATCH_UP && candidate.carryIn > 0 ? candidate.carryIn : 0;
     foreach ConvertibleRow r in candidate.rows {
-        rowPoints += r.points;
+        points += r.points;
+    }
+    return points;
+}
+
+isolated function planBucket(CoinCandidate candidate, CoinSettings settings, decimal? runRemaining, CoinRule rule,
+        decimal? personRemaining = ()) returns CoinPlan? {
+    if !isDue(candidate, settings, rule) {
+        return ();
     }
     int carryIn = rule == RULE_CATCH_UP && candidate.carryIn > 0 ? candidate.carryIn : 0;
-    int points = rowPoints + carryIn;
-    int threshold = settings.monthThresholdPoints < 1 ? 1 : settings.monthThresholdPoints;
-    if points < threshold {
-        return ();
-    }
+    int points = bucketPoints(candidate, rule);
+    int rowPoints = points - carryIn;
     decimal coins = wholeCents(<decimal>points * settings.blockCoins / <decimal>settings.blockPoints);
     decimal personCap = wholeCents(settings.maxCoinsPerPerson);
     if personCap < coins {
         coins = personCap;
+    }
+    if personRemaining is decimal {
+        // The cutover window's catch-up and month share one person cap.
+        decimal left = wholeCents(personRemaining);
+        if left < coins {
+            coins = left;
+        }
     }
     if runRemaining is decimal {
         decimal runCap = wholeCents(runRemaining);
@@ -741,6 +794,12 @@ public isolated function changeSettlement(types:LedgerEntry entry, types:LedgerS
 # One conversion run (`POST /coins/convert`). The caller holds the conversion lock; re-running a period sends nothing
 # for its SENT issues.
 #
+# A run decides, oldest first: the one-time catch-up (in the cutover month's window, and later whenever earlier points
+# are still waiting), every earlier month that still holds unpaid points (`openMonths`: a month a stopped run never
+# finished, or points kept for someone who qualified but isn't paid yet), then the month just ended. Points of someone
+# who qualified are never closed unpaid: a refused or lost transfer, a missing wallet or a cap keeps them, and the next
+# run tries again. Only a bucket below the threshold closes, once a run has decided its month.
+#
 # + repo - Conversion repository
 # + port - Coins service
 # + settings - Rate, caps, schedule, switch
@@ -771,14 +830,6 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     // 1. Settle what earlier runs left open, before anything new goes out.
     check reconcileOpen(repo, port, master.walletAddress, options, now, report);
 
-    // 2. The one-time catch-up: recorded by the first run that decides a month, done in that month's window only.
-    // Outside it, the months before this one are closed.
-    CatchUp catchUp = check repo.openCatchUp(month.'start, now);
-    boolean catchingUp = catchUp.coversBefore == month.'start;
-    if !catchingUp {
-        report.expired += check repo.expireBefore(month.'start, now);
-    }
-
     // Employees with an issue still open are passed over: their rows are tagged and nothing is resent.
     map<boolean> open = {};
     foreach CoinIssue i in check repo.openIssues() {
@@ -786,17 +837,25 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     }
     map<boolean> held = check repo.backedOff(now);
     time:Utc? cutoff = settings.verificationEnabled ? verifiedSince(settings, now) : ();
-    decimal started = time:monotonicNow();
-    string balance = master.balance;
+    BucketContext ctx = {settings, options, now, open, held, started: time:monotonicNow(), balance: master.balance};
 
-    if catchingUp {
+    // 2. The one-time catch-up: recorded by the first run that decides a month. Its cutover month's run and the
+    // catch-up share one budget (the run cap and each person's cap).
+    CatchUp catchUp = check repo.openCatchUp(month.'start, now);
+    CoinRun catchUpRun = {id: catchUp.id, period: CATCH_UP_PERIOD};
+    string cutoverPeriod = time:utcToString(catchUp.coversBefore).substring(0, 7);
+    CoinRun? cutoverRun = cutoverPeriod == period ? run : check repo.findRun(cutoverPeriod);
+    CoinCandidate[] earlier = check repo.catchUpCandidates(catchUp.coversBefore, cutoff);
+    if catchUp.coversBefore == month.'start || earlier.length() > 0 {
         report.catchUp = true;
-        CoinRun catchUpRun = {id: catchUp.id, period: CATCH_UP_PERIOD};
         int sentBefore = report.sent;
-        BucketOutcome earlier = check decideBucket(repo, port, settings, options, now, report, catchUpRun,
-                check repo.catchUpCandidates(month.'start, cutoff), open, held, RULE_CATCH_UP, balance, started);
+        CoinRun[] shared = [catchUpRun];
+        if cutoverRun is CoinRun {
+            shared.push(cutoverRun);
+        }
+        BucketOutcome outcome = check decideBucket(repo, port, ctx, report, catchUpRun, earlier, RULE_CATCH_UP, shared);
         report.catchUpSent = report.sent - sentBefore;
-        string? why = earlier.stopReason;
+        string? why = outcome.stopReason;
         if why is string {
             _ = check repo.finishRun(catchUp.id, RUN_STOPPED, why, now);
             return stop(repo, run, report, why, now);
@@ -806,66 +865,140 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
             report.totals = check repo.finishRun(run.id, RUN_PARTIAL, (), now);
             return report;
         }
-        report.expired += check repo.expireCatchUp(catchUp.id, month.'start, earlier.undecided, now);
+        report.expired += check repo.expireCatchUp(catchUp.id, catchUp.coversBefore, outcome.undecided, now);
         _ = check repo.finishRun(catchUp.id, RUN_DONE, (), now);
-        // The catch-up spent from the master wallet: the month is checked against what is left.
-        coins:MasterBalance|coins:CoinsError after = port.masterBalance(cid);
-        if after is coins:CoinsError {
-            log:printWarn("Coins conversion: master balance unavailable", errorCode = after.detail().code);
-            return stop(repo, run, report, STOP_COINS_UNAVAILABLE, now);
+        string? unavailable = check refreshBalance(port, ctx, report.sent > sentBefore, cid);
+        if unavailable is string {
+            return stop(repo, run, report, unavailable, now);
         }
-        balance = after.balance;
     }
 
-    // 3. The month just ended.
-    BucketOutcome thisMonth = check decideBucket(repo, port, settings, options, now, report, run,
-            check repo.candidates(month, cutoff), open, held, RULE_MONTHLY_THRESHOLD, balance, started);
+    // 3. Earlier months still holding unpaid points, oldest first, each in its own run (its own run cap).
+    foreach string p in check repo.openMonths(catchUp.coversBefore, month.'start) {
+        CoinMonth earlierMonth = check monthFor(p);
+        CoinRun r = check repo.openRun(p, now);
+        CoinRun[] budget = [r];
+        if p == cutoverPeriod {
+            budget.push(catchUpRun);
+        }
+        int sentBefore = report.sent;
+        BucketOutcome outcome = check decideBucket(repo, port, ctx, report, r,
+                check repo.candidates(earlierMonth, cutoff), RULE_MONTHLY_THRESHOLD, budget);
+        string? why = outcome.stopReason;
+        if why is string {
+            _ = check repo.finishRun(r.id, RUN_STOPPED, why, now);
+            return stop(repo, run, report, why, now);
+        }
+        if report.status == RUN_PARTIAL {
+            _ = check repo.finishRun(r.id, RUN_PARTIAL, (), now);
+            report.totals = check repo.finishRun(run.id, RUN_PARTIAL, (), now);
+            return report;
+        }
+        report.expired += check repo.expireMonth(earlierMonth, r.id, outcome.undecided, now);
+        _ = check repo.finishRun(r.id, RUN_DONE, (), now);
+        string? unavailable = check refreshBalance(port, ctx, report.sent > sentBefore, cid);
+        if unavailable is string {
+            return stop(repo, run, report, unavailable, now);
+        }
+    }
+
+    // 4. The month just ended.
+    CoinRun[] monthBudget = [run];
+    if period == cutoverPeriod {
+        monthBudget.push(catchUpRun);
+    }
+    BucketOutcome thisMonth = check decideBucket(repo, port, ctx, report, run, check repo.candidates(month, cutoff),
+            RULE_MONTHLY_THRESHOLD, monthBudget);
     string? stopReason = thisMonth.stopReason;
     if stopReason is string {
         return stop(repo, run, report, stopReason, now);
     }
     if report.status == RUN_DONE {
-        // Everyone was planned: the month's rows that can no longer be paid are closed now.
+        // Everyone was planned: the month's rows below the threshold close now; qualified people keep theirs.
         report.expired += check repo.expireMonth(month, run.id, thisMonth.undecided, now);
     }
     report.totals = check repo.finishRun(run.id, report.status, (), now);
     return report;
 }
 
-# What deciding one bucket (the catch-up, or the month) left.
+# What every bucket of one run shares.
+type BucketContext record {|
+    # Rate, threshold and caps
+    CoinSettings settings;
+    # Limits and correlation id
+    ConvertOptions options;
+    # Run time
+    time:Utc now;
+    # Employees with an open issue
+    map<boolean> open;
+    # Employees in a back-off
+    map<boolean> held;
+    # When the run started (`time:monotonicNow`)
+    decimal started;
+    # The master wallet's balance, as the service last answered it
+    string balance;
+|};
+
+# Reads the master balance again after a bucket sent something (the next bucket is checked against what is left).
+#
+# + port - Coins service
+# + ctx - Updated here
+# + sent - Whether the bucket sent anything
+# + cid - Correlation id
+# + return - `STOP_COINS_UNAVAILABLE` when the balance can't be read, else `()`
+isolated function refreshBalance(coins:CoinsPort port, BucketContext ctx, boolean sent, string? cid)
+        returns string?|error {
+    if !sent {
+        return;
+    }
+    coins:MasterBalance|coins:CoinsError after = port.masterBalance(cid);
+    if after is coins:CoinsError {
+        log:printWarn("Coins conversion: master balance unavailable", errorCode = after.detail().code);
+        return STOP_COINS_UNAVAILABLE;
+    }
+    ctx.balance = after.balance;
+    return;
+}
+
+# What deciding one bucket (the catch-up, or a month) left.
 type BucketOutcome record {|
     # Why the run must stop, else `()`
     string? stopReason;
-    # Employees passed over without a decision
+    # Employees passed over without a decision (or qualified with nothing sendable now): their rows stay
     string[] undecided;
 |};
 
-# Plans and sends one bucket in its run: the catch-up (`RULE_CATCH_UP`) or the month. Within the person cap and the
-# run cap of that run, all or nothing against the master balance, one employee at a time; sets `report.status` to
-# PARTIAL at the time limit.
+# Plans and sends one bucket in its run: the catch-up (`RULE_CATCH_UP`) or a month. Within the person cap and the run
+# cap of its budget (the runs in `budget` share both: the catch-up and its cutover month), all or nothing against the
+# master balance, one employee at a time; sets `report.status` to PARTIAL at the time limit. A qualified employee the
+# caps leave nothing for now is passed over, not closed.
 #
 # + repo - Conversion repository
 # + port - Coins service
-# + settings - Rate, threshold and caps
-# + options - Limits and correlation id
-# + now - Run time
+# + ctx - What the run's buckets share
 # + report - Counts, updated here
 # + run - The bucket's run
 # + candidates - Its candidates
-# + open - Employees with an open issue
-# + held - Employees in a back-off
 # + rule - `RULE_CATCH_UP` or `RULE_MONTHLY_THRESHOLD`
-# + balance - The master wallet's balance, as the service answered it
-# + started - When the run started (`time:monotonicNow`)
+# + budget - The runs whose committed Coins count against the caps (the bucket's own run included)
 # + return - The outcome, or a repository error
-isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, CoinSettings settings, ConvertOptions options,
-        time:Utc now, CoinRunReport report, CoinRun run, CoinCandidate[] candidates, map<boolean> open,
-        map<boolean> held, CoinRule rule, string balance, decimal started) returns BucketOutcome|error {
+isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, BucketContext ctx, CoinRunReport report,
+        CoinRun run, CoinCandidate[] candidates, CoinRule rule, CoinRun[] budget) returns BucketOutcome|error {
+    CoinSettings settings = ctx.settings;
+    ConvertOptions options = ctx.options;
+    time:Utc now = ctx.now;
     map<CoinIssue> existing = check repo.issuesOf(run.id);
-    decimal runRemaining = settings.maxCoinsPerRun - check repo.committedCoins(run.id);
+    decimal runRemaining = settings.maxCoinsPerRun;
+    map<decimal> personUsed = {};
+    foreach CoinRun b in budget {
+        runRemaining -= check repo.committedCoins(b.id);
+        foreach [string, decimal] [e, c] in (check repo.committedByEmployee(b.id)).entries() {
+            personUsed[e] = (personUsed[e] ?: 0d) + c;
+        }
+    }
     CoinPlan[] sends = [];
     CoinPlan[] noWallet = [];
-    // Passed over without a decision: their bucket stays open for a later run of the same window.
+    // Passed over without a decision: their bucket stays open for a later run.
     string[] undecided = [];
     foreach CoinCandidate c in candidates {
         if options.notInDirectory.hasKey(c.employeeId) {
@@ -873,26 +1006,32 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, CoinSe
             continue;
         }
         CoinIssue? ex = existing[c.employeeId];
-        if open.hasKey(c.employeeId) || held.hasKey(c.employeeId) || (ex is CoinIssue && !retryDue(ex, now)) {
+        if ctx.open.hasKey(c.employeeId) || ctx.held.hasKey(c.employeeId) || (ex is CoinIssue && !retryDue(ex, now)) {
             report.passedOver += 1;
             if ex is () {
                 undecided.push(c.employeeId);
             }
             continue;
         }
+        decimal? personRemaining = personUsed.hasKey(c.employeeId)
+            ? settings.maxCoinsPerPerson - <decimal>personUsed[c.employeeId] : ();
         if c.walletAddress is () {
-            CoinPlan? p = planBucket(c, settings, (), rule);
+            CoinPlan? p = planBucket(c, settings, (), rule, personRemaining);
             if p is CoinPlan {
                 noWallet.push(p);
+            } else if isDue(c, settings, rule) {
+                // Qualified, but the shared person cap is spent: it waits.
+                report.passedOver += 1;
+                undecided.push(c.employeeId);
             }
             continue;
         }
-        CoinPlan? p = planBucket(c, settings, runRemaining, rule);
+        CoinPlan? p = planBucket(c, settings, runRemaining, rule, personRemaining);
         if p is CoinPlan {
             runRemaining -= p.coins;
             sends.push(p);
-        } else if planBucket(c, settings, (), rule) is CoinPlan {
-            // Due, but the run cap is spent: not decided. The bucket stays open for a rerun once the cap is raised.
+        } else if isDue(c, settings, rule) {
+            // Qualified, but a cap is spent: not decided. The bucket stays open for a later run (or a raised cap).
             report.passedOver += 1;
             undecided.push(c.employeeId);
         }
@@ -903,7 +1042,7 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, CoinSe
     foreach CoinPlan p in sends {
         total += p.coins;
     }
-    decimal|error have = decimal:fromString(balance.trim());
+    decimal|error have = decimal:fromString(ctx.balance.trim());
     if have is error || have < total {
         log:printWarn("Coins conversion stopped: the master wallet can't cover the run", coinsDue = total,
                 period = run.period);
@@ -916,7 +1055,7 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, CoinSe
     }
 
     foreach CoinPlan p in sends {
-        if time:monotonicNow() - started > options.maxSeconds {
+        if time:monotonicNow() - ctx.started > options.maxSeconds {
             report.status = RUN_PARTIAL;
             break;
         }
