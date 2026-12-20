@@ -295,8 +295,13 @@ function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
     string fay = check newEmployee(db, "catch-fay");
     string gus = check newEmployee(db, "catch-gus");
     string hal = check newEmployee(db, "catch-hal");
+    string ivy = check newEmployee(db, "catch-ivy");
     scoring:PgLedgerRepository ledger = new (db, poActor(po));
     scoring:PgCoinRepository repo = new (db);
+    // The catch-up run is one row for the whole database, and this test finishes it: a rerun against the same database
+    // starts it again, so the carries below count in until this run's catch-up decides them.
+    _ = check db->execute(`UPDATE scoring_coin_run SET status = 'RUNNING', stop_reason = NULL
+        WHERE period = ${scoring:CATCH_UP_PERIOD}`);
     // The shared database's cutover sits in 1985, before every other test's rows, and never moves once recorded.
     time:Utc cutover = utcAt("1985-01-01T00:00:00Z");
     scoring:CatchUp first = check repo.openCatchUp(cutover, utcAt("1985-01-05T00:00:00Z"));
@@ -313,6 +318,11 @@ function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
         blockPoints: 100, blockCoins: 10, references: [], walletAddress: "0xgus", rule: scoring:RULE_BLOCKS}, old.id,
         utcAt("1984-08-01T00:00:00Z"));
     check repo.markSent(blocks, "tx-old-" + gus, utcAt("1984-08-01T00:00:00Z"));
+    // Ivy's left 60 carried, and she has nothing else: the catch-up closes it under the target.
+    scoring:CoinIssue ivyBlocks = check repo.begin({employeeId: ivy, pointsIn: 160, carryIn: 0, coins: 10, carryOut: 60,
+        blockPoints: 100, blockCoins: 10, references: [], walletAddress: "0xivy", rule: scoring:RULE_BLOCKS}, old.id,
+        utcAt("1984-08-01T00:00:00Z"));
+    check repo.markSent(ivyBlocks, "tx-old-" + ivy, utcAt("1984-08-01T00:00:00Z"));
 
     scoring:CoinCandidate[] all = check repo.catchUpCandidates(cutover, ());
     scoring:CoinCandidate fc = <scoring:CoinCandidate>find(all, fay);
@@ -355,6 +365,14 @@ function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
             utcAt("1985-01-06T00:00:00Z"));
     test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_run WHERE id = CAST(${first.id} AS uuid)
         AND status = 'DONE' AND stop_reason IS NULL`), 1);
+    // Ivy's closed carry doesn't come back, for planning or for the expiry's own check: 50 late points alone are under
+    // the target and close.
+    types:LedgerEntry i1 = check scoring:adjustPoints(ledger, ivy, 50, "it", po, (), (), utcAt("1984-09-10T10:00:00Z"));
+    scoring:CoinCandidate ic = <scoring:CoinCandidate>find(check repo.catchUpCandidates(cutover, ()), ivy);
+    test:assertEquals([ic.carryIn, ic.rows.length()], [0, 1]);
+    _ = check repo.expireCatchUp(first.id, cutover, [hal], {thresholdPoints: 100, verifiedSince: ()},
+            utcAt("1985-01-06T00:00:00Z"));
+    test:assertEquals(check ledgerStatus(db, i1.reference), ["HELD", scoring:EXPIRED_EARLIER]);
     check db.close();
 }
 

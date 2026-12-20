@@ -1030,16 +1030,21 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, Bucket
     }
     CoinPlan[] sends = [];
     CoinPlan[] noWallet = [];
-    // Passed over without a decision: their bucket stays open for a later run.
-    string[] undecided = [];
+    // Passed over without a decision: their bucket stays open for a later run. Everyone the directory didn't list is
+    // in it from the start, candidate or not (rows that are action required or not yet verified aren't candidates,
+    // and still must not close while the person is unassessed).
+    string[] undecided = options.notInDirectory.keys();
     foreach CoinCandidate c in candidates {
+        CoinIssue? ex = existing[c.employeeId];
         if options.notInDirectory.hasKey(c.employeeId) {
-            // Not assessed (the directory didn't list them): their rows stay for a later run.
+            // Not assessed (the directory didn't list them): their rows stay for a later run. An old carry has no rows
+            // to keep, so a qualified one is recorded before the catch-up can finish (`deferIfDue`).
             report.notInDirectory += 1;
-            undecided.push(c.employeeId);
+            if rule == RULE_CATCH_UP && c.carryIn > 0 && ex is () {
+                check deferIfDue(repo, c, settings, rule, run.id, now);
+            }
             continue;
         }
-        CoinIssue? ex = existing[c.employeeId];
         if ctx.open.hasKey(c.employeeId) || ctx.held.hasKey(c.employeeId) || (ex is CoinIssue && !retryDue(ex, now)) {
             report.passedOver += 1;
             if ex is () {
@@ -1201,6 +1206,11 @@ isolated function sendOne(CoinRepository repo, coins:CoinsPort port, CoinPlan pl
         log:printWarn("Coins conversion: issue not started", 'error = resilience:loggable(issue));
         report.passedOver += 1;
         undecided.push(plan.employeeId);
+        if plan.rule == RULE_CATCH_UP && plan.carryIn > 0 {
+            // An old carry has no rows to keep: record it (an existing issue is left as it is), so the catch-up can't
+            // finish with it closed. When the database itself failed, this fails too and the run stops undecided.
+            check repo.deferQualified(plan, runId, now);
+        }
         return;
     }
     coins:Transfer|coins:CoinsError sent = port.transfer(<string>plan.walletAddress, plan.coins, cid);
