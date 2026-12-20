@@ -814,6 +814,11 @@ function testCoinsAreThisMonthAgainstTheThreshold() returns error? {
     map<json> negative = <map<json>>coinsOf(s, {total: -5, held: -5, paid: 0, actionRequired: 0}, none, -5, dec18);
     test:assertEquals([negative["monthPoints"], negative["pointsToThreshold"]], [0, 100],
             "a reversal can't make the month negative");
+    // A block-rule payout of 150 points at 100 = 10 Coins: all 150 rows PAID, 50 carried. Until the catch-up pays the
+    // carry, only 100 points became Coins.
+    map<json> legacy = <map<json>>coinsOf(s, {total: 150, held: 0, paid: 150, actionRequired: 0},
+        {coinsReceived: 10, walletAddress: (), walletCapturedAt: (), legacyCarry: 50}, 0, dec18);
+    test:assertEquals(legacy["convertedPoints"], 100, "the old carry is not converted yet");
 }
 
 @test:Config

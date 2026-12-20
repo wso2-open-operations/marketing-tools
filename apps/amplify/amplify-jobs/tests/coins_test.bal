@@ -66,8 +66,8 @@ isolated class OneEmployeeRepo {
 
     public isolated function findRun(string period) returns scoring:CoinRun|error? => ();
 
-    public isolated function expireMonth(scoring:CoinMonth month, string runId, string[] undecided, time:Utc now)
-            returns int|error {
+    public isolated function expireMonth(scoring:CoinMonth month, string runId, string[] undecided,
+            scoring:CoinQualification qualification, time:Utc now) returns int|error {
         self.note("expire " + month.period);
         return 0;
     }
@@ -79,8 +79,8 @@ isolated class OneEmployeeRepo {
     public isolated function catchUpCandidates(time:Utc before, time:Utc? verifiedSince)
             returns scoring:CoinCandidate[]|error => [];
 
-    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided, time:Utc now)
-            returns int|error => 0;
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided,
+            scoring:CoinQualification qualification, time:Utc now) returns int|error => 0;
 
     public isolated function committedCoins(string runId) returns decimal|error => 0;
 
@@ -98,6 +98,10 @@ isolated class OneEmployeeRepo {
 
     public isolated function skipNoWallet(scoring:CoinPlan plan, string runId, time:Utc now) returns error? {
         self.note("skip " + plan.employeeId);
+    }
+
+    public isolated function deferQualified(scoring:CoinPlan plan, string runId, time:Utc now) returns error? {
+        self.note("defer " + plan.employeeId);
     }
 
     public isolated function markSent(scoring:CoinIssue issue, string transferReference, time:Utc now) returns error? {

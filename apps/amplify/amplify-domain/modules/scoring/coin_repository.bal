@@ -179,7 +179,8 @@ public isolated class PgCoinRepository {
             };
         // An old carry: the carry_out of the employee's last paid conversion under the block rule (V026), counted in
         // until the catch-up settles the person: not once their catch-up is paid, nor once a finished catch-up closed
-        // them under the target (no issue).
+        // them under the target (no issue). The catch-up stays DONE once it is (`finishRun`), so a closed carry never
+        // reopens; someone it kept has an issue in it (`deferQualified`, a skip or a failure) and stays counted.
         stream<record {|string employee_id; int carry_out;|}, error?> carries = self.db->query(`
             SELECT DISTINCT ON (i.employee_id) i.employee_id, i.carry_out FROM scoring_coin_issue i
             WHERE i.status = 'SENT' AND i.rule = 'BLOCKS'
@@ -207,15 +208,17 @@ public isolated class PgCoinRepository {
         return from string id in [...carryOnly, ...arrival] select <CoinCandidate>byEmployee[id];
     }
 
-    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided, time:Utc now)
-            returns int|error {
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided,
+            CoinQualification qualification, time:Utc now) returns int|error {
         final readonly & time:Utc b = before.cloneReadOnly();
         final readonly & string[] keep = undecided.cloneReadOnly();
         final readonly & time:Utc at = now.cloneReadOnly();
+        final readonly & CoinQualification q = qualification.cloneReadOnly();
         anydata|error n = store:inTransactionValue(isolated function () returns int|error =>
                 self.expireTx(sql:queryConcat(`
                     e.earned_at < CAST(${store:ts(b)} AS timestamptz)
                     AND NOT (e.employee_id = ANY(CAST(${store:arrayLiteral(keep)} AS text[])))
+                    AND e.employee_id NOT IN `, qualifiedNow(q, runId, `< CAST(${store:ts(b)} AS timestamptz)`, true), `
                     AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue i
                                     WHERE i.employee_id = e.employee_id
                                       AND ((i.run_id = CAST(${runId} AS uuid) AND i.status <> 'SENT')
@@ -245,16 +248,19 @@ public isolated class PgCoinRepository {
         return run;
     }
 
-    public isolated function expireMonth(CoinMonth month, string runId, string[] undecided, time:Utc now)
-            returns int|error {
+    public isolated function expireMonth(CoinMonth month, string runId, string[] undecided,
+            CoinQualification qualification, time:Utc now) returns int|error {
         final readonly & CoinMonth m = month.cloneReadOnly();
         final readonly & string[] keep = undecided.cloneReadOnly();
         final readonly & time:Utc at = now.cloneReadOnly();
+        final readonly & CoinQualification q = qualification.cloneReadOnly();
         anydata|error n = store:inTransactionValue(isolated function () returns int|error =>
                 self.expireTx(sql:queryConcat(`
                     e.earned_at >= CAST(${store:ts(m.'start)} AS timestamptz)
                     AND e.earned_at < CAST(${store:ts(m.end)} AS timestamptz)
                     AND NOT (e.employee_id = ANY(CAST(${store:arrayLiteral(keep)} AS text[])))
+                    AND e.employee_id NOT IN `, qualifiedNow(q, runId, sql:queryConcat(`>= CAST(${store:ts(m.'start)} AS timestamptz)
+                        AND `, earnedAt(), ` < CAST(${store:ts(m.end)} AS timestamptz)`), false), `
                     AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue i
                                     WHERE i.employee_id = e.employee_id
                                       AND ((i.run_id = CAST(${runId} AS uuid) AND i.status <> 'SENT')
@@ -386,6 +392,22 @@ public isolated class PgCoinRepository {
                 WHERE scoring_coin_issue.status IN ('FAILED', 'SKIPPED_NO_WALLET')`);
     }
 
+    public isolated function deferQualified(CoinPlan plan, string runId, time:Utc now) returns error? {
+        string? wallet = plan.walletAddress;
+        if wallet is () {
+            return self.skipNoWallet(plan, runId, now);
+        }
+        // No rows tagged and no back-off: `begin` takes this row up again (FAILED is open to a retry).
+        _ = check self.db->execute(`
+            INSERT INTO scoring_coin_issue (run_id, employee_id, points_in, carry_in, coins, carry_out, block_points,
+                block_coins, rule, wallet_address, reference, status, attempts, last_error_code, created_at, updated_at)
+            VALUES (CAST(${runId} AS uuid), ${plan.employeeId}, ${plan.pointsIn}, ${plan.carryIn}, ${plan.coins},
+                ${plan.carryOut}, ${plan.blockPoints}, ${plan.blockCoins}, ${plan.rule}, ${wallet},
+                ${newIssueReference(plan.rule)}, 'FAILED', 0, ${ERR_DEFERRED}, CAST(${store:ts(now)} AS timestamptz),
+                CAST(${store:ts(now)} AS timestamptz))
+            ON CONFLICT (run_id, employee_id) DO NOTHING`);
+    }
+
     public isolated function markSent(CoinIssue issue, string transferReference, time:Utc now) returns error? {
         final readonly & CoinIssue i = issue.cloneReadOnly();
         final readonly & time:Utc at = now.cloneReadOnly();
@@ -476,7 +498,10 @@ public isolated class PgCoinRepository {
             returns CoinRunTotals|error {
         CoinRunTotals totals = check self.db->queryRow(`
             UPDATE scoring_coin_run r
-               SET status = ${status}, stop_reason = ${stopReason}, finished_at = CAST(${store:ts(now)} AS timestamptz),
+               SET status = CASE WHEN r.period = ${CATCH_UP_PERIOD} AND r.status = 'DONE' THEN 'DONE' ELSE ${status} END,
+                   stop_reason = CASE WHEN r.period = ${CATCH_UP_PERIOD} AND r.status = 'DONE' THEN NULL
+                                      ELSE ${stopReason} END,
+                   finished_at = CAST(${store:ts(now)} AS timestamptz),
                    issues_sent = t.sent, coins_sent = t.coins, issues_failed = t.failed, issues_unknown = t.unknown,
                    issues_skipped = t.skipped
               FROM (SELECT (count(*) FILTER (WHERE status = 'SENT'))::int AS sent,
@@ -632,7 +657,8 @@ isolated function toIssue(IssueRow r) returns CoinIssue|error => {
 # The convertible-row query up to its month bounds: today's eligibility, unchanged (`isConvertible` per row, and the
 # V027 pairs: a reversed engagement row goes only with its reversal, both HELD and unclaimed, so the pair nets to zero;
 # a reversal set action required keeps the original out; a reversal waits while the row it reverses is action
-# required; verification off means every HELD engagement row converts). `m` is the row a reversal reverses.
+# required; verification off means every HELD engagement row converts). A reversal of a row a closed month left
+# (`EXP-`) never converts: the row it corrects never will. `m` is the row a reversal reverses.
 #
 # + checkVerification - Whether an engagement row needs a recent verification
 # + since - The verification cutoff
@@ -644,7 +670,8 @@ isolated function convertibleRows(boolean checkVerification, string? since) retu
               AND (l.source_type IN ('EXTERNAL_SHARE', 'ADJUSTMENT')
                    OR (l.source_type = 'REVERSAL'
                        AND EXISTS (SELECT 1 FROM scoring_points_ledger o
-                                   WHERE o.reference = l.reverses_reference AND o.status IS NOT NULL))
+                                   WHERE o.reference = l.reverses_reference AND o.status IS NOT NULL
+                                     AND (o.coin_reference IS NULL OR o.coin_reference NOT LIKE 'EXP-%')))
                    OR (l.source_type = 'ENGAGEMENT'
                        AND NOT EXISTS (SELECT 1 FROM scoring_points_ledger x
                                        WHERE x.reverses_reference = l.reference AND x.status IS NULL)
@@ -675,3 +702,34 @@ isolated function unpaidRows() returns sql:ParameterizedQuery => `(SELECT u.refe
 isolated function earnedAt() returns sql:ParameterizedQuery =>
     `(CASE WHEN l.source_type = 'REVERSAL' AND m.reference IS NOT NULL AND m.status IS DISTINCT FROM 'PAID'
            THEN m.created_at ELSE l.created_at END)`;
+
+# The employees whose convertible rows earned in a window (plus, for the catch-up, the old carry it still counts) reach
+# the threshold right now: the expiry spares them inside its own transaction, whatever the run decided earlier. Not
+# someone this run already paid for the bucket: their issue is final, so a late row of theirs closes.
+#
+# + q - Threshold and verification cutoff
+# + runId - The bucket's run
+# + window - The bound(s) on `earnedAt()`, e.g. `< cutover`
+# + withCarry - Whether the old block-rule carry counts (the catch-up)
+# + return - The subquery, in parentheses
+isolated function qualifiedNow(CoinQualification q, string runId, sql:ParameterizedQuery window, boolean withCarry)
+        returns sql:ParameterizedQuery {
+    time:Utc? verifiedSince = q.verifiedSince;
+    boolean checkVerification = verifiedSince is time:Utc;
+    string? since = store:ts(verifiedSince is time:Utc ? verifiedSince : time:utcNow());
+    sql:ParameterizedQuery carry = withCarry ? `
+            UNION ALL
+            (SELECT DISTINCT ON (i.employee_id) i.employee_id, i.carry_out FROM scoring_coin_issue i
+             WHERE i.status = 'SENT' AND i.rule = 'BLOCKS'
+               AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
+                               WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id
+                                 AND c.status = 'SENT')
+             ORDER BY i.employee_id, i.sent_at DESC, i.created_at DESC)` : ``;
+    return sql:queryConcat(`(SELECT b.employee_id FROM (SELECT x.employee_id, x.points FROM (`,
+            convertibleRows(checkVerification, since), `
+              AND `, earnedAt(), ` `, window, `) x`, carry, `) b
+            WHERE NOT EXISTS (SELECT 1 FROM scoring_coin_issue s
+                              WHERE s.run_id = CAST(${runId} AS uuid) AND s.employee_id = b.employee_id
+                                AND s.status = 'SENT')
+            GROUP BY b.employee_id HAVING sum(b.points) >= ${q.thresholdPoints})`);
+}

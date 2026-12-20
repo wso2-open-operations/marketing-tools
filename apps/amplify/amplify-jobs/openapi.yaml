@@ -192,19 +192,25 @@ paths:
         00:00 UTC) of a month it does nothing (202 `NOT_DUE`). From that day it decides the month just ended (`2026-11`):
         first reconciles every PENDING/UNKNOWN issue of earlier runs against the Coins service's ledger (search by
         master wallet, recipient, amount and time; one match is SENT, none is FAILED and converts again, more than one
-        waits for an operator); marks expired (`coin_reference` `EXP-YYYY-MM`) every unpaid row earned before that
-        month; then, per employee, sums the convertible rows earned in the month (the same eligibility as before; a
+        waits for an operator); decides again every earlier month that still holds unpaid rows (a month a stopped run
+        never decided, or rows kept for someone who qualified and isn't paid yet), oldest first; then, per employee, sums the convertible rows earned in the month (the same eligibility as before; a
         reversal of points not paid counts in the reversed row's month). A sum that reaches
         `coin.month_threshold_points` converts in full at the rate (`coin.block_points` = `coin.block_coins`, truncated
         to whole cents) within `coin.max_coins_per_person` and `coin.max_coins_per_run`; below it nothing converts, and
-        nothing carries over. Stops before sending anything when the master wallet can't cover the run; then, per
+        nothing carries over. A qualified employee the caps (or an open issue elsewhere) leave nothing for now gets a
+        FAILED issue with `DEFERRED` (no transfer, no back-off), so the next run pays them. Stops before sending anything
+        in a bucket the master wallet can't cover (earlier buckets of the run keep what they sent); then, per
         employee, writes the issue PENDING and tags the rows, transfers outside the transaction, and marks the rows PAID
         and the issue SENT. A refusal marks the issue FAILED and gives the rows back; no clear answer marks it UNKNOWN
-        and stops the run. Employees without a captured wallet are SKIPPED_NO_WALLET. A run that ends DONE marks expired
-        the month's rows of everyone with nothing left to settle. One-time catch-up: the first run that decides a
+        and stops the run; a refused or unrecorded transfer keeps the employee out of the run's later buckets. Employees
+        without a captured wallet are SKIPPED_NO_WALLET. Expiry is selective: a bucket a run decided marks expired
+        (`EXP-YYYY-MM`) only the rows of people below the threshold. Anyone with an unsent issue in the run (deferred,
+        skipped for a wallet, refused), an open or backed-off issue, not listed by the directory, or whose rows reach
+        the threshold when the expiry runs keeps them, and later runs decide that month again until they are paid. One-time catch-up: the first run that decides a
         month records it as the cutover; in that month's window, before the month, everyone's eligible points earned
         before the cutover (plus an old block-rule carry) are one bucket under the same threshold and rate (`CATCH_UP`
-        issues, `CNV-EARLIER-…`), and what it leaves closes as `EXP-EARLIER`. The daily runs after the conversion day (to the 28th)
+        issues, `CNV-EARLIER-…`); it closes as `EXP-EARLIER` (and an old carry stops counting) only for people below the
+        threshold, by the same selective rule. Once DONE the catch-up stays DONE, so what it closed never reopens. The daily runs after the conversion day (to the 28th)
         only finish the month: SENT issues send nothing. One conversion at a time across replicas (own lock and
         connection). The scheduler key may call it.
       parameters:

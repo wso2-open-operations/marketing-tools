@@ -137,6 +137,9 @@ public const ERR_RECONCILE_AMBIGUOUS = "RECONCILE_AMBIGUOUS";
 # Reconcile found no transfer once. The issue stays UNKNOWN (rows tagged) and is searched again after the back-off;
 # only a second empty search marks it FAILED, so a transfer the service listed late is still found.
 public const ERR_NOT_FOUND_YET = "NOT_FOUND_YET";
+# A qualified employee the caps (or an open issue elsewhere) left nothing for in this run: a FAILED issue with no
+# transfer and no back-off, written so the qualification outlives the run. The next run plans it again.
+public const ERR_DEFERRED = "DEFERRED";
 
 # First wait before a FAILED issue is retried in the same period, seconds (doubles per attempt).
 const decimal RETRY_BASE_SECONDS = 900;
@@ -170,6 +173,14 @@ public type CoinSettings record {|
     # it converts. Off by default: LinkedIn doesn't let Amplify read members' posts, so the check could only flag every
     # row for the PO. Off, HELD rows convert and a PO reverses a post found deleted (ADR-048 amendment 2026-12-14).
     boolean verificationEnabled = false;
+|};
+
+# What the expiry checks again before it closes anyone's rows.
+public type CoinQualification record {|
+    # `coin.month_threshold_points` (at least 1)
+    int thresholdPoints;
+    # As in `CoinRepository.candidates`: `()` = no verification needed
+    time:Utc? verifiedSince;
 |};
 
 # A ledger row the conversion may take.
@@ -398,11 +409,14 @@ public type CoinRepository isolated object {
     #
     # + month - The month decided
     # + runId - Its run
-    # + undecided - Employees the run did not decide (an open issue elsewhere, a back-off, rows changed under the plan)
+    # + undecided - Employees the run did not decide (an open issue elsewhere, a back-off, rows changed under the plan,
+    # not in the directory)
+    # + qualification - Checked again inside the expiry's transaction: anyone whose convertible rows reach the
+    # threshold now keeps theirs, whatever the run decided earlier
     # + now - Time
     # + return - Rows marked, or an error
-    public isolated function expireMonth(CoinMonth month, string runId, string[] undecided, time:Utc now)
-        returns int|error;
+    public isolated function expireMonth(CoinMonth month, string runId, string[] undecided,
+            CoinQualification qualification, time:Utc now) returns int|error;
 
     # The one catch-up: records it, with `coversBefore` as the cutover, the first time; returns the recorded one after
     # (its cutover never moves).
@@ -426,10 +440,11 @@ public type CoinRepository isolated object {
     # + runId - The catch-up run
     # + before - The cutover
     # + undecided - Employees the catch-up did not decide
+    # + qualification - As in `expireMonth` (the old carry counts with the rows)
     # + now - Time
     # + return - Rows marked, or an error
-    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided, time:Utc now)
-        returns int|error;
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided,
+            CoinQualification qualification, time:Utc now) returns int|error;
 
     # Coins already committed in the run (SENT, PENDING, UNKNOWN).
     #
@@ -467,6 +482,17 @@ public type CoinRepository isolated object {
     # + return - An error on failure
     public isolated function skipNoWallet(CoinPlan plan, string runId, time:Utc now) returns error?;
 
+    # Records a qualified employee the run sends nothing to now (a cap is spent, or an open issue elsewhere holds
+    # them): a FAILED issue with `ERR_DEFERRED`, no back-off and no rows tagged, unless the employee already has an
+    # issue in the run. It keeps the bucket open (the expiry spares anyone with an unsent issue in the run, and a
+    # catch-up issue keeps an old carry counted) until a later run pays it. Without a wallet it is `skipNoWallet`.
+    #
+    # + plan - The full plan (no cap applied)
+    # + runId - Run
+    # + now - Time
+    # + return - An error on failure
+    public isolated function deferQualified(CoinPlan plan, string runId, time:Utc now) returns error?;
+
     # Step 3, one transaction: the issue's rows PAID, the issue SENT, an audit row.
     #
     # + issue - PENDING or UNKNOWN issue
@@ -502,7 +528,8 @@ public type CoinRepository isolated object {
     # + return - Employee ids, or an error
     public isolated function backedOff(time:Utc now) returns map<boolean>|error;
 
-    # Closes the run and refreshes the period's totals.
+    # Closes the run and refreshes the period's totals. The catch-up, once DONE, stays DONE: who it closed below the
+    # threshold is decided for good, whatever a later pass (for people it kept) ends in.
     #
     # + runId - Run
     # + status - `DONE`, `PARTIAL` or `STOPPED`
@@ -838,6 +865,10 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     map<boolean> held = check repo.backedOff(now);
     time:Utc? cutoff = settings.verificationEnabled ? verifiedSince(settings, now) : ();
     BucketContext ctx = {settings, options, now, open, held, started: time:monotonicNow(), balance: master.balance};
+    CoinQualification qualification = {
+        thresholdPoints: settings.monthThresholdPoints < 1 ? 1 : settings.monthThresholdPoints,
+        verifiedSince: cutoff
+    };
 
     // 2. The one-time catch-up: recorded by the first run that decides a month. Its cutover month's run and the
     // catch-up share one budget (the run cap and each person's cap).
@@ -865,7 +896,8 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
             report.totals = check repo.finishRun(run.id, RUN_PARTIAL, (), now);
             return report;
         }
-        report.expired += check repo.expireCatchUp(catchUp.id, catchUp.coversBefore, outcome.undecided, now);
+        report.expired += check repo.expireCatchUp(catchUp.id, catchUp.coversBefore, outcome.undecided,
+                qualification, now);
         _ = check repo.finishRun(catchUp.id, RUN_DONE, (), now);
         string? unavailable = check refreshBalance(port, ctx, report.sent > sentBefore, cid);
         if unavailable is string {
@@ -894,7 +926,7 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
             report.totals = check repo.finishRun(run.id, RUN_PARTIAL, (), now);
             return report;
         }
-        report.expired += check repo.expireMonth(earlierMonth, r.id, outcome.undecided, now);
+        report.expired += check repo.expireMonth(earlierMonth, r.id, outcome.undecided, qualification, now);
         _ = check repo.finishRun(r.id, RUN_DONE, (), now);
         string? unavailable = check refreshBalance(port, ctx, report.sent > sentBefore, cid);
         if unavailable is string {
@@ -915,7 +947,7 @@ public isolated function convertCoins(CoinRepository repo, coins:CoinsPort port,
     }
     if report.status == RUN_DONE {
         // Everyone was planned: the month's rows below the threshold close now; qualified people keep theirs.
-        report.expired += check repo.expireMonth(month, run.id, thisMonth.undecided, now);
+        report.expired += check repo.expireMonth(month, run.id, thisMonth.undecided, qualification, now);
     }
     report.totals = check repo.finishRun(run.id, report.status, (), now);
     return report;
@@ -929,9 +961,9 @@ type BucketContext record {|
     ConvertOptions options;
     # Run time
     time:Utc now;
-    # Employees with an open issue
+    # Employees with an open issue (a transfer of this run whose outcome isn't recorded joins them)
     map<boolean> open;
-    # Employees in a back-off
+    # Employees in a back-off (a transfer of this run that was refused joins them)
     map<boolean> held;
     # When the run started (`time:monotonicNow`)
     decimal started;
@@ -1002,7 +1034,9 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, Bucket
     string[] undecided = [];
     foreach CoinCandidate c in candidates {
         if options.notInDirectory.hasKey(c.employeeId) {
+            // Not assessed (the directory didn't list them): their rows stay for a later run.
             report.notInDirectory += 1;
+            undecided.push(c.employeeId);
             continue;
         }
         CoinIssue? ex = existing[c.employeeId];
@@ -1010,6 +1044,7 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, Bucket
             report.passedOver += 1;
             if ex is () {
                 undecided.push(c.employeeId);
+                check deferIfDue(repo, c, settings, rule, run.id, now);
             }
             continue;
         }
@@ -1020,9 +1055,13 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, Bucket
             if p is CoinPlan {
                 noWallet.push(p);
             } else if isDue(c, settings, rule) {
-                // Qualified, but the shared person cap is spent: it waits.
+                // Qualified, but the shared person cap is spent: it waits, recorded so the qualification outlives
+                // this run.
                 report.passedOver += 1;
                 undecided.push(c.employeeId);
+                if ex is () {
+                    check deferIfDue(repo, c, settings, rule, run.id, now);
+                }
             }
             continue;
         }
@@ -1031,9 +1070,13 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, Bucket
             runRemaining -= p.coins;
             sends.push(p);
         } else if isDue(c, settings, rule) {
-            // Qualified, but a cap is spent: not decided. The bucket stays open for a later run (or a raised cap).
+            // Qualified, but a cap is spent: not decided. Recorded (`deferQualified`) so the bucket stays open for a
+            // later run (or a raised cap) even when the rows' verification ages out or there are no rows (old carry).
             report.passedOver += 1;
             undecided.push(c.employeeId);
+            if ex is () {
+                check deferIfDue(repo, c, settings, rule, run.id, now);
+            }
         }
     }
 
@@ -1059,13 +1102,41 @@ isolated function decideBucket(CoinRepository repo, coins:CoinsPort port, Bucket
             report.status = RUN_PARTIAL;
             break;
         }
-        string? stopReason = check sendOne(repo, port, p, run.id, options.correlationId, now, report, undecided);
+        string? stopReason = check sendOne(repo, port, p, run.id, options.correlationId, now, report, undecided,
+                ctx);
         if stopReason is string {
             return {stopReason, undecided};
         }
     }
     return {stopReason: (), undecided};
 }
+
+# Records a qualified employee the run passes over (`deferQualified`, or `skipNoWallet` without a wallet), with the
+# full plan (no cap). Nothing when the bucket does not qualify.
+#
+# + repo - Conversion repository
+# + candidate - The employee's bucket
+# + settings - Rate and threshold
+# + rule - The bucket's rule
+# + runId - The bucket's run
+# + now - Time
+# + return - A repository error
+isolated function deferIfDue(CoinRepository repo, CoinCandidate candidate, CoinSettings settings, CoinRule rule,
+        string runId, time:Utc now) returns error? {
+    CoinSettings uncapped = settings.clone();
+    uncapped.maxCoinsPerPerson = UNCAPPED_COINS;
+    CoinPlan? full = planBucket(candidate, uncapped, (), rule);
+    if full is () {
+        return;
+    }
+    if full.walletAddress is () {
+        return repo.skipNoWallet(full, runId, now);
+    }
+    return repo.deferQualified(full, runId, now);
+}
+
+// A cap no plan reaches (for a deferral's full plan).
+const decimal UNCAPPED_COINS = 1000000000000;
 
 # Captures the signed-in employee's wallet from the Coins service: their default wallet, else the first.
 #
@@ -1119,9 +1190,11 @@ isolated function retryDue(CoinIssue issue, time:Utc now) returns boolean {
 # + now - Run time
 # + report - Counts, updated here
 # + undecided - Employees the run passes over without a decision, added to here
+# + ctx - The run's exclusions: a transfer whose outcome isn't recorded, or that was refused, keeps the employee out of
+# the run's later buckets (one unresolved transfer per employee at a time)
 # + return - A stop reason when the run must stop, else `()`; an error when an outcome could not be recorded
 isolated function sendOne(CoinRepository repo, coins:CoinsPort port, CoinPlan plan, string runId, string? cid,
-        time:Utc now, CoinRunReport report, string[] undecided) returns string?|error {
+        time:Utc now, CoinRunReport report, string[] undecided, BucketContext ctx) returns string?|error {
     CoinIssue|error issue = repo.begin(plan, runId, now);
     if issue is error {
         // Rows changed under the plan (a reversal, a PO flag): nothing written, the next run plans again.
@@ -1136,6 +1209,7 @@ isolated function sendOne(CoinRepository repo, coins:CoinsPort port, CoinPlan pl
         if marked is error {
             // The Coins moved; the issue stays PENDING with its rows tagged and the next run reconciles it as SENT.
             log:printError("Coins sent but not recorded; the next run reconciles it", resilience:loggable(marked));
+            ctx.open[plan.employeeId] = true;
         }
         report.sent += 1;
         report.coinsSent += plan.coins;
@@ -1144,11 +1218,13 @@ isolated function sendOne(CoinRepository repo, coins:CoinsPort port, CoinPlan pl
     coins:CoinsErrorDetail d = sent.detail();
     if d.delivered == "UNKNOWN" {
         check repo.markUnknown(issue, d.code, now);
+        ctx.open[plan.employeeId] = true;
         report.unknown += 1;
         log:printWarn("Coins transfer outcome unknown; reconciled on the next run", errorCode = d.code);
         return STOP_OUTCOME_UNKNOWN;
     }
     check repo.markFailed(issue, d.code, retryAt(issue.attempts, now), now);
+    ctx.held[plan.employeeId] = true;
     report.failed += 1;
     log:printWarn("Coins transfer refused", errorCode = d.code, httpStatus = d.httpStatus);
     if d.code == coins:INSUFFICIENT_FUNDS {

@@ -967,7 +967,9 @@ isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scor
         conversionDay: settings.coinConversionDay,
         nextConversionOn: scoring:nextConversionDate(now, settings.coinConversionDay),
         heldPoints: held,
-        convertedPoints: int:max(0, summary.paid),
+        // An old block-rule carry is PAID in the ledger but never became Coins: not converted until the catch-up
+        // pays it (and never, if the catch-up closed it below the threshold).
+        convertedPoints: int:max(0, summary.paid - coinRow.legacyCarry),
         expiredPoints: int:max(0, summary.expired),
         // Older screens: nothing carries any more, and "toward next" is this month's progress to the threshold.
         carryPoints: 0,

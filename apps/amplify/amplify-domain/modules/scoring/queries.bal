@@ -258,6 +258,9 @@ public type CoinSummary record {|
     string? walletAddress;
     # When that wallet was captured
     time:Utc? walletCapturedAt;
+    # Points of an old block-rule carry (the carry_out of the last paid BLOCKS issue) that the catch-up has not paid:
+    # their rows are PAID but they never became Coins, so they are not "converted"
+    int legacyCarry = 0;
 |};
 
 # The Coins summary of one employee.
@@ -270,7 +273,13 @@ public isolated function coinSummaryOf(postgresql:Client db, types:EmployeeId em
         SELECT coalesce((SELECT sum(coins) FROM scoring_coin_issue
                           WHERE employee_id = ${employeeId} AND status = 'SENT'), 0)::numeric AS "coinsReceived",
                (SELECT wallet_address FROM scoring_coin_wallet WHERE employee_id = ${employeeId}) AS "walletAddress",
-               (SELECT captured_at FROM scoring_coin_wallet WHERE employee_id = ${employeeId}) AS "walletCapturedAt"`);
+               (SELECT captured_at FROM scoring_coin_wallet WHERE employee_id = ${employeeId}) AS "walletCapturedAt",
+               coalesce((SELECT i.carry_out FROM scoring_coin_issue i
+                          WHERE i.employee_id = ${employeeId} AND i.status = 'SENT' AND i.rule = 'BLOCKS'
+                            AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c
+                                            WHERE c.employee_id = i.employee_id AND c.rule = 'CATCH_UP'
+                                              AND c.status = 'SENT')
+                          ORDER BY i.sent_at DESC, i.created_at DESC LIMIT 1), 0)::int AS "legacyCarry"`);
     return summary;
 }
 

@@ -2359,8 +2359,9 @@ components:
       type: object
       description: >-
         One history row. `kind: LEDGER` is a ledger row (the `LedgerEntry` fields plus `campaignTitle`, `reversedBy`, `shareMetrics`,
-        `settlement`). `kind: COIN_CONVERSION` is one Coins conversion (ADR-048): `points` converted (whole blocks x
-        block points) became `coins`, dated when sent (else when attempted); the ledger rows it paid carry its
+        `settlement`). `kind: COIN_CONVERSION` is one Coins conversion (ADR-048): `points` converted became `coins`, dated
+        when sent (else when attempted). Under the monthly rule (V043) all of a qualifying month's points convert at the
+        rate (150 points at 100 = 10 are 15 Coins); an older block-rule conversion counted whole blocks only; the ledger rows it paid carry its
         `reference` as `coinReference`.
       required: [kind, reference, employeeId, points, createdAt]
       properties:
@@ -2526,7 +2527,8 @@ components:
             Coins for points, once a month (ADR-048 amendment 2026-12-18): on `conversionDay` the month just ended is
             decided. When a person's points earned in it reach `thresholdPoints`, all of them become Coins at the rate
             (`blockPoints` points = `blockCoins` Coins: 150 points at 100 = 10 are 15 Coins); below it nothing converts.
-            Either way nothing carries to the next month.
+            Months never combine: nothing carries to the next month. A month that qualified but isn't paid yet (no
+            wallet, a cap, a refused transfer) stays open, and later runs pay it.
           required: [walletsEnabled, blockPoints, blockCoins, schedule, heldPoints, convertedPoints, carryPoints,
             pointsTowardNext, coinsReceived, wallet]
           properties:

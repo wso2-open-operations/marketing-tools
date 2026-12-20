@@ -232,8 +232,28 @@ function testAMonthCountsWhereItWasEarnedAndClosesWhenDecided() returns error? {
     // March decided: carol has an issue, dan none. Dan's March closes; carol's issue keeps hers until it settles.
     scoring:CoinRun run = check repo.openRun(check itPeriod(), utcAt("1991-04-05T00:00:00Z"));
     check repo.skipNoWallet(pc, run.id, utcAt("1991-04-05T00:00:00Z"));
-    int closed = check repo.expireMonth(march, run.id, [], utcAt("1991-04-05T00:00:00Z"));
+    // Eve's March turns up between the run's planning and its expiry (her rows weren't planned): the expiry checks
+    // the threshold again in its own transaction and spares her.
+    string eve = check newEmployee(db, "month-eve");
+    types:LedgerEntry e1 = check scoring:adjustPoints(ledger, eve, 120, "it", po, (), (), utcAt("1991-03-15T10:00:00Z"));
+    // Fred qualified but the cap left nothing for him: recorded as deferred, so his month stays open too.
+    string fred = check newEmployee(db, "month-fred");
+    types:LedgerEntry f1 = check scoring:adjustPoints(ledger, fred, 100, "it", po, (), (), utcAt("1991-03-16T10:00:00Z"));
+    scoring:CoinPlan pf = <scoring:CoinPlan>scoring:planMonth(<scoring:CoinCandidate>find(check repo.candidates(march, ()),
+        fred), settings, ());
+    pf.walletAddress = "0xfred";
+    check repo.deferQualified(pf, run.id, utcAt("1991-04-05T00:00:00Z"));
+    check repo.deferQualified(pf, run.id, utcAt("1991-04-05T00:00:01Z"));
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_issue WHERE employee_id = ${fred}
+        AND status = 'FAILED' AND last_error_code = 'DEFERRED' AND attempts = 0 AND next_attempt_at IS NULL`), 1,
+        "one deferred issue, no back-off");
+    int closed = check repo.expireMonth(march, run.id, [], {thresholdPoints: 100, verifiedSince: ()},
+            utcAt("1991-04-05T00:00:00Z"));
     test:assertTrue(closed >= 1);
+    test:assertEquals(check ledgerStatus(db, e1.reference), ["HELD", ()], "qualified at the expiry: kept");
+    test:assertEquals(check ledgerStatus(db, f1.reference), ["HELD", ()], "deferred: kept");
+    scoring:CoinIssue fredPaid = check repo.begin(pf, run.id, utcAt("1991-05-05T00:00:00Z"));
+    test:assertEquals(fredPaid.attempts, 1, "a deferral is taken up by the next run");
     test:assertEquals(check ledgerStatus(db, d1.reference), ["HELD", "EXP-1991-03"]);
     test:assertEquals(check ledgerStatus(db, c1.reference), ["HELD", ()], "a skipped issue keeps the month open");
     test:assertEquals(check ledgerStatus(db, april.reference), ["HELD", ()], "April is not decided");
@@ -246,6 +266,11 @@ function testAMonthCountsWhereItWasEarnedAndClosesWhenDecided() returns error? {
     test:assertTrue(settled is types:DomainError && settled.detail().code == types:ERR_ALREADY_PAID);
     scoring:PointsSummary danPoints = check scoring:pointsSummaryOf(db, dan);
     test:assertEquals([danPoints.held, danPoints.expired], [50, 40], "March closed; February, undecided, is kept");
+    // A PO reverses dan's closed row: the correction is recorded, but it never converts (its row never will).
+    types:LedgerEntry danRev = check scoring:reverseEntry(ledger, d1.reference, "it", po, (), utcAt("1991-04-07T00:00:00Z"));
+    test:assertTrue(find(check repo.candidates(march, ()), dan) is (), "the reversal of a closed row is no candidate");
+    test:assertEquals(check scoring:convertibleMonthPoints(db, dan, march, ()), 0);
+    test:assertEquals(check ledgerStatus(db, danRev.reference), ["HELD", ()]);
 
     // Carol qualified but had no wallet: her March is never closed. It stays open for every later run.
     string[] later = check repo.openMonths(utcAt("1991-01-01T00:00:00Z"), utcAt("1991-05-01T00:00:00Z"));
@@ -308,11 +333,14 @@ function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
     test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_issue
         WHERE id = CAST(${gi.id} AS uuid) AND rule = 'CATCH_UP' AND carry_in = 50`), 1);
     check repo.markSent(fi, "tx-catch-" + fay, utcAt("1985-01-05T00:00:00Z"));
+    test:assertEquals((check scoring:coinSummaryOf(db, gus)).legacyCarry, 50, "the old carry isn't converted yet");
     check repo.markSent(gi, "tx-catch-" + gus, utcAt("1985-01-05T00:00:00Z"));
+    test:assertEquals((check scoring:coinSummaryOf(db, gus)).legacyCarry, 0, "the catch-up paid it");
     test:assertEquals(check ledgerStatus(db, g1.reference), ["PAID", gi.reference]);
 
     // Everyone the catch-up decided: what is left closes as earlier points.
-    int closed = check repo.expireCatchUp(first.id, cutover, [], utcAt("1985-01-05T00:00:00Z"));
+    int closed = check repo.expireCatchUp(first.id, cutover, [], {thresholdPoints: 100, verifiedSince: ()},
+            utcAt("1985-01-05T00:00:00Z"));
     test:assertTrue(closed >= 1);
     test:assertEquals(check ledgerStatus(db, h1.reference), ["HELD", scoring:EXPIRED_EARLIER]);
     test:assertTrue(find(check repo.catchUpCandidates(cutover, ()), fay) is (), "paid once");
@@ -321,6 +349,12 @@ function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
     scoring:CoinCandidate hc = <scoring:CoinCandidate>find(check repo.catchUpCandidates(cutover, ()), hal);
     string[] halRows = from scoring:ConvertibleRow r in hc.rows select r.reference;
     test:assertEquals(halRows, [late.reference]);
+    // Once DONE, the catch-up stays DONE: a later pass that stops can't reopen what it closed.
+    _ = check repo.finishRun(first.id, scoring:RUN_DONE, (), utcAt("1985-01-05T00:00:00Z"));
+    _ = check repo.finishRun(first.id, scoring:RUN_STOPPED, scoring:STOP_INSUFFICIENT_BALANCE,
+            utcAt("1985-01-06T00:00:00Z"));
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_run WHERE id = CAST(${first.id} AS uuid)
+        AND status = 'DONE' AND stop_reason IS NULL`), 1);
     check db.close();
 }
 
