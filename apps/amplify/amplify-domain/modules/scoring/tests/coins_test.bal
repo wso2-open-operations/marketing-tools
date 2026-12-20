@@ -340,13 +340,18 @@ isolated class FakeCoinRepo {
                 }
             }
             if withCarry {
+                // The same closure as `catchUpCandidates`: a carry a finished catch-up closed (no issue) stays closed.
+                boolean catchUpDone = self.runStatus["run-" + CATCH_UP_PERIOD] == RUN_DONE;
                 foreach [string, int] [e, carry] in self.oldCarry.entries() {
                     boolean sent = false;
+                    boolean hasIssue = false;
                     foreach FakeIssue i in self.issueRows {
-                        sent = sent || (i.runId == "run-" + CATCH_UP_PERIOD && i.employeeId == e
-                            && i.status == COIN_SENT);
+                        if i.runId == "run-" + CATCH_UP_PERIOD && i.employeeId == e {
+                            hasIssue = true;
+                            sent = sent || i.status == COIN_SENT;
+                        }
                     }
-                    if !sent {
+                    if !sent && !(catchUpDone && !hasIssue) {
                         sums[e] = (sums[e] ?: 0) + carry;
                     }
                 }
@@ -1605,4 +1610,66 @@ function captureTakesTheDefaultWalletElseTheFirst() returns error? {
     test:assertEquals(check captureWallet(repo, svc, "e2", "jwt", (), DEC1), (), "no wallet at the service");
     CoinWallet|error? refused = captureWallet(repo, svc, "e2", "refused", (), DEC1);
     test:assertTrue(refused is coins:CoinsError);
+}
+
+@test:Config
+function aCarryTheDirectoryLeftOutIsKeptPastTheCatchUp() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("alice", "0xalice");
+    repo.addOldCarry("alice", 150);
+    FakeCoins svc = new;
+    CoinRunReport first = check convertCoins(repo, svc, ON, {notInDirectory: {"alice": true}}, DEC1);
+    test:assertEquals([first.catchUpSent, first.notInDirectory], [0, 1]);
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    CoinIssue kept = <CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD);
+    test:assertEquals([kept.status, kept.lastErrorCode], [COIN_FAILED, ERR_DEFERRED], "the carry is recorded, not closed");
+    // Listed again: a later run pays the carry.
+    CoinRunReport next = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(next.catchUpSent, 1);
+    test:assertEquals((<CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD)).status, COIN_SENT);
+}
+
+@test:Config
+function aCarryWhoseIssueCouldNotStartIsKeptPastTheCatchUp() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("alice", "0xalice");
+    repo.addOldCarry("alice", 150);
+    repo.setFailBegin(true);
+    FakeCoins svc = new;
+    CoinRunReport first = check convertCoins(repo, svc, ON, {}, DEC1);
+    test:assertEquals([first.catchUpSent, first.passedOver], [0, 1]);
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    test:assertEquals((<CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD)).lastErrorCode, ERR_DEFERRED);
+    repo.setFailBegin(false);
+    CoinRunReport next = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(next.catchUpSent, 1, "the carry is paid by the next run");
+}
+
+@test:Config
+function rowsOfSomeoneTheDirectoryLeftOutStayOpenEvenWhenNotCandidates() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("e1", "0xa");
+    _ = repo.addRow("e1", 200);
+    string flagged = repo.addRow("gone", 300, status = ());
+    FakeCoins svc = new;
+    CoinRunReport r = check convertCoins(repo, svc, ON, {notInDirectory: {"gone": true}}, DEC1);
+    test:assertEquals([r.status, r.sent], [RUN_DONE, 1]);
+    test:assertEquals(repo.row(flagged).coinReference, (), "an action-required row of an unassessed person stays open");
+}
+
+@test:Config
+function aClosedCarryNoLongerCountsTowardKeepingEarlierPoints() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("alice", "0xalice");
+    repo.addWallet("bob", "0xbob");
+    repo.addOldCarry("alice", 60);
+    _ = repo.addRow("bob", 150, month = "2026-10");
+    FakeCoins svc = new;
+    _ = check convertCoins(repo, svc, ON, {}, DEC1);
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    test:assertEquals(repo.issueOf("alice", CATCH_UP_PERIOD), (), "60 closed under 100");
+    // 50 late earlier points: the closed 60 doesn't count, so 50 is under the threshold and closes.
+    string late = repo.addRow("alice", 50, month = "2026-10");
+    _ = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(repo.row(late).coinReference, EXPIRED_EARLIER);
 }

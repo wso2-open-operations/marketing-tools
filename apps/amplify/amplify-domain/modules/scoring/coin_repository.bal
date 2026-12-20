@@ -717,6 +717,7 @@ isolated function qualifiedNow(CoinQualification q, string runId, sql:Parameteri
     time:Utc? verifiedSince = q.verifiedSince;
     boolean checkVerification = verifiedSince is time:Utc;
     string? since = store:ts(verifiedSince is time:Utc ? verifiedSince : time:utcNow());
+    // The carry counts as `catchUpCandidates` counts it: not once paid, nor once a finished catch-up closed it (no issue).
     sql:ParameterizedQuery carry = withCarry ? `
             UNION ALL
             (SELECT DISTINCT ON (i.employee_id) i.employee_id, i.carry_out FROM scoring_coin_issue i
@@ -724,6 +725,9 @@ isolated function qualifiedNow(CoinQualification q, string runId, sql:Parameteri
                AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
                                WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id
                                  AND c.status = 'SENT')
+               AND (NOT EXISTS (SELECT 1 FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD} AND status = 'DONE')
+                    OR EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
+                               WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id))
              ORDER BY i.employee_id, i.sent_at DESC, i.created_at DESC)` : ``;
     return sql:queryConcat(`(SELECT b.employee_id FROM (SELECT x.employee_id, x.points FROM (`,
             convertibleRows(checkVerification, since), `

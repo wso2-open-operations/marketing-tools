@@ -198,14 +198,17 @@ paths:
         `coin.month_threshold_points` converts in full at the rate (`coin.block_points` = `coin.block_coins`, truncated
         to whole cents) within `coin.max_coins_per_person` and `coin.max_coins_per_run`; below it nothing converts, and
         nothing carries over. A qualified employee the caps (or an open issue elsewhere) leave nothing for now gets a
-        FAILED issue with `DEFERRED` (no transfer, no back-off), so the next run pays them. Stops before sending anything
+        FAILED issue with `DEFERRED` (no transfer, no back-off): it stays eligible, and every later run retries it within
+        the caps. The run cap counts what the period's run already sent, so when SENT issues have used it up, an
+        operator must raise `coin.max_coins_per_run` before the deferred people can be paid. Stops before sending anything
         in a bucket the master wallet can't cover (earlier buckets of the run keep what they sent); then, per
         employee, writes the issue PENDING and tags the rows, transfers outside the transaction, and marks the rows PAID
         and the issue SENT. A refusal marks the issue FAILED and gives the rows back; no clear answer marks it UNKNOWN
         and stops the run; a refused or unrecorded transfer keeps the employee out of the run's later buckets. Employees
         without a captured wallet are SKIPPED_NO_WALLET. Expiry is selective: a bucket a run decided marks expired
         (`EXP-YYYY-MM`) only the rows of people below the threshold. Anyone with an unsent issue in the run (deferred,
-        skipped for a wallet, refused), an open or backed-off issue, not listed by the directory, or whose rows reach
+        skipped for a wallet, refused), an open or backed-off issue, not listed by the directory (candidate or not; a
+        qualified old carry of theirs is recorded as a deferred catch-up issue), or whose rows reach
         the threshold when the expiry runs keeps them, and later runs decide that month again until they are paid. One-time catch-up: the first run that decides a
         month records it as the cutover; in that month's window, before the month, everyone's eligible points earned
         before the cutover (plus an old block-rule carry) are one bucket under the same threshold and rate (`CATCH_UP`
