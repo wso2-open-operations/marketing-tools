@@ -338,6 +338,10 @@ function testMeAndPointsShapesAndNoStore() returns error? {
     test:assertEquals(points.statusCode, 200);
     check assertShape(points, "MyPoints");
     check assertStandardJson(points);
+    // The month's progress is the conversion's count (the seam), not the leaderboard's monthly totals (30 this month).
+    json body = check points.getJsonPayload();
+    test:assertEquals([check body.coins.monthPoints, check body.coins.pointsToThreshold], [CONVERTIBLE_MONTH_POINTS,
+            100 - CONVERTIBLE_MONTH_POINTS]);
     test:assertEquals((check send("GET", "/me/points?period=2026-Q5", (), token)).statusCode, 400);
 
     http:Response anon = check api->get("/me");
@@ -792,24 +796,42 @@ function testAFractionalCoinsRateIsAccepted() {
 }
 
 @test:Config
-function testCoinsProgressIsTheRestOfTheBlock() {
-    Settings s = {coinBlockPoints: 100, coinBlockCoins: 10};
-    scoring:CoinSummary none = {coinsReceived: 0, carryPoints: 0, walletAddress: (), walletCapturedAt: ()};
-    json coins = coinsOf(s, {total: 1240, held: 1240, paid: 0, actionRequired: 0}, none);
-    test:assertEquals((<map<json>>coins)["pointsTowardNext"], 40, "1,240 points: 12 blocks and 40 toward the next");
-    test:assertEquals((<map<json>>coins)["wallet"], (), "no wallet captured");
-    test:assertEquals((<map<json>>coins)["convertedPoints"], 0);
-    json waiting = coinsOf(s, {total: 45, held: 0, paid: 40, actionRequired: 1}, none);
-    test:assertEquals((<map<json>>waiting)["convertedPoints"], 40, "PAID only, not the 5 action-required points");
-    json negative = coinsOf(s, {total: -5, held: -5, paid: 0, actionRequired: 0}, none);
-    test:assertEquals((<map<json>>negative)["pointsTowardNext"], 0, "a reversal can't make progress negative");
-    json carried = coinsOf(s, {total: 300, held: 70, paid: 230, actionRequired: 0},
-        {coinsReceived: 20, carryPoints: 30, walletAddress: "0x12ab34cd56ef9f3c", walletCapturedAt: [1796090400, 0]});
-    map<json> c = <map<json>>carried;
-    test:assertEquals([c["carryPoints"], c["pointsTowardNext"], c["coinsReceived"]], [30, 0, 20d],
-            "held 70 + carry 30 is a whole block: progress starts again");
-    test:assertEquals(c["wallet"], {walletAddress: "0x12ab…9f3c", capturedAt: "2026-12-01T02:00:00Z"});
-    test:assertEquals(c["convertedPoints"], 200, "230 PAID, of which 30 carried over: 200 became Coins");
+function testCoinsAreThisMonthAgainstTheThreshold() returns error? {
+    Settings s = {coinBlockPoints: 100, coinBlockCoins: 10, coinMonthThreshold: 100, coinConversionDay: 5};
+    scoring:CoinSummary none = {coinsReceived: 0, walletAddress: (), walletCapturedAt: ()};
+    time:Utc dec18 = check time:utcFromString("2026-12-18T10:00:00Z");
+    map<json> c = <map<json>>coinsOf(s, {total: 1240, held: 1240, paid: 0, actionRequired: 0}, none, 60, dec18);
+    test:assertEquals([c["rule"], c["thresholdPoints"], c["monthPoints"], c["pointsToThreshold"]],
+            ["MONTHLY_THRESHOLD", 100, 60, 40], "60 points this month: 40 to go");
+    test:assertEquals([c["conversionDay"], c["nextConversionOn"], c["schedule"]], [5, "2027-01-05", "MONTHLY"]);
+    test:assertEquals([c["carryPoints"], c["pointsTowardNext"]], [0, 60], "older screens: no carry, this month's progress");
+    test:assertEquals(c["wallet"], (), "no wallet captured");
+    map<json> reached = <map<json>>coinsOf(s, {total: 300, held: 150, paid: 150, actionRequired: 0, expired: 40},
+        {coinsReceived: 15, walletAddress: "0x12ab34cd56ef9f3c", walletCapturedAt: [1796090400, 0]}, 150, dec18);
+    test:assertEquals([reached["pointsToThreshold"], reached["pointsTowardNext"]], [0, 100], "the threshold is reached");
+    test:assertEquals([reached["convertedPoints"], reached["expiredPoints"], reached["coinsReceived"]], [150, 40, 15d]);
+    test:assertEquals(reached["wallet"], {walletAddress: "0x12ab…9f3c", capturedAt: "2026-12-01T02:00:00Z"});
+    map<json> negative = <map<json>>coinsOf(s, {total: -5, held: -5, paid: 0, actionRequired: 0}, none, -5, dec18);
+    test:assertEquals([negative["monthPoints"], negative["pointsToThreshold"]], [0, 100],
+            "a reversal can't make the month negative");
+    // A block-rule payout of 150 points at 100 = 10 Coins: all 150 rows PAID, 50 carried. Until the catch-up pays the
+    // carry, only 100 points became Coins.
+    map<json> legacy = <map<json>>coinsOf(s, {total: 150, held: 0, paid: 150, actionRequired: 0},
+        {coinsReceived: 10, walletAddress: (), walletCapturedAt: (), legacyCarry: 50}, 0, dec18);
+    test:assertEquals(legacy["convertedPoints"], 100, "the old carry is not converted yet");
+}
+
+@test:Config
+function testAnExpiredRowSettlesAsExpired() {
+    test:assertEquals(settlementOf(types:HELD, "EXP-2026-11"), "EXPIRED");
+    test:assertEquals(settlementOf((), "EXP-2026-11"), "EXPIRED", "an action-required row of a closed month too");
+    test:assertEquals(settlementOf(types:HELD, "CNV-1"), "HELD", "being converted");
+    test:assertEquals(settlementOf(types:PAID, "CNV-1"), "PAID");
+    test:assertEquals(settlementOf(()), "ACTION_REQUIRED");
+    test:assertTrue(isEarlierPoints("CNV-EARLIER-0192"), "converted by the catch-up");
+    test:assertTrue(isEarlierPoints("EXP-EARLIER"), "closed by the catch-up");
+    test:assertEquals(settlementOf(types:HELD, "EXP-EARLIER"), "EXPIRED");
+    test:assertFalse(isEarlierPoints("CNV-0192") || isEarlierPoints("EXP-2026-11") || isEarlierPoints(()));
 }
 
 // Activity's "Post" column showed "—" for an own post: the row now carries the post on LinkedIn.

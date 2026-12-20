@@ -56,7 +56,8 @@ configurable int coinWalletRetentionDays = 30;
 final coins:CoinsClient? coinsClient = check newCoinsClient();
 
 # Returned when the conversion did not run: another holds the lock (`CONVERSION_IN_PROGRESS`), wallets are off
-# (`WALLETS_OFF`), or the Coins service is not configured (`COINS_NOT_CONFIGURED`).
+# (`WALLETS_OFF`), it is before `coin.conversion_day` (`NOT_DUE`), or the Coins service is not configured
+# (`COINS_NOT_CONFIGURED`).
 type CoinsSkipped record {|
     # `SKIPPED`
     string status = "SKIPPED";
@@ -167,6 +168,10 @@ isolated function runCoinConversion(CoinConversionStore st, coins:CoinsPort? por
     if !settings.walletsEnabled {
         return <CoinsSkipped>{reason: scoring:RUN_WALLETS_OFF};
     }
+    if scoring:conversionMonth(now, settings.conversionDay) is () {
+        // Before `coin.conversion_day`: the month just ended is not decided yet (V043).
+        return <CoinsSkipped>{reason: scoring:RUN_NOT_DUE};
+    }
     if port is () {
         return <CoinsSkipped>{reason: "COINS_NOT_CONFIGURED"};
     }
@@ -197,8 +202,8 @@ isolated function coinsDirectory(postgresql:Client db, string? correlationId) re
     return isolated function () returns string[]|error => ports.directoryEmails();
 }
 
-# The conversion settings from rows; missing or malformed values keep the defaults (off, 100 = 10, caps 500 / 50000,
-# verified within 48 hours).
+# The conversion settings from rows; missing or malformed values keep the defaults (off, 100 = 10, threshold 100,
+# decided on the 5th, caps 500 / 50000, verified within 48 hours).
 #
 # + rows - Setting rows
 # + return - Settings
@@ -223,8 +228,11 @@ isolated function toCoinSettings(store:Setting[] rows) returns scoring:CoinSetti
             "coin.max_coins_per_run" => {
                 s.maxCoinsPerRun = v is int && v > 0 ? <decimal>v : s.maxCoinsPerRun;
             }
-            "coin.schedule" => {
-                s.schedule = v == "WEEKLY" ? "WEEKLY" : v == "DAILY" ? "DAILY" : "MONTHLY";
+            "coin.month_threshold_points" => {
+                s.monthThresholdPoints = v is int && v > 0 ? v : s.monthThresholdPoints;
+            }
+            "coin.conversion_day" => {
+                s.conversionDay = v is int && v >= 1 && v <= scoring:LAST_CONVERSION_DAY ? v : s.conversionDay;
             }
             "coin.verify_max_age_hours" => {
                 s.verifyMaxAgeHours = v is int && v > 0 ? v : s.verifyMaxAgeHours;
@@ -251,7 +259,8 @@ isolated function logCoinConversion(scoring:CoinRunReport|CoinsSkipped result, s
             skippedNoWallet = result.skippedNoWallet, passedOver = result.passedOver,
             notInDirectory = result.notInDirectory,
             reconciledSent = result.reconciledSent, reconciledNotSent = result.reconciledNotSent,
-            stillOpen = result.stillOpen, correlationId = correlationId);
+            stillOpen = result.stillOpen, expired = result.expired, catchUp = result.catchUp,
+            catchUpSent = result.catchUpSent, correlationId = correlationId);
 }
 
 # Breaker state of the Coins client, for `/ready` and the gauge.

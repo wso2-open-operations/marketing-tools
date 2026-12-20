@@ -96,7 +96,7 @@ public isolated function historyOf(postgresql:Client db, types:EmployeeId employ
 }
 
 # Ledger rows waiting for the PO team (`status IS NULL`: flagged by a PO, or not checkable before Coins, V027), oldest
-# first, for Points & corrections.
+# first, for Points & corrections. A row whose month closed (`EXP-`, V043) no longer waits for anything.
 #
 # + db - Client
 # + page - Zero-based page
@@ -109,7 +109,7 @@ public isolated function actionRequiredOf(postgresql:Client db, int page, int si
                action, points, rule_id::text AS rule_id, reverses_reference, reason, actor_id, correlation_id,
                created_at, status, status_changed_at, paid_at, coin_reference, verification, verified_at,
                verification_reason, removal_reason, (count(*) OVER ())::int AS total
-        FROM scoring_points_ledger WHERE status IS NULL
+        FROM scoring_points_ledger WHERE status IS NULL AND coin_reference IS NULL
         ORDER BY created_at, reference LIMIT ${'limit} OFFSET ${offset}`);
     int total = 0;
     types:LedgerEntry[] items = [];
@@ -166,7 +166,8 @@ public isolated function pointsByAction(postgresql:Client db, time:Utc fromTime,
 # + db - Client
 # + return - Count, or an error
 public isolated function actionRequiredCount(postgresql:Client db) returns int|error {
-    int n = check db->queryRow(`SELECT count(*)::int FROM scoring_points_ledger WHERE status IS NULL`);
+    int n = check db->queryRow(`SELECT count(*)::int FROM scoring_points_ledger
+                                WHERE status IS NULL AND coin_reference IS NULL`);
     return n;
 }
 
@@ -198,12 +199,14 @@ public isolated function recentCorrections(postgresql:Client db, int 'limit = 10
 public type PointsSummary record {|
     # Sum of every row (awards, adjustments, reversals)
     int total;
-    # Sum of the rows not yet paid out (`HELD`): what the next Coin conversion counts
+    # Sum of the rows not yet paid out (`HELD`) whose month is still open (not `EXP-`)
     int held;
     # Sum of the rows paid out as Coins (`PAID`)
     int paid;
-    # Rows waiting for a PO decision (status `NULL`, "action required")
+    # Rows waiting for a PO decision (status `NULL`, "action required"), month still open
     int actionRequired;
+    # Sum of the rows a closed month left unconverted (`EXP-`, V043): never paid
+    int expired = 0;
 |};
 
 # The points summary of one employee.
@@ -214,9 +217,15 @@ public type PointsSummary record {|
 public isolated function pointsSummaryOf(postgresql:Client db, types:EmployeeId employeeId) returns PointsSummary|error {
     PointsSummary summary = check db->queryRow(`
         SELECT coalesce(sum(points), 0)::int AS total,
-               coalesce(sum(points) FILTER (WHERE status = 'HELD'), 0)::int AS held,
+               coalesce(sum(points) FILTER (WHERE status = 'HELD'
+                                              AND (coin_reference IS NULL OR coin_reference NOT LIKE 'EXP-%')),
+                        0)::int AS held,
                coalesce(sum(points) FILTER (WHERE status = 'PAID'), 0)::int AS paid,
-               (count(*) FILTER (WHERE status IS NULL))::int AS "actionRequired"
+               (count(*) FILTER (WHERE status IS NULL
+                                   AND (coin_reference IS NULL OR coin_reference NOT LIKE 'EXP-%')))::int
+                   AS "actionRequired",
+               coalesce(sum(points) FILTER (WHERE status IS DISTINCT FROM 'PAID' AND coin_reference LIKE 'EXP-%'),
+                        0)::int AS expired
         FROM scoring_points_ledger WHERE employee_id = ${employeeId}`);
     return summary;
 }
@@ -241,16 +250,17 @@ public isolated function reversalsOf(postgresql:Client db, types:LedgerReference
     return reversals;
 }
 
-# One employee's Coins: what they received, the carry toward the next block and the captured wallet.
+# One employee's Coins: what they received and the captured wallet. Nothing carries between months (V043).
 public type CoinSummary record {|
     # Coins in their SENT issues
     decimal coinsReceived;
-    # carry_out of their last SENT issue (points that count toward the next block on top of the HELD ones)
-    int carryPoints;
     # Captured wallet address (unmasked; the API masks it), `()` when none
     string? walletAddress;
     # When that wallet was captured
     time:Utc? walletCapturedAt;
+    # Points of an old block-rule carry (the carry_out of the last paid BLOCKS issue) that the catch-up has not paid:
+    # their rows are PAID but they never became Coins, so they are not "converted"
+    int legacyCarry = 0;
 |};
 
 # The Coins summary of one employee.
@@ -262,10 +272,14 @@ public isolated function coinSummaryOf(postgresql:Client db, types:EmployeeId em
     CoinSummary summary = check db->queryRow(`
         SELECT coalesce((SELECT sum(coins) FROM scoring_coin_issue
                           WHERE employee_id = ${employeeId} AND status = 'SENT'), 0)::numeric AS "coinsReceived",
-               coalesce((SELECT carry_out FROM scoring_coin_issue WHERE employee_id = ${employeeId} AND status = 'SENT'
-                          ORDER BY sent_at DESC, created_at DESC LIMIT 1), 0)::int AS "carryPoints",
                (SELECT wallet_address FROM scoring_coin_wallet WHERE employee_id = ${employeeId}) AS "walletAddress",
-               (SELECT captured_at FROM scoring_coin_wallet WHERE employee_id = ${employeeId}) AS "walletCapturedAt"`);
+               (SELECT captured_at FROM scoring_coin_wallet WHERE employee_id = ${employeeId}) AS "walletCapturedAt",
+               coalesce((SELECT i.carry_out FROM scoring_coin_issue i
+                          WHERE i.employee_id = ${employeeId} AND i.status = 'SENT' AND i.rule = 'BLOCKS'
+                            AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c
+                                            WHERE c.employee_id = i.employee_id AND c.rule = 'CATCH_UP'
+                                              AND c.status = 'SENT')
+                          ORDER BY i.sent_at DESC, i.created_at DESC LIMIT 1), 0)::int AS "legacyCarry"`);
     return summary;
 }
 

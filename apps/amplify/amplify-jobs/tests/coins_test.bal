@@ -29,7 +29,7 @@ import ballerina/time;
 
 final time:Utc COINS_T0 = [1796090400, 0];
 
-// One employee with 230 HELD points and a wallet; records what the conversion wrote.
+// One employee with 230 HELD points and a wallet, after the catch-up's window; records what the conversion wrote.
 isolated class OneEmployeeRepo {
     *scoring:CoinRepository;
 
@@ -56,11 +56,35 @@ isolated class OneEmployeeRepo {
 
     public isolated function issuesOf(string runId) returns map<scoring:CoinIssue>|error => {};
 
-    public isolated function candidates(time:Utc? verifiedSince) returns scoring:CoinCandidate[]|error =>
+    public isolated function candidates(scoring:CoinMonth month, time:Utc? verifiedSince)
+            returns scoring:CoinCandidate[]|error =>
         [{employeeId: "e1", carryIn: 0, rows: [{reference: "ADJ-1", points: 150}, {reference: "ADJ-2", points: 80}],
             walletAddress: "0xe1"}];
 
+    // No earlier month holds unpaid points: only the month just ended is decided.
+    public isolated function openMonths(time:Utc after, time:Utc before) returns string[]|error => [];
+
+    public isolated function findRun(string period) returns scoring:CoinRun|error? => ();
+
+    public isolated function expireMonth(scoring:CoinMonth month, string runId, string[] undecided,
+            scoring:CoinQualification qualification, time:Utc now) returns int|error {
+        self.note("expire " + month.period);
+        return 0;
+    }
+
+    // The cutover is already recorded (an earlier month), so this run is a plain month.
+    public isolated function openCatchUp(time:Utc coversBefore, time:Utc now) returns scoring:CatchUp|error =>
+        {id: "run-catch-up", coversBefore: [0, 0]};
+
+    public isolated function catchUpCandidates(time:Utc before, time:Utc? verifiedSince)
+            returns scoring:CoinCandidate[]|error => [];
+
+    public isolated function expireCatchUp(string runId, time:Utc before, string[] undecided,
+            scoring:CoinQualification qualification, time:Utc now) returns int|error => 0;
+
     public isolated function committedCoins(string runId) returns decimal|error => 0;
+
+    public isolated function committedByEmployee(string runId) returns map<decimal>|error => {};
 
     public isolated function transferTaken(string transferReference) returns boolean|error => false;
 
@@ -74,6 +98,10 @@ isolated class OneEmployeeRepo {
 
     public isolated function skipNoWallet(scoring:CoinPlan plan, string runId, time:Utc now) returns error? {
         self.note("skip " + plan.employeeId);
+    }
+
+    public isolated function deferQualified(scoring:CoinPlan plan, string runId, time:Utc now) returns error? {
+        self.note("defer " + plan.employeeId);
     }
 
     public isolated function markSent(scoring:CoinIssue issue, string transferReference, time:Utc now) returns error? {
@@ -127,7 +155,7 @@ function testALeaverIsPassedOverAndABadDirectoryStopsTheRun() returns error? {
     OneEmployeeRepo repo = new;
     FakeCoinsService svc = new;
     scoring:CoinRunReport|CoinsSkipped result = check runCoinConversion(
-            new FakeCoinStore({walletsEnabled: true}, repo, ["e1"]), svc, directoryOf(leaverMinDirectorySize), (),
+            new FakeCoinStore({walletsEnabled: true, conversionDay: 1}, repo, ["e1"]), svc, directoryOf(leaverMinDirectorySize), (),
             COINS_T0);
     if result is CoinsSkipped {
         test:assertFail("expected a run");
@@ -136,9 +164,9 @@ function testALeaverIsPassedOverAndABadDirectoryStopsTheRun() returns error? {
     test:assertEquals(svc.log(), [], "no transfer");
 
     DirectoryReader failing = isolated function () returns string[]|error => error("directory down");
-    test:assertEquals(check runCoinConversion(new FakeCoinStore({walletsEnabled: true}, new OneEmployeeRepo()), svc,
+    test:assertEquals(check runCoinConversion(new FakeCoinStore({walletsEnabled: true, conversionDay: 1}, new OneEmployeeRepo()), svc,
             failing, (), COINS_T0), <CoinsSkipped>{reason: "DIRECTORY_UNAVAILABLE"});
-    test:assertEquals(check runCoinConversion(new FakeCoinStore({walletsEnabled: true}, new OneEmployeeRepo()), svc,
+    test:assertEquals(check runCoinConversion(new FakeCoinStore({walletsEnabled: true, conversionDay: 1}, new OneEmployeeRepo()), svc,
             directoryOf(leaverMinDirectorySize - 1), (), COINS_T0), <CoinsSkipped>{reason: "DIRECTORY_UNAVAILABLE"},
             "a directory smaller than the trusted minimum is not believed");
     test:assertEquals(svc.log(), [], "still no transfer");
@@ -195,11 +223,12 @@ function testCoinSettingsFromRowsKeepDefaultsForBadValues() {
         {key: "coin.block_coins", value: 0, updatedBy: "system", updatedAt: COINS_T0, version: 1},
         {key: "coin.max_coins_per_person", value: 200, updatedBy: "system", updatedAt: COINS_T0, version: 1},
         {key: "coin.max_coins_per_run", value: "lots", updatedBy: "system", updatedAt: COINS_T0, version: 1},
-        {key: "coin.schedule", value: "WEEKLY", updatedBy: "system", updatedAt: COINS_T0, version: 1},
+        {key: "coin.month_threshold_points", value: 150, updatedBy: "system", updatedAt: COINS_T0, version: 1},
+        {key: "coin.conversion_day", value: 29, updatedBy: "system", updatedAt: COINS_T0, version: 1},
         {key: "other.key", value: 1, updatedBy: "system", updatedAt: COINS_T0, version: 1}
     ]);
     scoring:CoinSettings expected = {walletsEnabled: true, blockPoints: 50, blockCoins: 10, maxCoinsPerPerson: 200,
-        maxCoinsPerRun: 50000, schedule: "WEEKLY", verifyMaxAgeHours: 48};
+        maxCoinsPerRun: 50000, monthThresholdPoints: 150, conversionDay: 5, verifyMaxAgeHours: 48};
     test:assertEquals(s, expected);
     scoring:CoinSettings cents = toCoinSettings([
         {key: "coin.block_points", value: 1, updatedBy: "system", updatedAt: COINS_T0, version: 1},
@@ -210,9 +239,10 @@ function testCoinSettingsFromRowsKeepDefaultsForBadValues() {
     scoring:CoinSettings defaults = {};
     test:assertEquals(toCoinSettings([]), defaults, "off by default");
     test:assertEquals(toCoinSettings([{key: "coin.wallets_enabled", value: "true", updatedBy: "system", updatedAt: COINS_T0, version: 1},
-        {key: "coin.schedule", value: "HOURLY", updatedBy: "system", updatedAt: COINS_T0, version: 1}]), defaults,
-            "only a JSON true turns it on");
-    test:assertEquals(toCoinSettings([{key: "coin.schedule", value: "DAILY", updatedBy: "system", updatedAt: COINS_T0, version: 1}]).schedule, "DAILY");
+        {key: "coin.month_threshold_points", value: 0, updatedBy: "system", updatedAt: COINS_T0, version: 1}]),
+            defaults, "only a JSON true turns it on; a threshold below 1 keeps the default");
+    test:assertEquals(toCoinSettings([{key: "coin.conversion_day", value: 12, updatedBy: "system", updatedAt: COINS_T0,
+        version: 1}]).conversionDay, 12);
 }
 
 @test:Config
@@ -222,8 +252,11 @@ function testWalletsOffAndNoServiceSkipTheRun() returns error? {
             (), (), COINS_T0);
     test:assertEquals(off, <CoinsSkipped>{reason: "WALLETS_OFF"});
     scoring:CoinRunReport|CoinsSkipped unconfigured = check runCoinConversion(
-            new FakeCoinStore({walletsEnabled: true}, repo), (), (), (), COINS_T0);
+            new FakeCoinStore({walletsEnabled: true, conversionDay: 1}, repo), (), (), (), COINS_T0);
     test:assertEquals(unconfigured, <CoinsSkipped>{reason: "COINS_NOT_CONFIGURED"});
+    scoring:CoinRunReport|CoinsSkipped early = check runCoinConversion(new FakeCoinStore({walletsEnabled: true}, repo),
+            new FakeCoinsService(), (), (), COINS_T0);
+    test:assertEquals(early, <CoinsSkipped>{reason: "NOT_DUE"}, "1 December is before the 5th");
     test:assertEquals(repo.log(), [], "nothing opened or written");
 }
 
@@ -231,14 +264,15 @@ function testWalletsOffAndNoServiceSkipTheRun() returns error? {
 function testOneEmployeeIsPaidThroughTheDomainConversion() returns error? {
     OneEmployeeRepo repo = new;
     FakeCoinsService svc = new;
-    scoring:CoinRunReport|CoinsSkipped result = check runCoinConversion(new FakeCoinStore({walletsEnabled: true}, repo),
+    scoring:CoinRunReport|CoinsSkipped result = check runCoinConversion(new FakeCoinStore({walletsEnabled: true, conversionDay: 1}, repo),
             svc, (), "corr-coins", COINS_T0);
     if result is CoinsSkipped {
         test:assertFail("expected a run");
     }
-    test:assertEquals([result.status, result.period, result.sent, result.coinsSent], ["DONE", "2026-12", 1, 20d]);
-    test:assertEquals(repo.log(), ["open 2026-12", "begin e1 20.0 30", "sent tx-1", "finish DONE"]);
-    test:assertEquals(svc.log(), ["transfer 0xe1 20.0 corr-coins"], "the correlation id goes to the Coins service");
+    test:assertEquals([result.status, result.period, result.sent, result.coinsSent], ["DONE", "2026-11", 1, 23d],
+            "November's 230 points, all at 100 = 10");
+    test:assertEquals(repo.log(), ["open 2026-11", "begin e1 23 0", "sent tx-1", "expire 2026-11", "finish DONE"]);
+    test:assertEquals(svc.log(), ["transfer 0xe1 23 corr-coins"], "the correlation id goes to the Coins service");
     logCoinConversion(result, "corr-coins");
     logCoinConversion(<CoinsSkipped>{reason: "WALLETS_OFF"}, ());
 }

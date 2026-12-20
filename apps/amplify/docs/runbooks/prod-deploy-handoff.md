@@ -89,6 +89,8 @@ The runbook sends the Chat card through the Club space webhook (`CHATWEBHOOKURL`
 
 Migrations are forward-only (`V###__name.sql`). Do not edit an applied script. To roll back the app, redeploy the previous image for Backend, Jobs and Scheduler; the schema stays. A bad migration gets a new migration, not a revert.
 
+Coins (V043, monthly rule): once a Jobs run has closed a month, ledger rows carry `coin_reference = 'EXP-…'` with their status still `HELD`. A Backend image from before V043 reads those rows as held points that will never convert, so after the first expiry roll the Backend back only to an image that reads the `EXP-` marker (this PR or later), and roll Jobs and Backend back together. Stopping Jobs stops new expiries but does not change what the Backend shows for rows already closed.
+
 ## Questions
 
 Scott Bechtel, scott@wso2.com.

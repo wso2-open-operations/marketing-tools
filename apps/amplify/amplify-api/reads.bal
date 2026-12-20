@@ -287,8 +287,12 @@ isolated function myPoints(auth:Principal p, string? correlationId, string perio
         recognition:MonthPoints[] monthly = check monthlyPoints(p.employeeId);
         scoring:PointsSummary summary = check pointsSummary(p.employeeId);
         scoring:CoinSummary coinSummaryRow = check coinSummary(p.employeeId);
+        time:Utc now = time:utcNow();
+        // This month's progress to the Coins threshold counts what the conversion will count, not the leaderboard's
+        // month (which includes action-required rows and puts a reversal in its own month).
+        int monthPoints = check coinMonthPoints(p.employeeId, settings, now);
         return {period, standing: personal(p.employeeId, mine, settings.topN).toJson(), monthly: monthly.toJson(),
-            coins: coinsOf(settings, summary, coinSummaryRow)};
+            coins: coinsOf(settings, summary, coinSummaryRow, monthPoints, now)};
     } on fail error e {
         return failure(e, correlationId, "My points");
     }
@@ -811,10 +815,14 @@ isolated function historyItem(json base, types:LedgerEntry e, map<string> revers
     row["kind"] = HISTORY_LEDGER;
     if full {
         row["reversedBy"] = reversals[e.reference];
-        row["settlement"] = settlementOf(e.status);
+        row["settlement"] = settlementOf(e.status, e.coinReference);
         reporting:PostMetrics? m = e.sourceType == types:ENGAGEMENT && sourceId is string ? metrics[sourceId] : ();
         if m is reporting:PostMetrics {
             row["shareMetrics"] = m.toJson();
+        }
+        // The one-time catch-up's rows (points earned before the monthly rule): converted, or closed under the target.
+        if isEarlierPoints(e.coinReference) {
+            row["earlierPoints"] = true;
         }
     }
     return row;
@@ -883,20 +891,33 @@ isolated function withCoinRateChecked(store:SettingChange[] changes, store:Setti
     return [...changes, ...pins];
 }
 
-# Where a row stands: `HELD` and `PAID` by name; no status (or any status added later) waits for the PO team,
-# so a new status never shows as "counts toward next Coins" by accident.
+# Where a row stands: `HELD` and `PAID` by name; `EXPIRED` when its month closed without it converting (`EXP-`
+# mark, V043: never paid); no status (or any status added later) waits for the PO team, so a new status never shows as
+# "counts toward next Coins" by accident.
 #
 # + status - Ledger status
-# + return - `HELD`, `PAID` or `ACTION_REQUIRED`
-isolated function settlementOf(types:LedgerStatus? status) returns string {
-    if status == types:HELD {
-        return "HELD";
-    }
+# + coinReference - The row's coin reference
+# + return - `HELD`, `PAID`, `EXPIRED` or `ACTION_REQUIRED`
+isolated function settlementOf(types:LedgerStatus? status, string? coinReference = ()) returns string {
     if status == types:PAID {
         return "PAID";
     }
+    if coinReference is string && coinReference.startsWith(scoring:EXPIRED_PREFIX) {
+        return "EXPIRED";
+    }
+    if status == types:HELD {
+        return "HELD";
+    }
     return "ACTION_REQUIRED";
 }
+
+# Whether a row's coin reference is the one-time catch-up's: converted (`CNV-EARLIER-…`) or closed (`EXP-EARLIER`).
+#
+# + coinReference - The row's coin reference
+# + return - True for the catch-up's rows
+isolated function isEarlierPoints(string? coinReference) returns boolean =>
+    coinReference is string
+        && (coinReference.startsWith(scoring:CATCH_UP_REFERENCE_PREFIX) || coinReference == scoring:EXPIRED_EARLIER);
 
 # Points not yet paid out, never below 0 (a reversal of already-paid points can take the raw sum negative; it
 # reduces the next conversion instead).
@@ -917,29 +938,42 @@ isolated function withClaimant(json base, identity:EmployeeMatch? person) return
     return row;
 }
 
-# The Coins block of `GET /me/points`: the rate, the schedule, whether wallets are on, progress to the next Coins,
-# what the conversion has sent and the captured wallet (masked). Only whole blocks convert; the rest of a conversion
-# carries over (`carryPoints`) and counts toward the next block with the HELD points.
+# The Coins block of `GET /me/points` (monthly rule, V043): the rate, the threshold, this month's points against it,
+# when this month converts, whether wallets are on, what the conversion has sent, what closed months left unconverted
+# and the captured wallet (masked). A month whose points reach the threshold converts in full; nothing carries over.
 #
 # + settings - Settings
 # + summary - The caller's points summary
 # + coinRow - The caller's conversions and wallet
+# + monthPoints - This UTC month's points as the conversion counts them (`scoring:convertibleMonthPoints`)
+# + now - Time
 # + return - The block
-isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scoring:CoinSummary coinRow) returns json {
+isolated function coinsOf(Settings settings, scoring:PointsSummary summary, scoring:CoinSummary coinRow,
+        int monthPoints, time:Utc now) returns json {
     int held = heldOf(summary);
     string? address = coinRow.walletAddress;
     time:Utc? capturedAt = coinRow.walletCapturedAt;
+    int threshold = settings.coinMonthThreshold;
+    int counted = int:max(0, monthPoints);
     return {
         walletsEnabled: settings.coinWalletsEnabled,
+        rule: scoring:RULE_MONTHLY_THRESHOLD,
         blockPoints: settings.coinBlockPoints,
         blockCoins: settings.coinBlockCoins,
-        schedule: settings.coinSchedule,
+        schedule: "MONTHLY",
+        thresholdPoints: threshold,
+        monthPoints: counted,
+        pointsToThreshold: int:max(0, threshold - counted),
+        conversionDay: settings.coinConversionDay,
+        nextConversionOn: scoring:nextConversionDate(now, settings.coinConversionDay),
         heldPoints: held,
-        // Converted so far: the PAID rows less what the last conversion carried over (a PAID row's points can sit in
-        // the carry). Points waiting for the PO team (action required) aren't PAID, so they aren't counted.
-        convertedPoints: int:max(0, summary.paid - coinRow.carryPoints),
-        carryPoints: coinRow.carryPoints,
-        pointsTowardNext: (held + coinRow.carryPoints) % settings.coinBlockPoints,
+        // An old block-rule carry is PAID in the ledger but never became Coins: not converted until the catch-up
+        // pays it (and never, if the catch-up closed it below the threshold).
+        convertedPoints: int:max(0, summary.paid - coinRow.legacyCarry),
+        expiredPoints: int:max(0, summary.expired),
+        // Older screens: nothing carries any more, and "toward next" is this month's progress to the threshold.
+        carryPoints: 0,
+        pointsTowardNext: int:min(counted, threshold),
         coinsReceived: coinRow.coinsReceived,
         wallet: address is string && capturedAt is time:Utc ? walletDto(address, capturedAt) : ()
     };

@@ -66,12 +66,12 @@ function testVerificationOutcomesAndTheConversionRule() returns error? {
     // `coin.verification_enabled` off (the default, ADR-048 amendment 2026-12-14): the conversion takes the HELD
     // engagement rows unverified; on, it waits for the check (only the adjustment converts).
     scoring:PgCoinRepository unchecked = new (db);
-    string[] noCheck = from scoring:ConvertibleRow r in (<scoring:CoinCandidate>find(check unchecked.candidates(()), alice)).rows
+    string[] noCheck = from scoring:ConvertibleRow r in (<scoring:CoinCandidate>find(check unchecked.candidates(monthAround(now), ()), alice)).rows
         select r.reference;
     string[] all = [...refs, adj.reference];
     test:assertEquals(noCheck.sort(), all.sort(), "verification off: every HELD row converts");
     string[] withCheck = from scoring:ConvertibleRow r
-        in (<scoring:CoinCandidate>find(check unchecked.candidates(time:utcAddSeconds(now, -172800)), alice)).rows
+        in (<scoring:CoinCandidate>find(check unchecked.candidates(monthAround(now), time:utcAddSeconds(now, -172800)), alice)).rows
         select r.reference;
     test:assertEquals(withCheck, [adj.reference], "verification on: unverified engagement rows wait");
 
@@ -94,11 +94,11 @@ function testVerificationOutcomesAndTheConversionRule() returns error? {
 
     // The conversion: the verified row, the adjustment, the removed row with its reversal; not the action-required one.
     scoring:PgCoinRepository coins = new (db);
-    scoring:CoinCandidate c1 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, -172800)), alice);
+    scoring:CoinCandidate c1 = <scoring:CoinCandidate>find(check coins.candidates(monthAround(now), time:utcAddSeconds(now, -172800)), alice);
     string[] taken = from scoring:ConvertibleRow r in c1.rows select r.reference;
     string[] expected = [refs[0], refs[2], adj.reference, reversal.reference];
     test:assertEquals(taken.sort(), expected.sort());
-    scoring:CoinCandidate c2 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
+    scoring:CoinCandidate c2 = <scoring:CoinCandidate>find(check coins.candidates(monthAround(now), time:utcAddSeconds(now, 1)), alice);
     test:assertEquals(c2.rows.length(), 3, "the verified row is too old for this cutoff");
 
     // The PO team sees the action-required row and clears it; it then converts without another check.
@@ -107,22 +107,22 @@ function testVerificationOutcomesAndTheConversionRule() returns error? {
     types:LedgerEntry cleared = check scoring:settleEntry(new scoring:PgLedgerRepository(db, poActor(po)), refs[1],
             types:HELD, po, now);
     test:assertEquals([cleared.status, cleared.verification], [types:HELD, types:PO_CLEARED]);
-    scoring:CoinCandidate c3 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
+    scoring:CoinCandidate c3 = <scoring:CoinCandidate>find(check coins.candidates(monthAround(now), time:utcAddSeconds(now, 1)), alice);
     test:assertEquals(c3.rows.length(), 4);
 
     // A reversal set action required keeps its removed original out too: never the +points without the -points.
     scoring:PgLedgerRepository po2 = new (db, poActor(po));
     check po2.updateSettlement(reversal.reference, (), now);
-    scoring:CoinCandidate c4 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
+    scoring:CoinCandidate c4 = <scoring:CoinCandidate>find(check coins.candidates(monthAround(now), time:utcAddSeconds(now, 1)), alice);
     string[] takenNow = from scoring:ConvertibleRow r in c4.rows select r.reference;
     test:assertTrue(takenNow.indexOf(refs[2]) is (), "the removed original waits with its reversal");
     test:assertTrue(takenNow.indexOf(reversal.reference) is ());
     string[] uncheckedNow = from scoring:ConvertibleRow r
-        in (<scoring:CoinCandidate>find(check coins.candidates(()), alice)).rows select r.reference;
+        in (<scoring:CoinCandidate>find(check coins.candidates(monthAround(now), ()), alice)).rows select r.reference;
     test:assertTrue(uncheckedNow.indexOf(refs[2]) is (), "verification off: the removed original waits with its reversal");
     test:assertTrue(uncheckedNow.indexOf(refs[0]) !is (), "verification off: an unreversed row still converts");
     check po2.updateSettlement(reversal.reference, types:HELD, now);
-    scoring:CoinCandidate c5 = <scoring:CoinCandidate>find(check coins.candidates(time:utcAddSeconds(now, 1)), alice);
+    scoring:CoinCandidate c5 = <scoring:CoinCandidate>find(check coins.candidates(monthAround(now), time:utcAddSeconds(now, 1)), alice);
     test:assertEquals(c5.rows.length(), 4, "cleared again: the pair converts together");
     check db.close();
 }
