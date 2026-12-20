@@ -154,6 +154,52 @@ isolated function departmentRowKeyOf(DirectoryIndex index, string email, string?
     return departmentRowKey(departmentKey, index.departmentNames[departmentKey] ?: departmentKey, bu);
 }
 
+# A department's roster across every business unit, for a department row key from `/leaderboard/groups?by=TEAM`
+# (the department name, trimmed and lower case). Pure, so it is testable without a database.
+#
+# + index - Directory index
+# + rowKey - Department row key (compared case-insensitively)
+# + return - The roster (upper-case name, like the groups board) and its business unit when every member shares one,
+# or `()` when no department has that key
+isolated function departmentRosterOf(DirectoryIndex index, string rowKey) returns [Roster, string?]? {
+    string wanted = rowKey.trim().toLowerAscii();
+    string[] emails = [];
+    string? name = ();
+    string[] bus = [];
+    foreach var [departmentKey, members] in index.departmentMembers.entries() {
+        string departmentName = index.departmentNames[departmentKey] ?: departmentKey;
+        if departmentRowKey(departmentKey, departmentName, ()) != wanted {
+            continue;
+        }
+        name = name ?: departmentName.trim().toUpperAscii();
+        string? bu = index.departmentBu[departmentKey];
+        if bu is string && bus.indexOf(bu) is () {
+            bus.push(bu);
+        }
+        foreach string email in members {
+            if emails.indexOf(email) is () {
+                emails.push(email);
+            }
+        }
+    }
+    if name is () {
+        return ();
+    }
+    map<string> houses = {};
+    map<string> names = {};
+    foreach string member in emails {
+        string? house = index.houseOf[member];
+        if house is string {
+            houses[member] = house;
+        }
+        string? memberName = index.nameOf[member];
+        if memberName is string {
+            names[member] = memberName;
+        }
+    }
+    return [{teamName: name, emails, houses, names}, bus.length() == 1 ? bus[0] : ()];
+}
+
 # Groups (departments, BUs or houses) with their points, from the directory index and the standings. Pure,
 # so it is testable without a database.
 #
@@ -413,12 +459,13 @@ isolated function teamScopeDenied(auth:Principal p, string? correlationId) retur
 
 # `GET /leaderboard/team`: one team's monthly board for Celebrate, the whole roster from the people directory with each
 # member's points in the month (the board starts from zero on the 1st, 00:00 UTC). Without `team` it is the caller's
-# own team; another team needs `canReadAnyTeamBoard` (403 `TEAM_SCOPE`) and every such read is audited
+# own team. `team` is a roster key (`BU/department/sub-team`) or a department row key from `/leaderboard/groups?by=TEAM`
+# (the department across every BU). The caller's own team or department is always allowed; another one needs `canReadAnyTeamBoard` (403 `TEAM_SCOPE`) and every such read is audited
 # (`TeamBoardViewed`). Shows what My Team already shows: names, emails, houses, points and the rank in the team.
 #
 # + p - Caller
 # + correlationId - Correlation id
-# + team - Team key, default the caller's own
+# + team - Roster key or department row key, default the caller's own team
 # + period - `YYYY-MM`, default the current month
 # + now - Current time
 # + return - The board, or problem details
@@ -450,7 +497,10 @@ isolated function teamBoard(auth:Principal p, string? correlationId, string? tea
         }
         string me = p.email.trim().toLowerAscii();
         string? own = index.teamOf[me];
-        if asked is string && asked != own && !canReadAnyTeamBoard(p) {
+        string? ownDepartment = departmentRowKeyOf(index, me, ());
+        boolean mine = asked is () || asked == own
+            || (ownDepartment is string && asked is string && asked.toLowerAscii() == ownDepartment);
+        if !mine && !canReadAnyTeamBoard(p) {
             return teamScopeDenied(p, correlationId);
         }
         string? key = asked ?: own;
@@ -458,23 +508,35 @@ isolated function teamBoard(auth:Principal p, string? correlationId, string? tea
             return {period: month, team: (), teamName: (), businessUnit: (), headcount: 0, activeCount: 0, entries: [],
                 teamStatus: "NO_TEAM"};
         }
-        Roster? roster = rosterOfKey(index, key);
-        if roster is () {
-            return notFound("Unknown team", correlationId);
+        // A roster key (`BU/department/sub-team`) first, then a department row key from `/leaderboard/groups?by=TEAM`.
+        string boardKey = key;
+        Roster roster;
+        string? businessUnit;
+        Roster? sub = rosterOfKey(index, key);
+        if sub is Roster {
+            roster = sub;
+            businessUnit = index.teamBu[key];
+        } else {
+            [Roster, string?]? department = departmentRosterOf(index, key);
+            if department is () {
+                return notFound("Unknown team", correlationId);
+            }
+            boardKey = key.trim().toLowerAscii();
+            [roster, businessUnit] = department;
         }
         // The whole roster in one page: the board has no paging, so a page as big as the team keeps everyone.
         int size = int:max(1, roster.emails.length());
         recognition:RosterPage page = check rosterPageOf(month, membersOf(roster), (), recognition:SORT_RANK, 0, size);
-        if key != own {
+        if !mine {
             // Another team's names and points, read with the PO or admin grant: audited, like a past month's board.
-            check recordAudit(store:auditOf(actorOf(p, correlationId), TEAM_BOARD_VIEWED, "leaderboard.team", key,
+            check recordAudit(store:auditOf(actorOf(p, correlationId), TEAM_BOARD_VIEWED, "leaderboard.team", boardKey,
                     {period: month, people: page.items.length()}));
         }
         return {
             period: month,
-            team: key,
+            team: boardKey,
             teamName: roster.teamName,
-            businessUnit: index.teamBu[key],
+            businessUnit: businessUnit,
             headcount: roster.emails.length(),
             activeCount: page.activeCount,
             entries: from recognition:RosterEntry e in page.items
