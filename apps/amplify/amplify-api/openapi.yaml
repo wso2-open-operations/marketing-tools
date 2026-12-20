@@ -1092,10 +1092,10 @@ paths:
       tags: [S4 Recognition]
       operationId: getTeamLeaderboard
       x-access: EMPLOYEE
-      description: "One team's board for Celebrate, for a calendar month (default the current one, the 1st 00:00 UTC to the next 1st): the whole roster from the people directory with each member's points in that month, so the board starts from zero on the 1st. Without `team` it is the caller's own team. Another team (the opaque `key` from `/leaderboard/groups?by=TEAM`) needs `CAN_ADJUST_POINTS` or `CAN_ADMIN` (capability `leaderboard.team.read_any`), else 403 `TEAM_SCOPE`. `teamStatus` is `NO_TEAM` when the caller has no team and `UNAVAILABLE` when the people directory is not configured or never loaded. `Cache-Control: private, no-cache`."
+      description: "One team's board for Celebrate, for a calendar month (default the current one, the 1st 00:00 UTC to the next 1st): the whole roster from the people directory with each member's points in that month, so the board starts from zero on the 1st. Without `team` it is the caller's own team. `team` is a roster key from `GET /headcount` `teams[].key` or a department `key` from `/leaderboard/groups?by=TEAM` (without `bu`), which lists the department across every business unit; `businessUnit` is null when the department spans more than one. The caller's own team or department is always allowed; another one needs `CAN_ADJUST_POINTS` or `CAN_ADMIN` (capability `leaderboard.team.read_any`), else 403 `TEAM_SCOPE`. `teamStatus` is `NO_TEAM` when the caller has no team and `UNAVAILABLE` when the people directory is not configured or never loaded. `Cache-Control: private, no-cache`."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
-        - {name: team, in: query, description: "Team key from `GET /headcount` `teams[].key` (BU/department/sub-team, the roster the board lists), default the caller's own", schema: {type: string, maxLength: 200}}
+        - {name: team, in: query, description: "Roster key from `GET /headcount` `teams[].key` (BU/department/sub-team), or a department `key` from `GET /leaderboard/groups?by=TEAM` (the department across every BU); default the caller's own team", schema: {type: string, maxLength: 200}}
         - {name: period, in: query, description: "YYYY-MM, default the current UTC month", schema: {type: string, pattern: "^[0-9]{4}-(0[1-9]|1[0-2])$"}}
       responses:
         "200":

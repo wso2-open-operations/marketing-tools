@@ -917,6 +917,26 @@ function testTeamBoardIsThisMonthAndOwnTeamUnlessPoOrAdmin() returns error? {
     test:assertEquals(audits.length(), 2, "one per PO / admin read of another team");
     test:assertEquals(audits[0].entityId, "Water/Rivers/");
 
+    // A department key from /leaderboard/groups?by=TEAM: the department across every BU. Your own is fine and not
+    // audited; another person's needs the grant, and a PO / admin read is audited under the department key.
+    http:Response dept = check send("GET", "/leaderboard/team?team=rivers", (), check rvToken("rv-b"));
+    test:assertEquals(dept.statusCode, 200, "your own department");
+    check assertShape(dept, "TeamLeaderboard");
+    json d = check dept.getJsonPayload();
+    test:assertEquals(check d.team, "rivers");
+    test:assertEquals(check d.teamName, "RIVERS", "upper case, like the groups board");
+    test:assertEquals(check d.businessUnit, "Water", "one BU");
+    test:assertEquals(check d.headcount, 3);
+    test:assertEquals(teamBoardAudits().length(), 2, "your own department is not audited");
+    test:assertEquals((check send("GET", "/leaderboard/team?team=rivers", (), check rvToken("lb-1"))).statusCode, 403,
+            "someone else's department without the grant");
+    http:Response poDept = check send("GET", "/leaderboard/team?team=RIVERS", (), check rvToken("lb-1", groups = [PO_GROUP]));
+    test:assertEquals(poDept.statusCode, 200, "department keys match case-insensitively");
+    test:assertEquals(check (check poDept.getJsonPayload()).team, "rivers");
+    store:AuditEntry[] deptAudits = teamBoardAudits();
+    test:assertEquals(deptAudits.length(), 3);
+    test:assertEquals(deptAudits[2].entityId, "rivers");
+
     foreach string query in ["period=ALL", "period=2026-13", "period=2026-Q1", "team=" + "x".padEnd(201, "x")] {
         http:Response bad = check send("GET", "/leaderboard/team?" + query, (), check rvToken("rv-b"));
         test:assertEquals(bad.statusCode, 400, query);

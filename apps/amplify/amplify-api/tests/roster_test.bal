@@ -190,6 +190,29 @@ function testGroupRowsMergeSpellingVariantsAcrossBusInUpperCase() {
 }
 
 @test:Config
+function testDepartmentRosterSpansEveryBuAndSubTeam() {
+    DirectoryIndex index = indexDirectory([
+        {workEmail: "a@wso2.com", department: "Customer Success", subTeam: "Support", businessUnit: "Sales", house: "Oak"},
+        {workEmail: "b@wso2.com", department: "CUSTOMER SUCCESS", subTeam: "Onboarding", businessUnit: "Support"},
+        {workEmail: "c@wso2.com", department: " customer success ", businessUnit: "Ops"},
+        {workEmail: "d@wso2.com", department: "Marketing", businessUnit: "Sales"}
+    ]);
+    [Roster, string?]? wide = departmentRosterOf(index, "Customer Success");
+    if wide is () {
+        test:assertFail("the department is found by its row key, any case");
+    }
+    var [roster, bu] = wide;
+    test:assertEquals(roster.teamName, "CUSTOMER SUCCESS");
+    test:assertEquals(roster.emails.sort(), ["a@wso2.com", "b@wso2.com", "c@wso2.com"], "every BU and sub-team");
+    test:assertEquals(roster.houses, {"a@wso2.com": "Oak"});
+    test:assertEquals(bu, (), "no single BU when the department spans several");
+
+    [Roster, string?]? one = departmentRosterOf(index, "marketing");
+    test:assertEquals(one is () ? () : one[1], "Sales", "a one-BU department keeps its BU");
+    test:assertEquals(departmentRosterOf(index, "nope"), ());
+}
+
+@test:Config
 function testRankGroupsShareARankOnATie() returns error? {
     GroupRow[] rows = [
         {key: "a", name: "Alpha", businessUnit: (), points: 80, participants: 2, headcount: 4},
