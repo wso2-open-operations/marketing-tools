@@ -365,14 +365,25 @@ function testTheCatchUpIsRecordedOnceAndClosesEarlierPoints() returns error? {
             utcAt("1985-01-06T00:00:00Z"));
     test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_run WHERE id = CAST(${first.id} AS uuid)
         AND status = 'DONE' AND stop_reason IS NULL`), 1);
-    // Ivy's closed carry doesn't come back, for planning or for the expiry's own check: 50 late points alone are under
-    // the target and close.
-    types:LedgerEntry i1 = check scoring:adjustPoints(ledger, ivy, 50, "it", po, (), (), utcAt("1984-09-10T10:00:00Z"));
-    scoring:CoinCandidate ic = <scoring:CoinCandidate>find(check repo.catchUpCandidates(cutover, ()), ivy);
-    test:assertEquals([ic.carryIn, ic.rows.length()], [0, 1]);
-    _ = check repo.expireCatchUp(first.id, cutover, [hal], {thresholdPoints: 100, verifiedSince: ()},
+    // Ivy's carry closed under the target with nothing of hers left open: it doesn't come back, for planning or for
+    // the expiry's own check.
+    test:assertTrue(find(check repo.catchUpCandidates(cutover, ()), ivy) is (), "a closed carry stays closed");
+    test:assertEquals(check count(db, `SELECT count(*)::int FROM scoring_coin_issue i
+        JOIN scoring_coin_run r ON r.id = i.run_id WHERE r.period = ${scoring:CATCH_UP_PERIOD} AND i.employee_id = ${ivy}`),
+        0, "closed without an issue");
+    // Jo's 70 earlier points are kept (not assessed: the directory didn't list her), so her 40 carried stay counted
+    // after the catch-up is DONE, and a later pass sees 110.
+    string jo = check newEmployee(db, "catch-jo");
+    types:LedgerEntry j1 = check scoring:adjustPoints(ledger, jo, 70, "it", po, (), (), utcAt("1984-09-10T10:00:00Z"));
+    scoring:CoinIssue joBlocks = check repo.begin({employeeId: jo, pointsIn: 140, carryIn: 0, coins: 10, carryOut: 40,
+        blockPoints: 100, blockCoins: 10, references: [], walletAddress: "0xjo", rule: scoring:RULE_BLOCKS}, old.id,
+        utcAt("1984-08-01T00:00:00Z"));
+    check repo.markSent(joBlocks, "tx-old-" + jo, utcAt("1984-08-01T00:00:00Z"));
+    _ = check repo.expireCatchUp(first.id, cutover, [hal, jo], {thresholdPoints: 200, verifiedSince: ()},
             utcAt("1985-01-06T00:00:00Z"));
-    test:assertEquals(check ledgerStatus(db, i1.reference), ["HELD", scoring:EXPIRED_EARLIER]);
+    test:assertEquals(check ledgerStatus(db, j1.reference), ["HELD", ()], "kept, not closed");
+    scoring:CoinCandidate jc = <scoring:CoinCandidate>find(check repo.catchUpCandidates(cutover, ()), jo);
+    test:assertEquals([jc.carryIn, jc.rows.length()], [40, 1], "the kept rows keep the carry counted");
     check db.close();
 }
 

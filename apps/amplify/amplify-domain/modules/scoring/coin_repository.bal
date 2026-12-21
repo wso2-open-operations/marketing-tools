@@ -177,19 +177,9 @@ public isolated class PgCoinRepository {
                     c.rows.push({reference: r.reference, points: r.points});
                 }
             };
-        // An old carry: the carry_out of the employee's last paid conversion under the block rule (V026), counted in
-        // until the catch-up settles the person: not once their catch-up is paid, nor once a finished catch-up closed
-        // them under the target (no issue). The catch-up stays DONE once it is (`finishRun`), so a closed carry never
-        // reopens; someone it kept has an issue in it (`deferQualified`, a skip or a failure) and stays counted.
-        stream<record {|string employee_id; int carry_out;|}, error?> carries = self.db->query(`
-            SELECT DISTINCT ON (i.employee_id) i.employee_id, i.carry_out FROM scoring_coin_issue i
-            WHERE i.status = 'SENT' AND i.rule = 'BLOCKS'
-              AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
-                              WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id AND c.status = 'SENT')
-              AND (NOT EXISTS (SELECT 1 FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD} AND status = 'DONE')
-                   OR EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
-                              WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id))
-            ORDER BY i.employee_id, i.sent_at DESC, i.created_at DESC`);
+        // An old carry (`openCarries`): counted in until the catch-up settles the person, paid or closed under the
+        // target.
+        stream<record {|string employee_id; int carry_out;|}, error?> carries = self.db->query(openCarries());
         string[] carryOnly = [];
         check from var r in carries
             do {
@@ -703,6 +693,30 @@ isolated function earnedAt() returns sql:ParameterizedQuery =>
     `(CASE WHEN l.source_type = 'REVERSAL' AND m.reference IS NOT NULL AND m.status IS DISTINCT FROM 'PAID'
            THEN m.created_at ELSE l.created_at END)`;
 
+# The old carries the catch-up still counts: the carry_out of each employee's last paid block-rule conversion (V026),
+# until the catch-up settles the person. Settled means paid (a SENT catch-up issue), or closed under the target: the
+# catch-up is DONE, it holds no issue for the person, and none of their earlier points is still open. Someone it kept
+# stays counted, whether by an issue (`deferQualified`, a skip or a failure) or by the rows it left open (qualified
+# when the expiry looked again, or not assessed because the directory didn't list them). The catch-up stays DONE once
+# it is (`finishRun`), and a closed carry's earlier rows are expired, so a carry it closed never reopens.
+#
+# + return - The query: `employee_id`, `carry_out`
+isolated function openCarries() returns sql:ParameterizedQuery => `
+            SELECT DISTINCT ON (i.employee_id) i.employee_id, i.carry_out FROM scoring_coin_issue i
+             WHERE i.status = 'SENT' AND i.rule = 'BLOCKS'
+               AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
+                               WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id
+                                 AND c.status = 'SENT')
+               AND (NOT EXISTS (SELECT 1 FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD} AND status = 'DONE')
+                    OR EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
+                               WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id)
+                    OR EXISTS (SELECT 1 FROM scoring_points_ledger u
+                                WHERE u.employee_id = i.employee_id AND u.points > 0
+                                  AND (u.status = 'HELD' OR u.status IS NULL) AND u.coin_reference IS NULL
+                                  AND u.created_at < (SELECT covers_before FROM scoring_coin_run
+                                                       WHERE period = ${CATCH_UP_PERIOD})))
+             ORDER BY i.employee_id, i.sent_at DESC, i.created_at DESC`;
+
 # The employees whose convertible rows earned in a window (plus, for the catch-up, the old carry it still counts) reach
 # the threshold right now: the expiry spares them inside its own transaction, whatever the run decided earlier. Not
 # someone this run already paid for the bucket: their issue is final, so a late row of theirs closes.
@@ -717,18 +731,10 @@ isolated function qualifiedNow(CoinQualification q, string runId, sql:Parameteri
     time:Utc? verifiedSince = q.verifiedSince;
     boolean checkVerification = verifiedSince is time:Utc;
     string? since = store:ts(verifiedSince is time:Utc ? verifiedSince : time:utcNow());
-    // The carry counts as `catchUpCandidates` counts it: not once paid, nor once a finished catch-up closed it (no issue).
-    sql:ParameterizedQuery carry = withCarry ? `
+    // The carry counts as `catchUpCandidates` counts it (`openCarries`).
+    sql:ParameterizedQuery carry = withCarry ? sql:queryConcat(`
             UNION ALL
-            (SELECT DISTINCT ON (i.employee_id) i.employee_id, i.carry_out FROM scoring_coin_issue i
-             WHERE i.status = 'SENT' AND i.rule = 'BLOCKS'
-               AND NOT EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
-                               WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id
-                                 AND c.status = 'SENT')
-               AND (NOT EXISTS (SELECT 1 FROM scoring_coin_run WHERE period = ${CATCH_UP_PERIOD} AND status = 'DONE')
-                    OR EXISTS (SELECT 1 FROM scoring_coin_issue c JOIN scoring_coin_run r ON r.id = c.run_id
-                               WHERE r.period = ${CATCH_UP_PERIOD} AND c.employee_id = i.employee_id))
-             ORDER BY i.employee_id, i.sent_at DESC, i.created_at DESC)` : ``;
+            (`, openCarries(), `)`) : ``;
     return sql:queryConcat(`(SELECT b.employee_id FROM (SELECT x.employee_id, x.points FROM (`,
             convertibleRows(checkVerification, since), `
               AND `, earnedAt(), ` `, window, `) x`, carry, `) b
