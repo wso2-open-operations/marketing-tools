@@ -63,6 +63,11 @@ isolated class FakeCoinRepo {
     private int seq = 0;
     private boolean failMarkSent = false;
     private boolean failBegin = false;
+    // A row a PO clears between the catch-up's planning and its expiry (test hook)
+    private string? clearBeforeCatchUpExpiry = ();
+    // The last row added when the catch-up finished: a row added later stands for one created after the cutover
+    // (in PostgreSQL its `created_at` is past `covers_before`), which can't keep a carry the catch-up closed
+    private int? catchUpDoneSeq = ();
 
     isolated function addRow(string employeeId, int points, types:LedgerStatus? status = types:HELD,
             string month = NOV) returns string {
@@ -95,6 +100,21 @@ isolated class FakeCoinRepo {
     isolated function setFailMarkSent(boolean v) {
         lock {
             self.failMarkSent = v;
+        }
+    }
+
+    isolated function setClearBeforeCatchUpExpiry(string reference) {
+        lock {
+            self.clearBeforeCatchUpExpiry = reference;
+        }
+    }
+
+    isolated function clearRow(string reference) {
+        lock {
+            FakeRow? r = self.ledger[reference];
+            if r is FakeRow {
+                r.status = types:HELD;
+            }
         }
     }
 
@@ -258,7 +278,7 @@ isolated class FakeCoinRepo {
                         sent = sent || i.status == COIN_SENT;
                     }
                 }
-                if sent || (catchUpDone && !hasIssue) {
+                if sent || (catchUpDone && !hasIssue && !self.earlierRowsOpen(e)) {
                     continue;
                 }
                 CoinCandidate? c = byEmp[e];
@@ -286,6 +306,16 @@ isolated class FakeCoinRepo {
     public isolated function expireCatchUp(string runId, time:Utc before, string[] undecidedIn,
             CoinQualification qualification, time:Utc nowIn) returns int|error {
         final string first = time:utcToString(before).substring(0, 7);
+        lock {
+            string? clear = self.clearBeforeCatchUpExpiry;
+            if clear is string {
+                FakeRow? r = self.ledger[clear];
+                if r is FakeRow {
+                    r.status = types:HELD;
+                }
+                self.clearBeforeCatchUpExpiry = ();
+            }
+        }
         map<boolean> keep = check self.unsettled(runId, undecidedIn, nowIn);
         foreach string e in self.qualifiedNow(runId, isolated function(string month) returns boolean => month < first,
                 qualification.thresholdPoints, true) {
@@ -322,6 +352,25 @@ isolated class FakeCoinRepo {
         }
     }
 
+    // As `openCarries`: whether any of the employee's earlier (pre-cutover) points is still open, so the catch-up
+    // kept them and their carry still counts.
+    isolated function earlierRowsOpen(string employeeId) returns boolean {
+        lock {
+            string? cut = self.cutover;
+            if cut is () {
+                return false;
+            }
+            int lastKept = self.catchUpDoneSeq ?: int:MAX_VALUE;
+            foreach FakeRow r in self.ledger {
+                if r.employeeId == employeeId && r.month < cut && r.points > 0 && r.coinReference is ()
+                        && (r.status == types:HELD || r.status is ()) && r.seq <= lastKept {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     // The expiry's own check: employees whose HELD, untaken rows in the window (plus the unsettled old carry, for the
     // catch-up) reach the threshold now.
     isolated function qualifiedNow(string runId, isolated function (string) returns boolean inWindow, int threshold,
@@ -340,13 +389,18 @@ isolated class FakeCoinRepo {
                 }
             }
             if withCarry {
+                // The same closure as `catchUpCandidates`: a carry a finished catch-up closed (no issue) stays closed.
+                boolean catchUpDone = self.runStatus["run-" + CATCH_UP_PERIOD] == RUN_DONE;
                 foreach [string, int] [e, carry] in self.oldCarry.entries() {
                     boolean sent = false;
+                    boolean hasIssue = false;
                     foreach FakeIssue i in self.issueRows {
-                        sent = sent || (i.runId == "run-" + CATCH_UP_PERIOD && i.employeeId == e
-                            && i.status == COIN_SENT);
+                        if i.runId == "run-" + CATCH_UP_PERIOD && i.employeeId == e {
+                            hasIssue = true;
+                            sent = sent || i.status == COIN_SENT;
+                        }
                     }
-                    if !sent {
+                    if !sent && !(catchUpDone && !hasIssue && !self.earlierRowsOpen(e)) {
                         sums[e] = (sums[e] ?: 0) + carry;
                     }
                 }
@@ -623,6 +677,9 @@ isolated class FakeCoinRepo {
             if runId != "run-" + CATCH_UP_PERIOD || self.runStatus[runId] != RUN_DONE {
                 // The catch-up, once DONE, stays DONE.
                 self.runStatus[runId] = status;
+                if runId == "run-" + CATCH_UP_PERIOD && status == RUN_DONE {
+                    self.catchUpDoneSeq = self.seq;
+                }
             }
             CoinRunTotals t = {};
             foreach FakeIssue i in self.issueRows {
@@ -1605,4 +1662,109 @@ function captureTakesTheDefaultWalletElseTheFirst() returns error? {
     test:assertEquals(check captureWallet(repo, svc, "e2", "jwt", (), DEC1), (), "no wallet at the service");
     CoinWallet|error? refused = captureWallet(repo, svc, "e2", "refused", (), DEC1);
     test:assertTrue(refused is coins:CoinsError);
+}
+
+@test:Config
+function aCarryTheDirectoryLeftOutIsKeptPastTheCatchUp() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("alice", "0xalice");
+    repo.addOldCarry("alice", 150);
+    FakeCoins svc = new;
+    CoinRunReport first = check convertCoins(repo, svc, ON, {notInDirectory: {"alice": true}}, DEC1);
+    test:assertEquals([first.catchUpSent, first.notInDirectory], [0, 1]);
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    CoinIssue kept = <CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD);
+    test:assertEquals([kept.status, kept.lastErrorCode], [COIN_FAILED, ERR_DEFERRED], "the carry is recorded, not closed");
+    // Listed again: a later run pays the carry.
+    CoinRunReport next = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(next.catchUpSent, 1);
+    test:assertEquals((<CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD)).status, COIN_SENT);
+}
+
+@test:Config
+function aCarryWhoseIssueCouldNotStartIsKeptPastTheCatchUp() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("alice", "0xalice");
+    repo.addOldCarry("alice", 150);
+    repo.setFailBegin(true);
+    FakeCoins svc = new;
+    CoinRunReport first = check convertCoins(repo, svc, ON, {}, DEC1);
+    test:assertEquals([first.catchUpSent, first.passedOver], [0, 1]);
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    test:assertEquals((<CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD)).lastErrorCode, ERR_DEFERRED);
+    repo.setFailBegin(false);
+    CoinRunReport next = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(next.catchUpSent, 1, "the carry is paid by the next run");
+}
+
+@test:Config
+function rowsOfSomeoneTheDirectoryLeftOutStayOpenEvenWhenNotCandidates() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("e1", "0xa");
+    _ = repo.addRow("e1", 200);
+    string flagged = repo.addRow("gone", 300, status = ());
+    FakeCoins svc = new;
+    CoinRunReport r = check convertCoins(repo, svc, ON, {notInDirectory: {"gone": true}}, DEC1);
+    test:assertEquals([r.status, r.sent], [RUN_DONE, 1]);
+    test:assertEquals(repo.row(flagged).coinReference, (), "an action-required row of an unassessed person stays open");
+}
+
+@test:Config
+function aClosedCarryNoLongerCountsTowardKeepingEarlierPoints() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("alice", "0xalice");
+    repo.addWallet("bob", "0xbob");
+    repo.addOldCarry("alice", 60);
+    _ = repo.addRow("bob", 150, month = "2026-10");
+    FakeCoins svc = new;
+    _ = check convertCoins(repo, svc, ON, {}, DEC1);
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    test:assertEquals(repo.issueOf("alice", CATCH_UP_PERIOD), (), "60 closed under 100");
+    // 50 late earlier points: the closed 60 doesn't count, so 50 is under the threshold and closes.
+    string late = repo.addRow("alice", 50, month = "2026-10");
+    _ = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(repo.row(late).coinReference, EXPIRED_EARLIER);
+}
+
+@test:Config
+function aCarryQualifiedOnlyAtTheExpiryIsPaidByTheNextRun() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("alice", "0xalice");
+    repo.addOldCarry("alice", 60);
+    string held = repo.addRow("alice", 20, month = "2026-10");
+    string waiting = repo.addRow("alice", 60, (), month = "2026-10");
+    // Planning sees 60 + 20 = 80; a PO clears the waiting 60 before the expiry, which then counts 140 and keeps them.
+    repo.setClearBeforeCatchUpExpiry(waiting);
+    FakeCoins svc = new;
+    CoinRunReport first = check convertCoins(repo, svc, ON, {}, DEC1);
+    test:assertEquals(first.catchUpSent, 0, "under 100 when planned");
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    test:assertEquals(repo.issueOf("alice", CATCH_UP_PERIOD), (), "no issue: the open rows keep the carry counted");
+    test:assertEquals(repo.row(held).coinReference, (), "kept, not expired");
+    CoinRunReport next = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(next.catchUpSent, 1, "the next run pays the 80 points and the carry");
+    CoinIssue paid = <CoinIssue>repo.issueOf("alice", CATCH_UP_PERIOD);
+    test:assertEquals([paid.status, paid.pointsIn, paid.carryIn, paid.coins], [COIN_SENT, 80, 60, 14d]);
+    test:assertNotEquals(repo.row(waiting).coinReference, EXPIRED_EARLIER);
+}
+
+@test:Config
+function aCarryOfSomeoneTheDirectoryLeftOutStillCountsAfterTheCatchUp() returns error? {
+    FakeCoinRepo repo = new;
+    repo.addWallet("bob", "0xbob");
+    repo.addOldCarry("bob", 30);
+    _ = repo.addRow("bob", 40, month = "2026-10");
+    string waiting = repo.addRow("bob", 50, (), month = "2026-10");
+    FakeCoins svc = new;
+    // Not listed, and under 100 anyway (30 + 40): no issue, but the rows stay open.
+    CoinRunReport first = check convertCoins(repo, svc, ON, {notInDirectory: {"bob": true}}, DEC1);
+    test:assertEquals([first.catchUpSent, first.notInDirectory], [0, 1]);
+    test:assertEquals(repo.runStatusOf(CATCH_UP_PERIOD), RUN_DONE);
+    test:assertEquals(repo.issueOf("bob", CATCH_UP_PERIOD), ());
+    // Listed again, and the PO clears the waiting 50: 40 + 50 + the carry 30 reach 100.
+    repo.clearRow(waiting);
+    CoinRunReport next = check convertCoins(repo, svc, ON, {}, later(3600));
+    test:assertEquals(next.catchUpSent, 1);
+    CoinIssue paid = <CoinIssue>repo.issueOf("bob", CATCH_UP_PERIOD);
+    test:assertEquals([paid.status, paid.pointsIn, paid.carryIn, paid.coins], [COIN_SENT, 90, 30, 12d]);
 }

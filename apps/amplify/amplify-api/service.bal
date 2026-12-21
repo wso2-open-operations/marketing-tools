@@ -863,6 +863,22 @@ service http:InterceptableService / on apiListener {
     resource function get dashboards/influence/export(http:RequestContext ctx, int days = 30)
             returns http:Response|ProblemResponse|error => dashboardInfluenceExport(cid(ctx), days);
 
+    # Own posts board: every employee's own posts with their points and LinkedIn's latest counts.
+    #
+    # + ctx - Request context
+    # + windowDays - Window, 1-365 (default 30)
+    # + return - The board, or problem details
+    resource function get dashboards/own\-posts(http:RequestContext ctx, int windowDays = 30)
+            returns http:Response|ProblemResponse|error => dashboardOwnPosts(cid(ctx), windowDays);
+
+    # Every own post in the window as CSV, for people who may export.
+    #
+    # + ctx - Request context
+    # + windowDays - Window, 1-365 (default 30)
+    # + return - The CSV, or problem details
+    resource function get dashboards/own\-posts/export(http:RequestContext ctx, int windowDays = 30)
+            returns http:Response|ProblemResponse|error => dashboardOwnPostsExport(cid(ctx), windowDays);
+
     # Own points, rank and monthly history.
     #
     # + ctx - Request context

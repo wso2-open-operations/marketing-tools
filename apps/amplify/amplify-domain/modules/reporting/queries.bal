@@ -943,6 +943,94 @@ public isolated function personPointsThisMonth(postgresql:Client db, string empl
           AND created_at >= date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'`);
 }
 
+# One employee's own post, for the Own posts board and its CSV: written in Amplify and published (an `OWN_POST`
+# engagement, ADR-051) or written on LinkedIn and approved by the PO team (an approved own-post submission).
+public type OwnPostRow record {|
+    # The own post's id: its engagement (written in Amplify) or its submission (approved)
+    string reference;
+    # Employee id
+    string employeeId;
+    # Display name, `()` when the person was erased or never named
+    string? name;
+    # When it was published (written in Amplify) or submitted (approved submission)
+    time:Utc postedAt;
+    # Category the author chose (V042), `()` when none
+    string? categoryCode;
+    # The category's label, else its code
+    string? categoryLabel;
+    # The post on LinkedIn: `https://www.linkedin.com/feed/update/<urn>` or the submitted link; `()` when not recorded
+    string? postUrl;
+    # `ACTIVE`, or `REMOVED` when deleted on LinkedIn or removed by the PO team
+    string status;
+    # Points it earned, after any reversal
+    int points;
+    # LinkedIn's latest reading of the post (Reach-connected authors only); `()` when never measured
+    PostMetrics? metrics;
+|};
+
+# Own posts since a time, newest first: in-app own posts (with LinkedIn's latest reading when the author connected
+# Reach) and approved own-post submissions (never measured: Amplify has no LinkedIn id for them). Points are the net
+# of the post's awards and their reversals. Never the post text: it is cleared once published.
+#
+# + db - Client
+# + since - Window start (inclusive)
+# + 'limit - Most rows returned
+# + return - Rows, or an error
+public isolated function ownPostsSince(postgresql:Client db, time:Utc since, int 'limit) returns OwnPostRow[]|error {
+    string a = time:utcToString(since);
+    stream<record {|string reference; string employee_id; string? name; time:Utc posted_at; string? category_code;
+            string? category_label; string? post_url; string status; int points; int? impressions;
+            int? members_reached; int? reactions; int? comments; int? reshares; string? measured_on;|}, error?> rows =
+        db->query(`
+        WITH latest AS (
+            SELECT DISTINCT ON (engagement_id) engagement_id, impressions, members_reached, reactions, comments,
+                   reshares, captured_on
+            FROM sharing_engagement_metric ORDER BY engagement_id, captured_on DESC),
+        awards AS (
+            SELECT l.source_id, sum(l.points + COALESCE(rv.points, 0)) AS points,
+                   bool_or(rv.reference IS NOT NULL) AS reversed
+            FROM scoring_points_ledger l
+            LEFT JOIN scoring_points_ledger rv ON rv.reverses_reference = l.reference
+            WHERE l.source_type IN ('ENGAGEMENT', 'EXTERNAL_SHARE') AND l.action IN ('OWN_POST', 'OWN_POST_AMPLIFIED')
+              AND l.source_id IS NOT NULL
+            GROUP BY l.source_id)
+        SELECT x.reference, x.employee_id, p.display_name AS name, x.posted_at, x.category_code,
+               COALESCE(cat.label, x.category_code) AS category_label, x.post_url,
+               CASE WHEN x.status = 'ACTIVE' AND NOT COALESCE(aw.reversed, false) THEN 'ACTIVE' ELSE 'REMOVED' END AS status,
+               COALESCE(aw.points, 0)::int AS points, lt.impressions, lt.members_reached, lt.reactions, lt.comments,
+               lt.reshares, to_char(lt.captured_on, 'YYYY-MM-DD') AS measured_on
+        FROM (
+            SELECT e.id AS source_id, e.id::text AS reference, e.employee_id, e.occurred_at AS posted_at,
+                   r.category_code,
+                   CASE WHEN e.activity_urn IS NOT NULL
+                        THEN 'https://www.linkedin.com/feed/update/' || e.activity_urn END AS post_url,
+                   e.status, e.id AS engagement_id
+            FROM sharing_engagement_v e
+            LEFT JOIN sharing_share_request r ON r.engagement_id = e.id
+            WHERE e.action = 'OWN_POST' AND e.occurred_at >= CAST(${a} AS timestamptz)
+          UNION ALL
+            SELECT s.id, s.id::text, s.employee_id, s.created_at, NULL, s.evidence_url, 'ACTIVE', NULL
+            FROM external_sharing_external_share s
+            WHERE s.action = 'OWN_POST' AND s.decision = 'APPROVED' AND s.created_at >= CAST(${a} AS timestamptz)
+        ) x
+        LEFT JOIN awards aw ON aw.source_id = x.source_id
+        LEFT JOIN latest lt ON lt.engagement_id = x.engagement_id
+        LEFT JOIN campaign_category cat ON cat.code = x.category_code
+        LEFT JOIN identity_employee p ON p.employee_id = x.employee_id
+        ORDER BY x.posted_at DESC, x.reference
+        LIMIT ${'limit}`);
+    return from var r in rows
+        let int? impressions = r.impressions
+        select {
+            reference: r.reference, employeeId: r.employee_id, name: r.name, postedAt: r.posted_at,
+            categoryCode: r.category_code, categoryLabel: r.category_label, postUrl: r.post_url, status: r.status,
+            points: r.points,
+            metrics: impressions is int ? {impressions, membersReached: r.members_reached ?: 0,
+                reactions: r.reactions ?: 0, comments: r.comments ?: 0, reshares: r.reshares ?: 0,
+                measuredOn: r.measured_on ?: ""} : ()
+        };
+}
+
 # Reactions, comments and reach of what happened in a time range: reactions and comments recorded in it, and the
 # latest readings of the reposts and own posts made in it (own posts are measured since #2673).
 #
