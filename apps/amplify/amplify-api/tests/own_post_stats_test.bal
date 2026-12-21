@@ -135,6 +135,20 @@ function ownPostsExportChecksTheWindowAndDownloads() returns error? {
 }
 
 @test:Config
+function ownPostsExportRefusesAWindowItWouldCut() {
+    reporting:OwnPostRow[] full = [];
+    foreach int _ in 0 ..< OWN_POSTS_CSV_LIMIT {
+        full.push(SAMPLE_OWN_POSTS[0]);
+    }
+    // Exactly the limit: every post fits, so the CSV goes out.
+    test:assertFalse(ownPostsExportTooLarge(full));
+    // One past the limit (the export reads limit + 1): the CSV would be cut, so it is refused.
+    full.push(SAMPLE_OWN_POSTS[1]);
+    test:assertTrue(ownPostsExportTooLarge(full));
+    test:assertFalse(ownPostsExportTooLarge([]));
+}
+
+@test:Config
 function ownPostsBoardNeedsTheDashboardGrantAndTheCsvTheExportGrant() {
     auth:Rule? board = auth:findRule("GET", ["dashboards", "own-posts"]);
     test:assertTrue(board is auth:Rule);

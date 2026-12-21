@@ -45,7 +45,8 @@ const string[] OWN_POSTS_CSV_COLUMNS = ["author", "published_at", "category", "l
 isolated function ownPostStatsSince(time:Utc since, int 'limit) returns reporting:OwnPostRow[]|error {
     retry<resilience:TransientDbRetry> (dbReadRetries) {
         postgresql:Client pg = check db();
-        return reporting:ownPostsSince(pg, since, 'limit);
+        // `check` hands a failed query to the retry manager; a plain return would end the retry on the first error.
+        return check reporting:ownPostsSince(pg, since, 'limit);
     }
 }
 
@@ -79,7 +80,13 @@ isolated function dashboardOwnPostsExport(string? correlationId, int windowDays)
     }
     do {
         time:Utc now = time:utcNow();
-        reporting:OwnPostRow[] rows = check ownPostStatsSince(ownPostsWindowStart(now, windowDays), OWN_POSTS_CSV_LIMIT);
+        // One row past the limit tells a full window from a cut one: a cut CSV is refused, never sent incomplete.
+        reporting:OwnPostRow[] rows = check ownPostStatsSince(ownPostsWindowStart(now, windowDays),
+                OWN_POSTS_CSV_LIMIT + 1);
+        if ownPostsExportTooLarge(rows) {
+            return unprocessable(EXPORT_TOO_LARGE, string `More than ${OWN_POSTS_CSV_LIMIT} own posts in the last `
+                + string `${windowDays} days; choose fewer days`, correlationId);
+        }
         http:Response res = new;
         res.setTextPayload(ownPostsCsv(rows), "text/csv; charset=utf-8");
         res.setHeader("Content-Disposition", string `attachment; filename="${ownPostsCsvName(windowDays, now)}"`);
@@ -88,6 +95,12 @@ isolated function dashboardOwnPostsExport(string? correlationId, int windowDays)
         return failure(e, correlationId, "Own posts export");
     }
 }
+
+# Whether an export read more rows than the CSV takes (it reads one past `OWN_POSTS_CSV_LIMIT`). Pure, for tests.
+#
+# + rows - The rows read
+# + return - True when the window holds more own posts than the CSV takes
+isolated function ownPostsExportTooLarge(reporting:OwnPostRow[] rows) returns boolean => rows.length() > OWN_POSTS_CSV_LIMIT;
 
 # The window's first moment.
 #

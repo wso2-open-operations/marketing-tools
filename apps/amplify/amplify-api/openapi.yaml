@@ -1482,7 +1482,7 @@ paths:
       tags: [S6 Dashboards]
       operationId: getDashboardOwnPostsExport
       x-access: CAN_EXPORT
-      description: "Every own post of the last `windowDays` days as a CSV download, newest first. Columns: author, published_at (UTC), category, link, status, points, reactions, comments, reshares, impressions, members_reached, measured_on (`YYYY-MM-DD`; the LinkedIn columns are empty for a post never measured). Text cells are formula-guarded. File name `amplify-own-posts-<windowDays>d-<YYYY-MM-DD>.csv` (UTC). Not cached."
+      description: "Every own post of the last `windowDays` days as a CSV download, newest first. Columns: author, published_at (UTC), category, link, status, points, reactions, comments, reshares, impressions, members_reached, measured_on (`YYYY-MM-DD`; the LinkedIn columns are empty for a post never measured). Text cells are formula-guarded. File name `amplify-own-posts-<windowDays>d-<YYYY-MM-DD>.csv` (UTC). Not cached. At most 50000 posts: a window holding more is refused with 422 `EXPORT_TOO_LARGE` (pick fewer days), never sent cut short."
       parameters:
         - {$ref: "#/components/parameters/CorrelationId"}
         - {name: windowDays, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 365, default: 30}}
@@ -1496,6 +1496,7 @@ paths:
         "401": {$ref: "#/components/responses/Problem"}
         "403": {$ref: "#/components/responses/Problem"}
         "404": {$ref: "#/components/responses/Problem"}
+        "422": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
   /dashboards/scorecard:
     get:
@@ -1836,7 +1837,7 @@ components:
           x-stable-codes: [TOKEN_MISSING, TOKEN_MALFORMED, TOKEN_ALG_NOT_ALLOWED, TOKEN_SIGNATURE_INVALID,
             TOKEN_EXPIRED, TOKEN_NOT_YET_VALID, TOKEN_ISSUER_INVALID, TOKEN_AUDIENCE_INVALID, TOKEN_CLAIMS_INVALID,
             ROUTE_NOT_PERMITTED, ROLE_NOT_PERMITTED, DEPENDENCY_UNAVAILABLE, EMAIL_CONFLICT, VALIDATION_FAILED,
-            NOT_FOUND, METHOD_NOT_ALLOWED, PAYLOAD_TOO_LARGE, VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR,
+            NOT_FOUND, METHOD_NOT_ALLOWED, PAYLOAD_TOO_LARGE, EXPORT_TOO_LARGE, VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_IN_PROGRESS, INTERNAL_ERROR,
             CAMPAIGN_ALREADY_REGISTERED, NOT_WSO2_RESOURCE, INVALID_CAMPAIGN, INVALID_WINDOW, CLOSES_AT_REQUIRED, CAMPAIGN_ARCHIVED,
             POST_HAS_ACTIVITY, CAMPAIGN_CLOSED, OAUTH_STATE_INVALID, OAUTH_REDIRECT_MISMATCH, MISSING_SCOPE, MEMBER_ALREADY_LINKED, CONNECTION_REMOVED,
             LINKEDIN_NOT_CONNECTED, PHOTO_UPLOAD_LIMIT_REACHED, NEEDS_RECONNECT, DUPLICATE_ACTION, COMMENTARY_REQUIRED, COMMENTARY_NOT_ALLOWED,

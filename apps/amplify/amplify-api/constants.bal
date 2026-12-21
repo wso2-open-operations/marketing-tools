@@ -63,6 +63,8 @@ const int IDEMPOTENCY_TTL_SECONDS = 86400;
 
 # Request body, query or path failed validation.
 const string VALIDATION_FAILED = "VALIDATION_FAILED";
+# A CSV export would hold more rows than it takes (422): the caller picks a shorter window.
+const string EXPORT_TOO_LARGE = "EXPORT_TOO_LARGE";
 # Request body is larger than the API accepts (413).
 const string PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE";
 # Unknown resource, or one the caller may not see.
