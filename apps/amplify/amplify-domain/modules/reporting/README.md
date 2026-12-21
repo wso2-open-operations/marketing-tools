@@ -22,10 +22,11 @@ File: `modules/reporting/queries.bal`. Each function takes a `postgresql:Client`
 - Campaigns: `campaignRows` (with reactions, comments, impressions, members reached and measured reposts per campaign), `deliveryOf`, `campaignCard`, `campaignReposters`, `campaignMembers` (one row per person who reposted, reacted or commented: their repost and whether they reacted and commented; reposters first, capped at 2000 with a `truncated` flag; with LinkedIn's latest totals on the person's repost (`shareMetrics`: likes, comments, reshares, impressions, members reached) when they connected Reach, #2676; email only for reposters).
 - Reach and reactions: `engagementTotalsBetween`, `reachConsenting`.
 - People and export: `personIdentity`, `personPosts`, `personPointsThisMonth`, `participationByPerson` (per employee email, for the API's location breakdown), `exportRows` (with `reactions`, `comments`, `reach`).
+- Own posts: `ownPostsSince` (every own post in a window, newest first: written in Amplify and published, or an approved own-post submission; with its category, link, status, net points after reversals and LinkedIn's latest reading when the author connected Reach; submissions are never measured), for the Own posts board and its CSV.
 
 ## Tables and views read
 
-`campaign`, `campaign_v`, `campaign_category`, `announcement_v`, `connection_member_connection_v`, `sharing_engagement_v`, `sharing_engagement_metric`, `connection_member_analytics` (count only), `sharing_share_request_v`, `scoring_points_ledger`, `identity_employee`, `recognition_standing`, `recognition_employee_points_monthly`, `messaging_outbox`.
+`campaign`, `campaign_v`, `campaign_category`, `announcement_v`, `connection_member_connection_v`, `sharing_engagement_v`, `sharing_engagement_metric`, `connection_member_analytics` (count only), `sharing_share_request_v`, `sharing_share_request` (own-post category), `external_sharing_external_share` (approved own-post submissions), `scoring_points_ledger`, `identity_employee`, `recognition_standing`, `recognition_employee_points_monthly`, `messaging_outbox`.
 
 ## Config
 

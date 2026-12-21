@@ -309,3 +309,60 @@ function monthPointsOf(recognition:EmployeeTotal[] totals, string employeeId) re
         select t;
     return mine.length() == 0 ? 0 : mine[0].totalPoints;
 }
+
+@test:Config {groups: ["integration"], enable: itEnabled}
+function testOwnPostsListPublishedAndApprovedOwnPostsWithPointsAndReach() returns error? {
+    postgresql:Client db = check api();
+    string emp = check newEmployee(db, "rptown");
+    string po = check newEmployee(db, "rptownpo");
+    time:Utc t0 = time:utcNow();
+    string urn = "urn:li:share:" + uniq();
+    // Written in Amplify and published: an OWN_POST engagement with its award and a Reach reading.
+    string engagementId = check db->queryRow(`INSERT INTO sharing_engagement (provider, provider_api, origin,
+            target_resource_urn, actor_member_urn, employee_id, action, activity_urn, occurred_at)
+            VALUES ('linkedin', 'SHARE_ON_LINKEDIN', 'IN_APP', ${urn}, 'urn:li:person:own', ${emp}, 'OWN_POST',
+                    ${urn}, now())
+            RETURNING id::text`);
+    scoring:PointRule[] rules = check (new scoring:PgPointRuleRepository(db)).all();
+    scoring:LedgerAppend award = check scoring:awardForEngagement(rules, {engagementId, provider: types:LINKEDIN,
+        targetResourceUrn: urn, employeeId: emp, action: types:OWN_POST, campaignId: ()}, "it-own", t0);
+    test:assertTrue(check scoring:appendAward(new scoring:PgLedgerRepository(db), award));
+    _ = check db->execute(`INSERT INTO sharing_engagement_metric (engagement_id, captured_on, provider_api, post_urn,
+            impressions, members_reached, reactions, comments, reshares, fetched_at)
+            VALUES (CAST(${engagementId} AS uuid), current_date - 1, 'COMMUNITY_MANAGEMENT', ${urn}, 100, 60, 1, 0, 0, now()),
+                   (CAST(${engagementId} AS uuid), current_date, 'COMMUNITY_MANAGEMENT', ${urn}, 300, 120, 9, 4, 1, now())`);
+    // Written on LinkedIn and approved by the PO team; a pending one stays out.
+    string link = "https://www.linkedin.com/posts/it-" + uniq();
+    string approvedId = check db->queryRow(`INSERT INTO external_sharing_external_share (employee_id, action,
+            evidence_url, evidence_url_submitted, evidence_host, provider, certified_at, decision, decided_by, decided_at)
+            VALUES (${emp}, 'OWN_POST', ${link}, ${link}, 'www.linkedin.com', 'linkedin', now(), 'APPROVED', ${po}, now())
+            RETURNING id::text`);
+    string pendingLink = "https://www.linkedin.com/posts/it-" + uniq();
+    _ = check db->execute(`INSERT INTO external_sharing_external_share (employee_id, action, evidence_url,
+            evidence_url_submitted, evidence_host, provider, certified_at)
+            VALUES (${emp}, 'OWN_POST', ${pendingLink}, ${pendingLink}, 'www.linkedin.com', 'linkedin', now())`);
+
+    reporting:OwnPostRow[] mine = from reporting:OwnPostRow r in
+            check reporting:ownPostsSince(db, time:utcAddSeconds(t0, -60), 5000)
+        where r.employeeId == emp
+        select r;
+    test:assertEquals(mine.length(), 2, "the published post and the approved submission, not the pending one");
+    reporting:OwnPostRow[] published = mine.filter(r => r.reference == engagementId);
+    test:assertEquals(published.length(), 1);
+    test:assertEquals(published[0].status, "ACTIVE");
+    test:assertEquals(published[0].postUrl, "https://www.linkedin.com/feed/update/" + urn);
+    test:assertTrue(published[0].points > 0, "the OWN_POST award");
+    string? recordedName = check db->queryRow(`SELECT display_name FROM identity_employee WHERE employee_id = ${emp}`);
+    test:assertEquals(published[0].name, recordedName, "the name identity recorded");
+    reporting:PostMetrics? m = published[0].metrics;
+    test:assertTrue(m is reporting:PostMetrics, "the latest reading");
+    if m is reporting:PostMetrics {
+        test:assertEquals([m.impressions, m.membersReached, m.reactions, m.comments, m.reshares], [300, 120, 9, 4, 1]);
+    }
+    reporting:OwnPostRow[] approved = mine.filter(r => r.reference == approvedId);
+    test:assertEquals(approved.length(), 1);
+    test:assertEquals(approved[0].postUrl, link);
+    test:assertEquals(approved[0].metrics, (), "a submission is never measured");
+    test:assertEquals(approved[0].points, 0, "no award was appended for it here");
+    check db.close();
+}

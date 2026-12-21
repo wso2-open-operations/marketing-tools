@@ -42,6 +42,7 @@ final readonly & string[][] PHASE3_ROUTES = [
     ["po", "points", "*", "settlement"], // clear "action required" (phase 3)
     ["po", "settings"], // PO business settings (phase 3)
     ["own-posts"], // write your own post (phase 3, ADR-051)
+    ["dashboards", "own-posts"], // Own posts board and CSV (phase 3)
     ["me", "own-posts"], // your own posts (phase 3, ADR-051)
     ["me", "mention-consent"], // tagging consent (ADR-052)
     ["mentions"], // who can be tagged (ADR-052)

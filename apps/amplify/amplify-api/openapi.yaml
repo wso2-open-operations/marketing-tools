@@ -1457,6 +1457,46 @@ paths:
         "403": {$ref: "#/components/responses/Problem"}
         "404": {$ref: "#/components/responses/Problem"}
         "503": {$ref: "#/components/responses/Problem"}
+  /dashboards/own-posts:
+    get:
+      tags: [S6 Dashboards]
+      operationId: getDashboardOwnPosts
+      x-access: CAN_DASHBOARD
+      description: "Own posts: every employee's own posts in the last `windowDays` days, newest first: written in Amplify and published (ADR-051), or written on LinkedIn and approved by the PO team. Each with its author, category, link, status (`REMOVED` when deleted on LinkedIn, removed by the PO team or its points reversed), the points it earned after any reversal, and LinkedIn's latest counts on it (`metrics`, only when the author connected Reach and Amplify has the post's LinkedIn id; approved submissions are never measured). `totals` covers every listed post; the LinkedIn totals only the measured ones (approximate). At most 2000 posts. Cached 60 s."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: windowDays, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 365, default: 30}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DashboardOwnPosts"}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
+  /dashboards/own-posts/export:
+    get:
+      tags: [S6 Dashboards]
+      operationId: getDashboardOwnPostsExport
+      x-access: CAN_EXPORT
+      description: "Every own post of the last `windowDays` days as a CSV download, newest first. Columns: author, published_at (UTC), category, link, status, points, reactions, comments, reshares, impressions, members_reached, measured_on (`YYYY-MM-DD`; the LinkedIn columns are empty for a post never measured). Text cells are formula-guarded. File name `amplify-own-posts-<windowDays>d-<YYYY-MM-DD>.csv` (UTC). Not cached."
+      parameters:
+        - {$ref: "#/components/parameters/CorrelationId"}
+        - {name: windowDays, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 365, default: 30}}
+      responses:
+        "200":
+          description: OK
+          content:
+            text/csv:
+              schema: {type: string}
+        "400": {$ref: "#/components/responses/Problem"}
+        "401": {$ref: "#/components/responses/Problem"}
+        "403": {$ref: "#/components/responses/Problem"}
+        "404": {$ref: "#/components/responses/Problem"}
+        "503": {$ref: "#/components/responses/Problem"}
   /dashboards/scorecard:
     get:
       tags: [S6 Dashboards]
@@ -2172,6 +2212,53 @@ components:
         employeeId: {type: string}
         displayName: {type: string}
         team: {type: string, nullable: true}
+    DashboardOwnPosts:
+      type: object
+      required: [asOf, windowDays, totals, items]
+      properties:
+        asOf: {type: string, format: date-time}
+        windowDays: {type: integer}
+        totals:
+          type: object
+          required: [ownPosts, authors, measured, reactions, comments, reshares, impressions, membersReached, points]
+          properties:
+            ownPosts: {type: integer, description: Own posts listed}
+            authors: {type: integer, description: Different people who wrote them}
+            measured: {type: integer, description: Posts with a LinkedIn reading}
+            reactions: {type: integer}
+            comments: {type: integer}
+            reshares: {type: integer}
+            impressions: {type: integer}
+            membersReached: {type: integer}
+            points: {type: integer}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/OwnPostStat"}
+    OwnPostStat:
+      type: object
+      required: [reference, employeeId, name, publishedAt, categoryCode, categoryLabel, linkedinUrl, status, points, metrics]
+      properties:
+        reference: {type: string, description: "The own post's id: its engagement (written in Amplify) or its approved submission"}
+        employeeId: {type: string}
+        name: {type: string, nullable: true}
+        publishedAt: {type: string, format: date-time, description: Published (written in Amplify) or submitted (approved submission)}
+        categoryCode: {type: string, nullable: true}
+        categoryLabel: {type: string, nullable: true}
+        linkedinUrl: {type: string, nullable: true, description: "LinkedIn link: the post's feed URL, or the submitted link"}
+        status: {type: string, enum: [ACTIVE, REMOVED]}
+        points: {type: integer, description: Points it earned after any reversal}
+        metrics:
+          type: object
+          nullable: true
+          description: "LinkedIn's latest reading of the post (Reach-connected authors only); null when never measured"
+          required: [reactions, comments, reshares, impressions, membersReached, capturedOn]
+          properties:
+            reactions: {type: integer}
+            comments: {type: integer}
+            reshares: {type: integer}
+            impressions: {type: integer}
+            membersReached: {type: integer}
+            capturedOn: {type: string, format: date}
     DashboardInfluence:
       type: object
       required: [days, asOf, newUsers, answered, skipped, namedColleague, channels, influencers]

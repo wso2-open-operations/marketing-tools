@@ -56,6 +56,8 @@ final readonly & [string, string][] REFERRAL_SAMPLES = [
 
 // One sample of every gated route family.
 final readonly & [string, string][] PHASE3_SAMPLES = [
+    ["GET", "/dashboards/own-posts"],
+    ["GET", "/dashboards/own-posts/export"],
     ["GET", "/admin/linkedin-page"],
     ["POST", "/admin/linkedin-page/connect/start"],
     ["GET", "/me/connections/reach"],
