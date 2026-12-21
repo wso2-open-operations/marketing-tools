@@ -2,7 +2,7 @@
 
 Operational procedures for the Amplify phase 1 pilot. Every procedure gives the exact command or console action. Written 2026-10-17.
 
-Owner: Developer. Escalation: PO team for product impact, WSO2 platform for Choreo/Aiven.
+Owner: Developer. Escalation: PO team for product impact, WSO2 platform for Choreo and the Azure-managed database.
 
 **Companion runbooks** (linked, not duplicated): [choreo-deploy.md](choreo-deploy.md) · [identity-setup.md](identity-setup.md) · [google-chat-webhook.md](google-chat-webhook.md) · [data-deletion-interim.md](data-deletion-interim.md) · [resilience-targets.md](resilience-targets.md) · checklist exception: data deletion.
 
@@ -133,16 +133,22 @@ The scheduler is the pinned image `akorn/scheduler:1.7.8@sha256:07462c…`, UID 
 
 ## 8. Restore the database
 
-**Gap — no backup/restore automation in the repo.** The DB is a Choreo-managed PostgreSQL (15 or later) on a plan **with backups** (Hobbyist has none) — [choreo-deploy.md](choreo-deploy.md) B1/B4. Confirm the plan has backups before the pilot.
+**Gap — no backup/restore automation in the repo.** The DB is Azure Database for PostgreSQL (15 or later, Azure managed) with **backups** enabled (check the retention period in the Azure portal) — [choreo-deploy.md](choreo-deploy.md) B1/B4. Confirm the plan has backups before the pilot.
 
-1. Identify the restore target (latest good snapshot/PITR point) **[console, Aiven/Choreo]**.
-2. Restore into a **new** database or the dev instance first; verify schemas/rows (employees, campaigns, ledger, connections) and `SELECT version FROM public.schema_version ORDER BY version` (the last `V###` the snapshot had).
-3. If restoring in place: pause writes first — set `run.enabled=false` (procedure §6) or scale the scheduler to 0, so no run writes during the swap.
-4. Run **Amplify DB Migrate** against the restored database **[console: Manual Task; locally `make seed`]** — optionally first with `BAL_CONFIG_VAR_DRYRUN=true` to list what it will apply. It applies only the `V###`/`S###` scripts newer than the snapshot (checksums in `public.schema_version`; a changed applied script stops it), then re-sets the `amplify_api`/`amplify_jobs`/`amplify_readonly` passwords from the current secrets, so the services log in even if the snapshot carries older role passwords.
-5. Run partition upkeep once before re-enabling runs: `POST {jobs}/maintenance/partitions`. An old snapshot may lack today's token partition (created 7 days ahead) or this month's audit partition; until then OAuth connects and audit writes fail.
-6. Re-enable runs; verify `GET {jobs}/ready` and amplify-api `/ready` UP, then a manual `POST {jobs}/runs` drains the outbox. `IN_PROGRESS` rows from the snapshot are released as stale by that run (lease expired).
-7. **Double-post risk:** a share published after the snapshot point is `QUEUED` again in the restored data and its `RepostRequested` row is pending, so the run posts it to LinkedIn a second time (same risk class as ADR-025). For a restore older than a few minutes, list `sharing_share_request_v WHERE status = 'QUEUED' AND requested_at < <snapshot time>` and decide with the PO before re-enabling `sharing.enabled`.
-8. Note: dropped token partitions survive in backups until **backup retention** ends — this is the true max time token ciphertext exists at rest.
+Azure point-in-time restore (PITR) always creates a **new server**; it never restores into the existing server or
+database. A restore is therefore a cutover: the components move to the new server's host.
+
+1. **Pause writes** on the current server first: set `run.enabled=false` (procedure §6) or scale the scheduler to 0, and set `sharing.enabled=false` (§10), so nothing is written while you restore and switch.
+2. **Restore** **[Azure portal]**: the server > Backup and restore > Restore, pick the point in time, name the new server, and choose its networking. The data (the login user included) comes from that point in time; check the server parameters and networking in the next step rather than assuming they match.
+3. **Check the new server's settings** **[Azure portal]** before anything connects: networking (the same private access or firewall rules that let Choreo reach the old server), `azure.extensions` still allow-lists `citext` and `pg_trgm`, and TLS is enforced (`require_secure_transport` on). Run `checks/d2_extensions.sql` against it.
+4. **Verify the data** on the new server as the login user: schemas and rows (employees, campaigns, ledger, connections) and `SELECT version FROM public.schema_version ORDER BY version` (the last `V###` the restore point had).
+5. **Cut over** **[Choreo console]**: set the database host secret (`BAL_CONFIG_VAR_DBHOST`) to the new server for **amplify-api, amplify-jobs and Amplify DB Migrate**, and for the scheduler's database connection if its database lives on the same server. The CA file stays the same (§12). Redeploy each; check `/ready` is UP on api and jobs and their logs show no TLS warning.
+6. Run **Amplify DB Migrate** against the new server **[console: Manual Task; locally `make seed`]**, optionally first with `BAL_CONFIG_VAR_DRYRUN=true` to list what it will apply. It applies only the `V###`/`S###` scripts newer than the restore point (checksums in `public.schema_version`; a changed applied script stops it).
+7. Run partition upkeep once before re-enabling runs: `POST {jobs}/maintenance/partitions`. An old snapshot may lack today's token partition (created 7 days ahead) or this month's audit partition; until then OAuth connects and audit writes fail.
+8. Re-enable runs; verify `GET {jobs}/ready` and amplify-api `/ready` UP, then a manual `POST {jobs}/runs` drains the outbox. `IN_PROGRESS` rows from the snapshot are released as stale by that run (lease expired).
+9. **Double-post risk:** a share published after the snapshot point is `QUEUED` again in the restored data and its `RepostRequested` row is pending, so the run posts it to LinkedIn a second time (same risk class as ADR-025). For a restore older than a few minutes, list `sharing_share_request_v WHERE status = 'QUEUED' AND requested_at < <snapshot time>` and decide with the PO before re-enabling `sharing.enabled`.
+10. Keep the old server, stopped, until the new one has run cleanly for a day, then delete it **[Azure portal]**.
+11. Note: dropped token partitions survive in backups until **backup retention** ends — this is the true max time token ciphertext exists at rest.
 
 **Restore test (plan M3/B4, still to do):** restore one backup into dev once and record the result here.
 
@@ -171,11 +177,11 @@ Key points: Remove Connection deletes tokens at once; the interim process anonym
 - **LinkedIn posting rate (security review):** gauge `amplify_linkedin_posts_last_hour` (shares published in the past hour, all runs together), and `linkedinPostsLastHour` / `linkedinRateAlert` on every `RunReport`. **Alert when it is over 150** (`linkedinPostsAlertPerHour`, 0 turns the warning off; tune it once the pilot shows a normal busy hour). Jobs also logs `LinkedIn posting rate is over the alert threshold; check for misuse`, at most every 15 minutes per replica (each replica keeps its own throttle, so two replicas can log two warnings in one window). A sudden rise with no new campaign can mean someone is queueing shares outside the app: check the share requests of the past hour against their audit rows, and set `sharing.enabled=false` (§10) if they don't match.
 - **Token partition runway:** gauge `amplify_token_partition_days_ahead` (days past today with a `provider_token` partition; -1 when unknown) and a `tokenPartitions` block on amplify-jobs' `GET /ready` (`daysAhead`, `alerting`). **Alert when it is below 3** (`tokenPartitionAlertDays`). The partitions are two weeks ahead (V009), jobs creates them at start-up and the daily maintenance run keeps them going; a connect on a day with no partition fails, so a falling number means the maintenance schedule is off or failing. Check the scheduler job `amplify-maintenance-partitions` and `POST /maintenance/partitions` on jobs; running it by hand restores the runway.
 - **Partition upkeep:** nightly `POST /maintenance/partitions`; each drop audits `PARTITION_DROPPED`; `oauth_state` swept by `connection.sweep_oauth_state()`. The response's `token_rotation` should read `DONE` (or `NOT_CONFIGURED` where no keys are set); `failed > 0` needs a look (§2).
-- **Sessions idle in transaction (alert, R-13).** On Ballerina 2201.13.x a runtime race can leave a session `idle in transaction` holding locks ([R-13 write-up](../reviews/2026-10-17-r13-transaction-race.md), [ADR-032](../../architecture/decisions/ADR-032-transaction-gate-ballerina-2201-13.md)). The transaction gate should stop it, and V013's 30 s `idle_in_transaction_session_timeout` on `amplify_api`/`amplify_jobs` ends such a session, so any hit means something got past both. Alert when this returns a row (run as the admin user, every few minutes):
+- **Sessions idle in transaction (alert, R-13).** On Ballerina 2201.13.x a runtime race can leave a session `idle in transaction` holding locks ([R-13 write-up](../reviews/2026-10-17-r13-transaction-race.md), [ADR-032](../../architecture/decisions/ADR-032-transaction-gate-ballerina-2201-13.md)). The transaction gate should stop it, and the 30 s `idle_in_transaction_session_timeout` on the login user ends such a session, so any hit means something got past both. Alert when this returns a row (run as the login user or the server admin, every few minutes):
   ```sql
   SELECT pid, usename, state_change, now() - state_change AS idle_for
   FROM pg_stat_activity
-  WHERE state = 'idle in transaction' AND usename IN ('amplify_api', 'amplify_jobs')
+  WHERE state = 'idle in transaction' AND usename = '<login user>'
     AND now() - state_change > interval '30 seconds';
   ```
   Also alert on bursts of 500s with `ConcurrentModificationException` in the api log right after a deploy (the start-up race the gate doesn't cover). Neither alert goes away until the upgrade to Ballerina 2201.14.1+.
@@ -188,8 +194,8 @@ Key points: Remove Connection deletes tokens at once; the interim process anonym
 
 Per environment (dev, prod), for each of the three components **[console]**:
 
-1. Download the managed Postgres CA certificate (Aiven console: the service's **CA certificate**).
-2. Choreo: **Configs & Secrets > File Mount**, mount it as a file, e.g. `/home/choreo/db-ca/ca.pem`.
+1. Build the **combined** Azure root CA bundle: download **DigiCert Global Root G2** and **Microsoft RSA Root CA 2017** (Microsoft's "Connect with TLS" page for Azure Database for PostgreSQL lists the current roots and links), convert each to PEM, and concatenate them into one file. Microsoft requires both: a bundle with only one fails `VERIFY_FULL` whenever the server's certificate chains to the other.
+2. Choreo: **Configs & Secrets > File Mount**, mount the bundle as one file, e.g. `/home/choreo/db-ca/ca.pem`.
 3. Set `BAL_CONFIG_VAR_DBSSLROOTCERT` to that path (it's in every component's descriptor as "DB CA certificate file path (file mount)"). Leave `BAL_CONFIG_VAR_DBSSLMODE` unset so the `VERIFY_FULL` default applies.
 4. Redeploy, then check the logs: no `Database TLS mode ... doesn't verify the server` warning, and `/ready` is UP (api, jobs). For DB Migrate (a dry run doesn't connect, so it can't test this): on its next run, check the log has no TLS warning. A bad CA path or host name fails the run at its first query, before any script is applied.
 5. When the provider rotates its CA, replace the mounted file and redeploy all three.
